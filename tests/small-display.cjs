@@ -166,7 +166,11 @@ if (!process.versions.electron) {
         height: 435,
         frame: false,
         show: false,
-        webPreferences: { sandbox: true, contextIsolation: true, preload: process.env.MAIN_PRELOAD || path.join(__dirname, "../.vite/renderer/windows/main/preload.cjs") }
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          preload: process.env.MAIN_PRELOAD || path.join(__dirname, "../.vite/renderer/windows/main/preload.cjs")
+        }
       });
       const errors = [];
       window.webContents.on("preload-error", (_e, _f, error) => errors.push(error.message));
@@ -188,10 +192,15 @@ if (!process.versions.electron) {
         [600, 800]
       ]) {
         window.setContentSize(width, height);
-        await pause();
-        const layout = await evaluate(
-          `(()=>{const root=document.querySelector('.small-player'); const nodes=[...root.querySelectorAll('button,input')]; const r=root.getBoundingClientRect(); return {horizontal:root.scrollWidth<=root.clientWidth+1,vertical:root.scrollHeight<=root.clientHeight+1,touch:nodes.every(n=>{const b=n.getBoundingClientRect();return b.width>=43&&b.height>=43&&b.left>=r.left-1&&b.right<=r.right+1}),width:innerWidth,height:innerHeight};})()`
-        );
+        // Resizing crosses media-query breakpoints; give the layout up to ~1 s to settle before judging it.
+        let layout;
+        for (let attempt = 0; attempt < 10; attempt++) {
+          await pause();
+          layout = await evaluate(
+            `(()=>{const root=document.querySelector('.small-player'); const nodes=[...root.querySelectorAll('button,input')].filter(n=>n.getClientRects().length); const r=root.getBoundingClientRect(); return {horizontal:root.scrollWidth<=root.clientWidth+1,vertical:root.scrollHeight<=root.clientHeight+1,touch:nodes.every(n=>{const b=n.getBoundingClientRect();return b.width>=43&&b.height>=43&&b.left>=r.left-1&&b.right<=r.right+1}),width:innerWidth,height:innerHeight};})()`
+          );
+          if (layout.horizontal && layout.vertical && layout.touch) break;
+        }
         assert.ok(layout.horizontal, JSON.stringify(layout));
         assert.ok(layout.vertical, JSON.stringify(layout));
         assert.ok(layout.touch, JSON.stringify(layout));

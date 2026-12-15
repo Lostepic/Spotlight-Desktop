@@ -593,8 +593,12 @@ input[type="range"]:disabled {
     width: auto;
     gap: 6px;
   }
+  /* The slider shows the level; the percentage would squeeze the slider out of the row. */
   .volume-control output {
-    width: 36px;
+    display: none;
+  }
+  .volume-control input[type="range"] {
+    min-width: 64px;
   }
   .utility-row {
     gap: 6px;
@@ -684,6 +688,10 @@ input[type="range"]:disabled {
   .utility-row,
   .volume-control {
     gap: 2px;
+  }
+  /* No room for both: the slider still reaches 0, and media keys still mute. */
+  .volume-control > button {
+    display: none;
   }
 }
 /* A two-line title must leave space between the touch controls and the
