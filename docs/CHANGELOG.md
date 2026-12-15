@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.1.0 — First development release
+## 0.1.0 — 2026-12-15
+
+First development release.
 
 Spotlight Desktop is a new, independent desktop client for Spotify, based on YTM Desktop 3.5.7. It is not affiliated with or endorsed by Spotify.
 
@@ -13,6 +15,7 @@ Spotlight Desktop is a new, independent desktop client for Spotify, based on YTM
 
 ### Interface
 
+- New app icon: a gradient S on a dark rounded square, with matching tray, title bar and settings marks.
 - New main window design with four themes (Midnight, Graphite, Aurora, Daylight) and optional colour tint from the album artwork.
 - Native Connect-mode window: Home, Search, Your Library, Now Playing and Up Next.
 - Compact mini-player.
@@ -27,6 +30,15 @@ Spotlight Desktop is a new, independent desktop client for Spotify, based on YTM
 - Now-playing export for OBS now also writes the cover art.
 - Notifications include the album and replace the previous one.
 - Optional media keys in Connect mode.
+
+### Security and reliability
+
+- OAuth sign-in uses PKCE with state checks, a single-use loopback listener bound to `127.0.0.1`, and safe handling of repeated or cancelled sign-ins. Refresh tokens and scrobbling keys are stored with the operating system's secure storage.
+- The player view only navigates to Spotify, and to the sign-in pages of Google, Apple and Facebook while you sign in. Redirect checks apply to the main frame only, so embedded sign-in widgets keep working.
+- Connect mode ignores poll results that arrive after a newer command, so a pause or skip is never undone by a stale update.
+- Progress is estimated between polls, so scrobbling, taskbar progress, the OBS export and resume-on-launch stay accurate in Connect mode.
+- Resume on launch restores the last track and position in Connect mode.
+- Seeking respects the web player's own controls and is disabled while an ad plays.
 
 ### Removed
 

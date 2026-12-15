@@ -686,7 +686,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   <div class="settings-container">
     <div class="content-container">
       <ul class="sidebar">
-        <li class="brand" aria-hidden="true"><span class="brand-mark material-symbols-outlined">graphic_eq</span><span>Spotlight Desktop</span></li>
+        <li class="brand" aria-hidden="true"><img class="brand-mark" :src="logo" alt="" /><span>Spotlight Desktop</span></li>
         <li v-for="tab in tabs" :key="tab.id">
           <button :class="{ active: currentTab === tab.id }" @click="changeTab(tab.id)">
             <span class="material-symbols-outlined">{{ tab.icon }}</span>{{ tab.label }}
@@ -1527,7 +1527,8 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
 }
 
 .brand-mark {
-  color: #ff5261;
+  width: 24px;
+  height: 24px;
   margin-right: 10px;
 }
 
