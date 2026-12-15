@@ -1,7 +1,7 @@
 import { shell } from "electron";
 import log from "electron-log";
 import { BasePlaybackProvider, type PlaybackProviderContext } from "./provider";
-import { PlaybackState } from "../../shared/playback";
+import { isSpotifyUri, PlaybackState } from "../../shared/playback";
 import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, Track } from "../../shared/playback";
 import type { ConnectStatus } from "../../shared/store/schema";
 import {
@@ -39,6 +39,15 @@ export const POLL_IDLE_MAX_MS = 30_000;
 /** How often the queue is refreshed while playing (it is always refreshed on track changes). */
 const QUEUE_REFRESH_MS = 30_000;
 const QUEUE_REFRESH_WATCHED_MS = 5_000;
+/**
+ * While playing, a fresh progress sample is republished at least this often even without drift, so
+ * consumers that only react to store events (scrobbling, taskbar, exports) keep advancing.
+ */
+const PROGRESS_REPUBLISH_MS = 5_000;
+/** Poll delay after a command, and after a poll response was discarded because a command overtook it. */
+const COMMAND_CONFIRM_POLL_MS = 300;
+/** Resume on launch is only attempted this soon after the app starts. */
+const RESTORE_WINDOW_MS = 120_000;
 /** How long to wait for the official app to register as a Connect device after launching it. */
 const APP_LAUNCH_WAIT_MS = 30_000;
 const APP_LAUNCH_POLL_MS = 2_000;
@@ -61,6 +70,11 @@ export function pickDevice(devices: PlaybackDevice[], preferredId: string | null
 }
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+/** Resume on launch is attempted once per app run, by the first Connect provider. */
+let sessionRestoreClaimed = false;
+
+type RestoreRequest = { trackUri: string; contextUri?: string; positionMs: number; paused: boolean; expiresAt: number };
 
 type Sample = { trackUri: string; progressMs: number; progressUpdatedAt: number; state: PlaybackState; durationMs: number };
 
@@ -85,6 +99,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private running = false;
   private pollTimer: NodeJS.Timeout | null = null;
   private polling: Promise<void> | null = null;
+  private pollDueAt = 0;
+  /** A poll timer fired while another poll was in flight; poll again as soon as it finishes. */
+  private pollRequested = false;
+  /** Incremented when a command starts and when it finishes; poll responses that straddle a change are stale. */
+  private commandGeneration = 0;
+  private pendingRestore: RestoreRequest | null = null;
   private idleStreak = 0;
   private errorStreak = 0;
   private rateLimitedUntil = 0;
@@ -126,6 +146,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.account.on("signedIn", this.onSignedIn);
     this.account.on("signedOut", this.onSignedOut);
     this.emitSnapshot({ audioQuality: CONNECT_AUDIO_QUALITY });
+    this.pendingRestore = this.claimSessionRestore();
     if (this.account.isSignedIn()) this.schedulePoll(0);
     else if (this.account.hasSession()) void this.account.restore();
     else log.info("Connect mode: not signed in to Spotify. Sign in from Settings.");
@@ -133,6 +154,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   public async stop(): Promise<void> {
     this.running = false;
+    this.pendingRestore = null;
     this.clearPoll();
     this.account.off("signedIn", this.onSignedIn);
     this.account.off("signedOut", this.onSignedOut);
@@ -152,14 +174,29 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private clearPoll(): void {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     this.pollTimer = null;
+    this.pollDueAt = 0;
   }
 
+  /**
+   * Schedules the next poll. A sooner pending poll wins over a later one (e.g. the confirmation poll after a
+   * command is not pushed back by a finishing poll), unless it falls inside a rate-limit window.
+   */
   private schedulePoll(delay: number): void {
     if (!this.running) return;
+    const now = Date.now();
+    const wait = Math.max(delay, this.rateLimitedUntil - now, 0);
+    const dueAt = now + wait;
+    if (this.pollTimer && this.pollDueAt <= dueAt && this.pollDueAt >= this.rateLimitedUntil) return;
     this.clearPoll();
-    const wait = Math.max(delay, this.rateLimitedUntil - Date.now(), 0);
+    this.pollDueAt = dueAt;
     this.pollTimer = setTimeout(() => {
       this.pollTimer = null;
+      this.pollDueAt = 0;
+      // Never run two polls at once: their responses could be applied out of order.
+      if (this.polling) {
+        this.pollRequested = true;
+        return;
+      }
       this.polling = this.poll().finally(() => (this.polling = null));
     }, wait);
   }
@@ -176,9 +213,17 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (!this.running) return;
     if (!this.account.isSignedIn()) return; // resumed by the signedIn event
     const startedAt = Date.now();
+    const generation = this.commandGeneration;
+    let stale = false;
     try {
       const api = await this.account.api.getPlaybackState();
       if (!this.running) return;
+      if (generation !== this.commandGeneration) {
+        // A command was issued while this request was in flight: the response may predate it and would
+        // undo the optimistic state (pause, seek, volume, mute). Drop it and poll again shortly.
+        stale = true;
+        return;
+      }
       const sampledAt = Date.now();
       this.errorStreak = 0;
       const fields = mapPlaybackState(api, sampledAt, sampledAt - startedAt);
@@ -190,21 +235,31 @@ export default class ConnectProvider extends BasePlaybackProvider {
         this.account.setIssue(undefined);
       }
       this.apply(fields);
+      // Spotify already has something loaded (playing or paused): it resumes that itself.
+      if (fields.track) this.pendingRestore = null;
       if (!api && !this.startupDeviceCheckDone) {
         this.startupDeviceCheckDone = true;
-        void this.startupDeviceCheck();
+        void this.startupDeviceCheck().then(() => this.restoreSession());
       }
       if (fields.track) await this.afterPoll(fields.track);
     } catch (error) {
       this.handleError(error, "poll");
       this.errorStreak++;
     } finally {
-      if (this.running && this.account.isSignedIn()) this.schedulePoll(this.errorStreak ? idleDelay(this.errorStreak) : this.nextDelay());
+      if (this.running && this.account.isSignedIn()) {
+        const requested = this.pollRequested || stale;
+        this.pollRequested = false;
+        this.schedulePoll(requested ? COMMAND_CONFIRM_POLL_MS : this.errorStreak ? idleDelay(this.errorStreak) : this.nextDelay());
+      }
     }
   }
 
   private async afterPoll(track: Track): Promise<void> {
     if (track.uri !== this.queueTrackUri) {
+      if (Date.now() < this.rateLimitedUntil) return; // retried once the rate limit has passed
+      // Remember the attempt even if it fails, so a failing queue endpoint is retried on the normal
+      // interval instead of on every poll.
+      this.queueTrackUri = track.uri;
       await Promise.all([this.refreshLiked(track), this.refreshQueue(true)]);
     } else if (this.fields?.state === PlaybackState.Playing || this.queueWatched) {
       await this.refreshQueue(false);
@@ -254,7 +309,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
     // Progress: only publish when the local estimate is off, so consumers interpolate smoothly between polls.
     const now = fields.progressUpdatedAt;
     const estimate = this.sample && !trackChanged ? estimateProgress(this.sample, now) : null;
-    if (estimate === null || partial.state !== undefined || progressDrifted(estimate, fields.progressMs)) {
+    const republish = fields.state === PlaybackState.Playing && !!this.sample && now - this.sample.progressUpdatedAt >= PROGRESS_REPUBLISH_MS;
+    if (estimate === null || partial.state !== undefined || republish || progressDrifted(estimate, fields.progressMs)) {
       this.sample = {
         trackUri: fields.track?.uri ?? "",
         progressMs: fields.progressMs,
@@ -376,6 +432,50 @@ export default class ConnectProvider extends BasePlaybackProvider {
     return this.ensuringDevice;
   }
 
+  // ---------------------------------------------------------------- resume on launch
+
+  /** The saved last track, when "continue where you left off" is on and this is the first Connect start of the run. */
+  private claimSessionRestore(): RestoreRequest | null {
+    if (sessionRestoreClaimed) return null;
+    sessionRestoreClaimed = true;
+    const { store } = this.context;
+    if (!store.get("playback.continueWhereYouLeftOff")) return null;
+    const saved = store.get("state");
+    if (!saved || !isSpotifyUri(saved.lastTrackUri) || !/^spotify:(track|episode):/.test(saved.lastTrackUri)) return null;
+    return {
+      trackUri: saved.lastTrackUri,
+      contextUri: isSpotifyUri(saved.lastContextUri) ? saved.lastContextUri : undefined,
+      positionMs: Number.isFinite(saved.lastProgressMs) ? Math.max(0, Math.floor(saved.lastProgressMs)) : 0,
+      paused: store.get("playback.continueWhereYouLeftOffPaused") === true,
+      expiresAt: Date.now() + RESTORE_WINDOW_MS
+    };
+  }
+
+  /**
+   * Resume on launch: when Spotify has nothing loaded on any device (after the startup device check), start the
+   * saved track at the saved position on an existing device. Never launches the official app for this.
+   */
+  private async restoreSession(): Promise<void> {
+    const request = this.pendingRestore;
+    this.pendingRestore = null;
+    if (!request || !this.running || Date.now() > request.expiresAt || !this.account.isSignedIn()) return;
+    try {
+      const current = await this.account.api.getPlaybackState();
+      if (!this.running || current?.item) return; // something is loaded now (e.g. after the device transfer)
+      const deviceId = await this.ensureDevice(false);
+      if (!deviceId || !this.running) return;
+      this.commandGeneration++;
+      await this.account.api.play({ ...playBody(request.trackUri, request.contextUri), position_ms: request.positionMs }, deviceId);
+      // The Web API cannot load a track without playing it, so "resume paused" pauses right after starting.
+      if (request.paused) await this.account.api.pause(deviceId);
+      this.commandGeneration++;
+      log.info("Connect: resumed the last session");
+    } catch (error) {
+      this.handleError(error, "resume");
+    }
+    this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+  }
+
   public async listDevices(): Promise<PlaybackDevice[]> {
     if (!this.account.isSignedIn()) return [];
     try {
@@ -395,6 +495,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
       return;
     }
     const api = this.account.api;
+    this.commandGeneration++;
     try {
       switch (command.type) {
         case "play":
@@ -478,7 +579,9 @@ export default class ConnectProvider extends BasePlaybackProvider {
     } catch (error) {
       this.handleError(error, command.type);
     }
-    this.schedulePoll(300);
+    // Also invalidates polls that started while the command was running (Spotify may not have applied it yet).
+    this.commandGeneration++;
+    this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
   }
 
   /**

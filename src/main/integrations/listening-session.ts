@@ -1,4 +1,4 @@
-import { PlaybackState, PlayerSnapshot } from "../../shared/playback";
+import { currentProgressMs, PlaybackState, PlayerSnapshot } from "../../shared/playback";
 
 /** Tracks one play using observed playback, rather than a timer or seek position. Times are in seconds. */
 export class ListeningSession {
@@ -12,7 +12,8 @@ export class ListeningSession {
 
   public update(state: PlayerSnapshot, now = Date.now()): void {
     const track = state.track;
-    const progress = Number.isFinite(state.progressMs) ? Math.max(0, state.progressMs / 1000) : 0;
+    // Interpolated: Connect mode only republishes progressMs every few seconds or on drift.
+    const progress = currentProgressMs(state, now) / 1000;
     const playing = state.state === PlaybackState.Playing;
     if (!track?.uri) {
       this.wasPlaying = false;

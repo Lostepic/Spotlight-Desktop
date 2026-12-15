@@ -4,7 +4,7 @@ import fs from "fs/promises";
 import path from "path";
 import log from "electron-log";
 import playerStateStore from "../../player-state-store";
-import { PlaybackState, PlayerSnapshot, Track, pickArtwork } from "../../../shared/playback";
+import { currentProgressMs, PlaybackState, PlayerSnapshot, Track, pickArtwork } from "../../../shared/playback";
 import { spotifyWebLink } from "../../music-access";
 import { StoreSchema } from "~shared/store/schema";
 import { ListeningSession, scrobbleThresholdReached } from "../listening-session";
@@ -80,7 +80,7 @@ export default class Enhancements {
     const settings = this.integrationSettings;
     const track = state.track;
     const uri = track?.uri ?? "";
-    const progress = state.progressMs / 1000;
+    const progress = currentProgressMs(state) / 1000;
     this.listeningSession.update(state);
     if (this.listenSequence !== this.listeningSession.sequence) {
       this.listenSequence = this.listeningSession.sequence;
@@ -126,7 +126,7 @@ export default class Enhancements {
     if (settings.localTelemetryEnabled) {
       if (state.state === PlaybackState.Buffering && this.previousState?.state !== PlaybackState.Buffering) this.telemetry.bufferingEvents++;
       const progressDelta = progress - this.lastProgress;
-      if (state.state === PlaybackState.Playing && progressDelta > 0 && progressDelta < 5) this.telemetry.playbackSeconds += progressDelta;
+      if (state.state === PlaybackState.Playing && progressDelta > 0 && progressDelta < 15) this.telemetry.playbackSeconds += progressDelta;
       if (Date.now() - this.lastTelemetryWrite >= 30_000) {
         this.lastTelemetryWrite = Date.now();
         void this.writeTelemetry();
@@ -173,7 +173,7 @@ export default class Enhancements {
       artwork: artworkUrl,
       artworkFile: artworkUrl ? path.join(directory, ARTWORK_FILE) : "",
       duration: Math.round((track?.durationMs ?? 0) / 1000),
-      progress: Math.floor(state.progressMs / 1000),
+      progress: Math.floor(currentProgressMs(state) / 1000),
       playing: state.state === PlaybackState.Playing,
       kind: track?.kind ?? "track",
       provider: state.provider,

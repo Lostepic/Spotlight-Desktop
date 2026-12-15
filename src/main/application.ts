@@ -31,7 +31,7 @@ import playerStateStore from "./player-state-store";
 import { PlaybackManager } from "./playback";
 import { configurePlayerSession, playerPartition } from "./playback/web-session";
 import { MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
-import { isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot } from "../shared/playback";
+import { currentProgressMs, isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot } from "../shared/playback";
 
 import CompanionServer from "./integrations/companion-server";
 import CustomCSS from "./integrations/custom-css";
@@ -546,7 +546,7 @@ function saveState() {
     lastUrl,
     lastTrackUri: snapshot.track?.uri ?? currentState.lastTrackUri,
     lastContextUri: snapshot.context?.uri ?? (snapshot.track ? "" : currentState.lastContextUri),
-    lastProgressMs: snapshot.track ? Math.max(0, Math.floor(snapshot.progressMs)) : currentState.lastProgressMs
+    lastProgressMs: snapshot.track ? Math.floor(currentProgressMs(snapshot)) : currentState.lastProgressMs
   };
   if (
     currentState.lastUrl === nextState.lastUrl &&
@@ -608,7 +608,7 @@ function setupTaskbarFeatures() {
 
     if (mainWindow && store.get("playback.progressInTaskbar")) {
       const duration = state.track?.durationMs ?? 0;
-      mainWindow.setProgressBar(hasTrack && duration > 0 ? state.progressMs / duration : -1, {
+      mainWindow.setProgressBar(hasTrack && duration > 0 ? currentProgressMs(state) / duration : -1, {
         mode: isPlaying ? "normal" : "paused"
       });
     }
@@ -709,13 +709,7 @@ function sendMainWindowStateIpc() {
 function playerViewNavigated() {
   if (playerView !== null) {
     const url = playerView.webContents.getURL();
-    if (isPlayerPage(url)) {
-      lastUrl = url;
-      playerView.webContents.send("playerView:navigationStateChanged", {
-        canGoBack: playerView.webContents.navigationHistory.canGoBack(),
-        canGoForward: playerView.webContents.navigationHistory.canGoForward()
-      });
-    }
+    if (isPlayerPage(url)) lastUrl = url;
   }
 }
 
@@ -903,6 +897,9 @@ const createPlayerView = (): void => {
     }
   });
   playerView.webContents.on("will-redirect", event => {
+    // Main frame only, like will-navigate. Subframes stay contained by the session permission handlers and
+    // the deny-all window-open handler; filtering their redirects would act as an ad/content filter.
+    if (!event.isMainFrame) return;
     if (!playerNavigation(event.url, view.webContents.getURL())) event.preventDefault();
   });
   playerView.webContents.on("did-navigate", () => {

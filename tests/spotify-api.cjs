@@ -479,6 +479,18 @@ const apiTrack = (id = ID, name = "Song") => ({
     assert.ok(apiCalls.includes("pause"), "playPause pauses while playing");
     assert.equal(snapshots.at(-1).state, "paused");
 
+    // A poll that was in flight when a command ran is discarded, so it cannot undo the optimistic state.
+    const getPlaybackState = api.getPlaybackState;
+    let release;
+    api.getPlaybackState = () => new Promise(resolve => (release = () => resolve(state)));
+    const inFlight = provider.poll();
+    await provider.execute({ type: "pause" });
+    snapshots.length = 0;
+    release(); // still reports is_playing: true
+    await inFlight;
+    assert.ok(!snapshots.some(snapshot => snapshot.state === "playing"), "a stale poll does not revert a pause");
+    api.getPlaybackState = getPlaybackState;
+
     await provider.execute({ type: "cycleRepeat" });
     assert.ok(apiCalls.includes("repeat:track"), "context -> track");
 

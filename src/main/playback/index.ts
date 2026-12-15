@@ -34,6 +34,8 @@ export type PlaybackManagerEvents = {
 export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
   private active: PlaybackProvider | null = null;
   private switching: Promise<void> = Promise.resolve();
+  /** Whether a queue view is open. Kept here so a provider started later (mode switch) gets it too. */
+  private queueWatched = false;
   private readonly onSnapshot = (snapshot: Partial<PlayerSnapshot>) => {
     if (!this.active) return;
     playerStateStore.update({ ...snapshot, provider: this.active.id });
@@ -95,6 +97,7 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
       } catch (error) {
         log.error(`Playback provider ${mode} failed to start`, error);
       }
+      if (this.queueWatched && this.active === next) next.setQueueWatched?.(true);
       this.emit("providerChanged", mode);
     });
     return this.switching;
@@ -157,6 +160,7 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
 
   /** Small Display calls this when its "Up Next" queue view opens or closes. */
   public setQueueWatched(watched: boolean): void {
+    this.queueWatched = watched;
     this.active?.setQueueWatched?.(watched);
   }
 }

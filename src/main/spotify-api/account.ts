@@ -47,6 +47,9 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
   private refreshTimer: NodeJS.Timeout | null = null;
   private refreshFailures = 0;
   private pendingSignIn: LoopbackReceiver | null = null;
+  /** Generation of a sign-in whose loopback listener is still starting (pendingSignIn is not set yet). */
+  private startingSignIn: number | null = null;
+  private currentSignIn: Promise<boolean> | null = null;
   private profile: SpotifyProfile | null = null;
   private currentStatus: ConnectStatus = { state: "signedOut" };
   private generation = 0;
@@ -120,8 +123,21 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
   /**
    * Starts PKCE sign-in in the user's default browser and waits for the loopback redirect.
    * Resolves true when signed in. Never throws; failures are reported through connectStatus.
+   * A call made while the previous sign-in is still starting its listener (a double click) joins that
+   * sign-in instead of opening a second browser tab; a later call restarts the sign-in.
    */
-  public async signIn(): Promise<boolean> {
+  public signIn(): Promise<boolean> {
+    if (this.startingSignIn !== null && this.currentSignIn) return this.currentSignIn;
+    const run = this.runSignIn();
+    this.currentSignIn = run;
+    const clear = () => {
+      if (this.currentSignIn === run) this.currentSignIn = null;
+    };
+    run.then(clear, clear);
+    return run;
+  }
+
+  private async runSignIn(): Promise<boolean> {
     const clientId = this.clientId;
     if (!isValidClientId(clientId)) {
       this.setStatus({ state: "error", message: "Enter your Spotify app's Client ID in Settings first." });
@@ -136,11 +152,20 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
     const verifier = createCodeVerifier();
     const state = createState();
     let receiver: LoopbackReceiver;
+    this.startingSignIn = generation;
     try {
       receiver = await startLoopbackReceiver(state, SIGN_IN_TIMEOUT_MS);
     } catch (error) {
       log.warn("Could not start the Spotify sign-in listener", error);
-      this.setStatus({ state: "error", message: "Could not listen for the Spotify sign-in on 127.0.0.1." });
+      if (generation === this.generation) this.setStatus({ state: "error", message: "Could not listen for the Spotify sign-in on 127.0.0.1." });
+      return false;
+    } finally {
+      if (this.startingSignIn === generation) this.startingSignIn = null;
+    }
+    // A newer signIn(), cancelSignIn() or signOut() happened while the listener was starting (e.g. a double
+    // click): it owns the sign-in now. Close this listener and do not open a second browser tab.
+    if (generation !== this.generation) {
+      receiver.close();
       return false;
     }
     this.pendingSignIn = receiver;
@@ -182,7 +207,14 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
   }
 
   public cancelSignIn(): void {
-    if (!this.pendingSignIn) return;
+    if (!this.pendingSignIn) {
+      // Cancelling while the listener is still starting: invalidate that attempt so it never opens the browser.
+      if (this.startingSignIn === null) return;
+      this.startingSignIn = null;
+      this.generation++;
+      this.setStatus(this.token ? this.signedInStatus() : { state: "signedOut" });
+      return;
+    }
     this.generation++;
     this.pendingSignIn.close();
     this.pendingSignIn = null;

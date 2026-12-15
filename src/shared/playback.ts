@@ -150,6 +150,21 @@ export function isSpotifyUri(value: unknown): value is string {
   return typeof value === "string" && (SPOTIFY_URI_PATTERN.test(value) || SPOTIFY_COLLECTION_URI_PATTERN.test(value));
 }
 
+/**
+ * Current playback position in milliseconds. Providers only publish progressMs when it changes
+ * unexpectedly (Connect) or every few seconds (web), so while playing it is advanced from
+ * progressUpdatedAt to now. Clamped to the track duration; gaps over a minute are not extrapolated.
+ */
+export function currentProgressMs(state: Pick<PlayerSnapshot, "progressMs" | "progressUpdatedAt" | "state" | "track">, now = Date.now()): number {
+  const base = typeof state.progressMs === "number" && Number.isFinite(state.progressMs) ? Math.max(0, state.progressMs) : 0;
+  const sampledAt = state.progressUpdatedAt;
+  const elapsed =
+    state.state === PlaybackState.Playing && typeof sampledAt === "number" && Number.isFinite(sampledAt) ? Math.max(0, Math.min(now - sampledAt, 60_000)) : 0;
+  const duration = state.track?.durationMs;
+  const progress = base + elapsed;
+  return typeof duration === "number" && Number.isFinite(duration) && duration > 0 ? Math.min(progress, duration) : progress;
+}
+
 export function emptySnapshot(provider: PlaybackProviderId): PlayerSnapshot {
   return {
     provider,

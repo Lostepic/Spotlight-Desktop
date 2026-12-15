@@ -66,6 +66,13 @@ function state(progress, overrides = {}) {
   assert.equal(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://open.spotify.com/"), null);
   assert.ok(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://accounts.spotify.com/login"));
   assert.ok(playerNavigation("https://appleid.apple.com/auth/authorize", "https://accounts.spotify.com/login"));
+  assert.ok(playerNavigation("https://www.facebook.com/v18.0/dialog/oauth?client_id=1", "https://accounts.spotify.com/login"));
+  assert.ok(playerNavigation("https://www.facebook.com/login.php?next=x", "https://www.facebook.com/v18.0/dialog/oauth?client_id=1"));
+  // Inside a provider, only its sign-in flow is allowed, not the rest of its site.
+  for (const url of ["https://www.facebook.com/help", "https://www.facebook.com/", "https://www.facebook.com/r.php", "https://appleid.apple.com/account/manage"]) {
+    assert.equal(playerNavigation(url, "https://www.facebook.com/login.php"), null, url);
+    assert.equal(playerNavigation(url, "https://accounts.spotify.com/login"), null, url);
+  }
   for (const url of ["http://open.spotify.com/", "https://open.spotify.com:444/", "https://user@open.spotify.com/", "https://open.spotify.com.invalid/", "file:///example", "invalid"]) {
     assert.equal(playerNavigation(url, "https://accounts.spotify.com/"), null);
     assert.equal(externalPlayerLink(url), null);
@@ -374,6 +381,18 @@ function state(progress, overrides = {}) {
   assert.equal(session.sequence, sequence + 1);
   assert.equal(session.listenedSeconds, 0);
   console.log("PASS: seeks, pauses, buffering and repeat boundaries");
+
+  // Connect mode publishes progressMs only on changes or every few seconds; progress is interpolated.
+  const connect = new ListeningSession();
+  const sample = () => state(0, { provider: "connect", progressUpdatedAt: 1000 });
+  connect.update(sample(), 1000);
+  for (let now = 6000; now <= 31000; now += 5000) connect.update(sample(), now); // queue/volume events, same sample
+  assert.equal(connect.listenedSeconds, 30, "interpolated progress counts listening time between samples");
+  const { currentProgressMs } = await load("../shared/playback.ts");
+  assert.equal(currentProgressMs({ ...state(10), progressUpdatedAt: 1000 }, 3500), 12500);
+  assert.equal(currentProgressMs({ ...state(10, { state: "paused" }), progressUpdatedAt: 1000 }, 3500), 10000);
+  assert.equal(currentProgressMs({ ...state(39), progressUpdatedAt: 1000 }, 9000), 40000, "clamped to the duration");
+  console.log("PASS: interpolated progress for sparse (Connect) samples");
 
   const Enhancements = (await load("integrations/enhancements/index.ts")).default;
   const enhancements = new Enhancements();

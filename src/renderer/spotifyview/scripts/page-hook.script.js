@@ -5,7 +5,9 @@
 //  - MediaSession.prototype.setPositionState is wrapped to observe the reported position/duration
 //    (the Media Session API has no getter for it).
 //  - Media elements the player creates (often detached from the document) are remembered when
-//    play() is called, so the preload can read their state and apply seek/volume/setSinkId.
+//    play() is called, so the preload can read their state and apply setSinkId (output device).
+//    Nothing here writes playback position, volume or mute: those go through the player's own
+//    controls, which the player disables during ads.
 //
 // Messages are exchanged as CustomEvents on document whose detail is a JSON string (primitives
 // cross worlds reliably; objects do not). The page can see and forge these events: the preload and
@@ -146,18 +148,6 @@
         case "media":
           reply(!!element, mediaState(element));
           return;
-        case "seek":
-          if (!element || !finite(command.seconds) || command.seconds < 0) return reply(false);
-          element.currentTime = Math.min(command.seconds, finite(element.duration) ? element.duration : command.seconds);
-          return reply(true);
-        case "volume":
-          if (!element || !finite(command.volume) || command.volume < 0 || command.volume > 1) return reply(false);
-          element.volume = command.volume;
-          return reply(true);
-        case "muted":
-          if (!element || typeof command.muted !== "boolean") return reply(false);
-          element.muted = command.muted;
-          return reply(true);
         case "sink": {
           if (command.sinkId !== null && (typeof command.sinkId !== "string" || command.sinkId.length > 512)) return reply(false);
           // "" is the user agent default; null means "leave unchanged / default".

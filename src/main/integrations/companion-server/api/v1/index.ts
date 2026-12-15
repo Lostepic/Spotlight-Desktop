@@ -35,7 +35,16 @@ import {
 } from "../../api-shared/errors";
 import path from "node:path";
 import { COMPANION_APP_NAME_ARGUMENT } from "../../../../../shared/integrations/companion-server/types";
-import { isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot, QueueItem, RepeatMode, SPOTIFY_ID_PATTERN } from "../../../../../shared/playback";
+import {
+  currentProgressMs,
+  isSpotifyUri,
+  PlaybackState,
+  PlayerCommand,
+  PlayerSnapshot,
+  QueueItem,
+  RepeatMode,
+  SPOTIFY_ID_PATTERN
+} from "../../../../../shared/playback";
 
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
 
@@ -80,7 +89,7 @@ export const transformPlayerState = (state: PlayerSnapshot) => {
   return {
     player: {
       trackState: legacyTrackState[state.state] ?? -1,
-      videoProgress: state.progressMs / 1000,
+      videoProgress: currentProgressMs(state) / 1000,
       volume: state.volume,
       muted: state.muted,
       adPlaying: false,

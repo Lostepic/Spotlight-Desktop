@@ -1,8 +1,11 @@
 // Executes PlayerCommand objects in the web player.
 //
 // Order of preference for every command: the player's own controls (click / slider input), then
-// pointer simulation, then the media element through the main-world hook, and finally a trusted
-// keyboard shortcut sent by the main process. Commands never throw.
+// pointer simulation, and finally a trusted keyboard shortcut sent by the main process. Commands never
+// throw.
+//
+// Seek, volume and mute go through the player's own controls only, never the media element directly:
+// the player disables its controls during ads, and writing the element would let a seek skip an ad.
 
 import { PlaybackState, RepeatMode, type PlayerCommand } from "~shared/playback";
 import type { PageBridge } from "./bridge";
@@ -50,10 +53,14 @@ async function seekTo(host: CommandHost, positionMs: number): Promise<void> {
   };
   if (durationMs && durationMs > 0) {
     const fraction = Math.min(positionMs, durationMs) / durationMs;
-    if (setRangeFraction(find<HTMLInputElement>("progressInput"), fraction) && (await until(near))) return;
-    if (pressAtFraction(find("progressBar"), fraction) && (await until(near))) return;
+    const input = find<HTMLInputElement>("progressInput");
+    const bar = find("progressBar");
+    // The player disables seeking while an ad plays; respect that rather than simulating a pointer press.
+    if (input?.disabled || bar?.getAttribute("aria-disabled") === "true" || bar?.closest("[aria-disabled='true'], [disabled]")) return;
+    if (setRangeFraction(input, fraction) && (await until(near))) return;
+    if (pressAtFraction(bar, fraction) && (await until(near))) return;
   }
-  await host.bridge.request("seek", { seconds: positionMs / 1000 });
+  // The progress control is missing or disabled (e.g. during an ad): leave playback alone.
 }
 
 async function setVolume(host: CommandHost, volume: number): Promise<void> {
@@ -64,14 +71,14 @@ async function setVolume(host: CommandHost, volume: number): Promise<void> {
   };
   if (setRangeFraction(find<HTMLInputElement>("volumeInput"), fraction) && (await until(near, 800))) return;
   if (pressAtFraction(find("volumeSlider") ?? find("volumeBar"), fraction) && (await until(near, 800))) return;
-  await host.bridge.request("volume", { volume: fraction });
+  // The volume control did not respond; never write the media element directly.
 }
 
 async function setMuted(host: CommandHost, muted: boolean): Promise<void> {
   const isMuted = () => readVolume(host.bridge) === 0 || host.bridge.media?.muted === true;
   if (isMuted() === muted) return;
   if (clickSelector("muteButton") && (await until(() => isMuted() === muted, 800))) return;
-  await host.bridge.request("muted", { muted });
+  // The mute control did not respond; never write the media element directly.
 }
 
 /** Clicks a multi-state toggle until check() is true (at most `max` clicks). */
