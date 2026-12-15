@@ -1,4 +1,6 @@
-import playerStateStore, { PlayerState, Thumbnail, VideoDetails, VideoState } from "../../player-state-store";
+import playerStateStore from "../../player-state-store";
+import { Artwork, PlaybackState, PlayerSnapshot, Track } from "../../../shared/playback";
+import { spotifyWebLink } from "../../music-access";
 import IIntegration from "../integration";
 import MemoryStore from "../../memory-store";
 import { MemoryStoreSchema } from "~shared/store/schema";
@@ -6,9 +8,9 @@ import DiscordClient from "./minimal-discord-client";
 import log from "electron-log";
 import { DiscordActivityType } from "./minimal-discord-client/types";
 
-const DISCORD_CLIENT_ID = "1143202598460076053";
+import { DISCORD_CLIENT_ID } from "./client-id";
 
-function getHighestResThumbnail(thumbnails: Thumbnail[]): string {
+function getHighestResThumbnail(thumbnails: Artwork[]): string {
   if (thumbnails.length === 0) return "";
 
   return thumbnails.reduce(
@@ -17,11 +19,11 @@ function getHighestResThumbnail(thumbnails: Thumbnail[]): string {
   ).url;
 }
 
-function getSmallImageKey(state: VideoState) {
+function getSmallImageKey(state: PlaybackState) {
   // Developer Note:
   // You can add "-invert" to the end of the image key to invert (Black with White Border)
   switch (state) {
-    case VideoState.Playing: {
+    case PlaybackState.Playing: {
       return "play-border";
     }
     default: {
@@ -30,9 +32,9 @@ function getSmallImageKey(state: VideoState) {
   }
 }
 
-function getSmallImageText(state: VideoState) {
+function getSmallImageText(state: PlaybackState) {
   switch (state) {
-    case VideoState.Playing: {
+    case PlaybackState.Playing: {
       return "Playing";
     }
     default: {
@@ -63,11 +65,11 @@ export default class DiscordPresence implements IIntegration {
   private activityDebounceTimeout: NodeJS.Timeout | null = null;
   private pauseTimeout: string | number | NodeJS.Timeout = null;
   private connectionRetryTimeout: NodeJS.Timeout | null = null;
-  private hasFullMetadata = false;
-  private stateCallback: (event: PlayerState) => void = null;
+  private stateCallback: (event: PlayerSnapshot) => void = null;
 
-  private videoState: VideoState | null = null;
-  private videoDetails: Partial<VideoDetails> | null = null;
+  private playbackState: PlaybackState | null = null;
+  private track: Track | null = null;
+  /** Seconds. */
   private progress: number | null = null;
 
   private connectionRetries: number = 0;
@@ -79,39 +81,41 @@ export default class DiscordPresence implements IIntegration {
       if (!this.enabled || !this.ready || !this.discordClient) {
         return;
       }
-      if (!this.videoDetails) {
+      if (!this.track) {
         this.clearActivity();
         return;
       }
-      const { title, author, album, id, thumbnails, durationSeconds, channelId, albumId } = this.videoDetails;
-      const thumbnail = getHighestResThumbnail(thumbnails ?? []);
+      const { title, artists, album, uri, artwork, artworkUrl, durationMs } = this.track;
+      const thumbnail = getHighestResThumbnail(artwork ?? []) || artworkUrl || "";
+      const playing = this.playbackState === PlaybackState.Playing;
+      const albumLink = this.track.albumId ? spotifyWebLink(`spotify:album:${this.track.albumId}`) : null;
       this.discordClient.setActivity({
         type: DiscordActivityType.Listening,
         status_display_type: this.activityDisplay,
         details: stringLimit(title ?? "", 128, 2),
-        details_url: `https://music.youtube.com/watch?v=${id}`,
-        state: stringLimit(author ?? "", 128, 2),
-        state_url: `https://music.youtube.com/channel/${channelId}`,
+        details_url: spotifyWebLink(uri) ?? undefined,
+        state: stringLimit(artists?.join(", ") ?? "", 128, 2),
         timestamps: {
-          start: this.videoState === VideoState.Playing ? Date.now() - this.progress * 1000 : undefined,
-          end: this.videoState === VideoState.Playing ? Date.now() + (durationSeconds - this.progress) * 1000 : undefined
+          start: playing ? Date.now() - this.progress * 1000 : undefined,
+          end: playing ? Date.now() + (durationMs / 1000 - this.progress) * 1000 : undefined
         },
         assets: {
-          large_image: thumbnail && thumbnail.length <= 256 ? thumbnail : "ytmd-logo",
+          large_image: thumbnail && thumbnail.length <= 256 ? thumbnail : "spotlight-logo",
           large_text: album ? stringLimit(album, 128, 2) : undefined,
-          large_url: albumId ? `https://music.youtube.com/browse/${albumId}` : undefined,
-          small_image: getSmallImageKey(this.videoState),
-          small_text: getSmallImageText(this.videoState)
+          large_url: albumLink ?? undefined,
+          small_image: getSmallImageKey(this.playbackState),
+          small_text: getSmallImageText(this.playbackState)
         },
         instance: false,
-        buttons: this.showPlaybackButton
-          ? [
-              {
-                label: "Play on YTMDesktop",
-                url: `ytmd://play/${id}`
-              }
-            ]
-          : []
+        buttons:
+          this.showPlaybackButton && spotifyWebLink(uri)
+            ? [
+                {
+                  label: "Listen on Spotify",
+                  url: spotifyWebLink(uri)
+                }
+              ]
+            : []
       });
       this.activityCleared = false;
     }, 1000);
@@ -123,38 +127,36 @@ export default class DiscordPresence implements IIntegration {
     this.activityCleared = true;
   }
 
-  private playerStateChanged(state: PlayerState) {
+  private playerStateChanged(state: PlayerSnapshot) {
     if (!this.ready) return;
 
-    const { videoDetails, videoProgress, trackState, hasFullMetadata } = state;
-    if (!videoDetails) {
-      this.videoDetails = null;
+    const { track, progressMs, state: playbackState } = state;
+    if (!track) {
+      this.track = null;
       this.clearActivity();
       return;
     }
-    const oldState = this.videoState ?? null;
-    const oldId = this.videoDetails?.id ?? null;
+    const oldState = this.playbackState ?? null;
+    const oldUri = this.track?.uri ?? null;
     const oldProgress = this.progress ?? null;
-    const metadataBecameReady = hasFullMetadata && !this.hasFullMetadata;
-    this.hasFullMetadata = hasFullMetadata;
-    this.videoState = trackState;
-    this.videoDetails = videoDetails;
-    this.progress = Math.floor(videoProgress);
+    const metadataChanged = this.track?.title !== track.title || this.track?.artworkUrl !== track.artworkUrl;
+    this.playbackState = playbackState;
+    this.track = track;
+    this.progress = Math.floor(progressMs / 1000);
     if (
-      hasFullMetadata &&
-      (metadataBecameReady ||
-        oldState !== this.videoState ||
-        oldId !== this.videoDetails.id ||
-        Math.abs(this.progress - oldProgress) > 1 ||
-        oldProgress > this.progress)
+      metadataChanged ||
+      oldState !== this.playbackState ||
+      oldUri !== track.uri ||
+      Math.abs(this.progress - oldProgress) > 1 ||
+      oldProgress > this.progress
     ) {
       this.UpdateActivity();
     }
 
-    if (state.trackState === VideoState.Playing) {
+    if (playbackState === PlaybackState.Playing) {
       clearTimeout(this.pauseTimeout);
       this.pauseTimeout = null;
-    } else if (oldState !== trackState || oldId !== videoDetails.id) {
+    } else if (oldState !== playbackState || oldUri !== track.uri) {
       clearTimeout(this.pauseTimeout);
       this.pauseTimeout = setTimeout(() => {
         this.clearActivity();
@@ -189,6 +191,10 @@ export default class DiscordPresence implements IIntegration {
   public enable(): void {
     this.enabled = true;
     if (this.discordClient) return;
+    if (!DISCORD_CLIENT_ID) {
+      log.info("Discord presence has no application id configured");
+      return;
+    }
     this.discordClient = new DiscordClient(DISCORD_CLIENT_ID);
 
     this.discordClient.on("connect", () => {
@@ -197,9 +203,8 @@ export default class DiscordPresence implements IIntegration {
       this.connectionRetryTimeout = null;
       this.ready = true;
       this.connectionRetries = 0;
-      this.videoDetails = null;
-      this.videoState = null;
-      this.hasFullMetadata = false;
+      this.track = null;
+      this.playbackState = null;
       this.activityCleared = true;
       this.memoryStore.set("discordPresenceConnectionFailed", false);
       this.playerStateChanged(playerStateStore.getState());
@@ -235,9 +240,5 @@ export default class DiscordPresence implements IIntegration {
     this.ready = false;
     this.discordClient.destroy();
     this.discordClient = null;
-  }
-
-  public getYTMScripts(): { name: string; script: string }[] {
-    return [];
   }
 }

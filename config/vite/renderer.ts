@@ -50,7 +50,7 @@ export default defineConfig({
     }
   },
   define: {
-    YTMD_GIT_COMMIT_HASH: JSON.stringify(gitCommitHash),
-    YTMD_GIT_BRANCH: JSON.stringify(gitBranch)
+    SPOTLIGHT_GIT_COMMIT_HASH: JSON.stringify(gitCommitHash),
+    SPOTLIGHT_GIT_BRANCH: JSON.stringify(gitBranch)
   }
 });

@@ -6,10 +6,26 @@ import { WindowsEventArguments } from "~shared/types";
 import { MemoryStoreSchema } from "~shared/store/schema";
 import MemoryStore from "../../store-ipc/memory-store";
 import type { SmallDisplayPlayer, SmallDisplayPresentation, SmallDisplayCommand, SmallDisplayQueue, SmallDisplayBrowsePage } from "~shared/small-display";
+import type { BrowsePage, BrowseResult, PlaybackDevice, PlayerCommand, PlayerSnapshot } from "~shared/playback";
 
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
-contextBridge.exposeInMainWorld("ytmd", {
+function subscribe<T>(channel: string, callback: (value: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, value: T) => callback(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const api = {
+  /** Provider-neutral playback (see src/main/ipc/playback-ipc.ts). */
+  playback: {
+    execute: (command: PlayerCommand) => ipcRenderer.send("playback:execute", command),
+    getState: (): Promise<PlayerSnapshot | null> => ipcRenderer.invoke("playback:getState"),
+    onState: (callback: (value: PlayerSnapshot) => void) => subscribe("playback:state", callback),
+    search: (query: string): Promise<BrowseResult> => ipcRenderer.invoke("playback:search", query),
+    browse: (page: BrowsePage): Promise<BrowseResult> => ipcRenderer.invoke("playback:browse", page),
+    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices")
+  },
   smallDisplay: {
     sandboxed: process.sandboxed === true,
     getPresentation: (): Promise<SmallDisplayPresentation> => ipcRenderer.invoke("smallDisplay:getPresentation"),
@@ -23,22 +39,12 @@ contextBridge.exposeInMainWorld("ytmd", {
     chooseDisplay: () => ipcRenderer.send("smallDisplay:chooseDisplay"),
     watchQueue: (open: boolean, start?: number) => ipcRenderer.send("smallDisplay:watchQueue", open, start),
     playQueueItem: (index: number, id: string) => ipcRenderer.send("smallDisplay:playQueueItem", index, id),
-    onQueue: (callback: (value: SmallDisplayQueue) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, value: SmallDisplayQueue) => callback(value);
-      ipcRenderer.on("smallDisplay:queue", listener);
-      return () => ipcRenderer.removeListener("smallDisplay:queue", listener);
-    },
+    onQueue: (callback: (value: SmallDisplayQueue) => void) => subscribe("smallDisplay:queue", callback),
+    /** Data results in connect mode. The web player shows results in its own view instead. */
+    onBrowseResult: (callback: (value: BrowseResult) => void) => subscribe("smallDisplay:browseResult", callback),
     command: (command: SmallDisplayCommand, value?: number | string) => ipcRenderer.send("smallDisplay:command", command, value),
-    onPresentation: (callback: (value: SmallDisplayPresentation) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, value: SmallDisplayPresentation) => callback(value);
-      ipcRenderer.on("smallDisplay:presentation", listener);
-      return () => ipcRenderer.removeListener("smallDisplay:presentation", listener);
-    },
-    onState: (callback: (value: SmallDisplayPlayer) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, value: SmallDisplayPlayer) => callback(value);
-      ipcRenderer.on("smallDisplay:state", listener);
-      return () => ipcRenderer.removeListener("smallDisplay:state", listener);
-    }
+    onPresentation: (callback: (value: SmallDisplayPresentation) => void) => subscribe("smallDisplay:presentation", callback),
+    onState: (callback: (value: SmallDisplayPlayer) => void) => subscribe("smallDisplay:state", callback)
   },
   minimizeWindow: () => ipcRenderer.send("mainWindow:minimize"),
   maximizeWindow: () => ipcRenderer.send("mainWindow:maximize"),
@@ -50,12 +56,16 @@ contextBridge.exposeInMainWorld("ytmd", {
   },
   requestWindowState: () => ipcRenderer.send("mainWindow:requestWindowState"),
   openSettingsWindow: () => ipcRenderer.send("settingsWindow:open"),
-  switchFocus: (context: string) => ipcRenderer.send("ytmView:switchFocus", context),
-  ytmViewNavigateDefault: () => ipcRenderer.send("ytmView:navigateDefault"),
-  ytmViewRecreate: () => ipcRenderer.send("ytmView:recreate"),
-  openCurrentSongInBrowser: () => ipcRenderer.send("ytmView:openCurrentSongInBrowser"),
+  switchFocus: (context: "main" | "player") => ipcRenderer.send("playerView:switchFocus", context),
+  playerViewNavigateDefault: () => ipcRenderer.send("playerView:navigateDefault"),
+  playerViewRecreate: () => ipcRenderer.send("playerView:recreate"),
+  openCurrentSongInBrowser: () => ipcRenderer.send("playerView:openCurrentSongInBrowser"),
   memoryStore: {
-    onStateChanged: memoryStore.onStateChanged.bind(memoryStore)
+    onStateChanged: memoryStore.onStateChanged.bind(memoryStore) as MemoryStore<MemoryStoreSchema>["onStateChanged"]
   },
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate")
-});
+};
+
+contextBridge.exposeInMainWorld("spotlight", api);
+
+export type MainWindowApi = typeof api;

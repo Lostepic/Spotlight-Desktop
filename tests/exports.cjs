@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 (async () => {
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ytmd-export-test-"));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "spotlight-export-test-"));
   let writes = 0;
   let mkdirs = 0;
   let failText = false;
@@ -42,28 +42,29 @@ const vm = require("node:vm");
       if (name === "electron") return { app: { getPath: () => directory, getVersion: () => "test" }, safeStorage: {} };
       if (name === "electron-log") return { warn() {} };
       if (name === "fs/promises") return monitoredFs;
-      if (name === "../../player-state-store") return { VideoState: { Playing: 1 } };
+      if (name === "../../player-state-store") return { __esModule: true, default: {} };
       return require(name);
     }
   });
   try {
     const enhancements = new module.exports.default();
-    const state = { videoDetails: { title: "Track", author: "Artist", id: "track", durationSeconds: 200 }, videoProgress: 5, trackState: 1 };
-    const jsonPath = path.join(directory, "YTM Desktop/now-playing.json");
-    const textPath = path.join(directory, "YTM Desktop/now-playing.txt");
+    const track = { id: "4uLU6hMCjMI75M1A2tKUQC", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", title: "Track", artists: ["Artist"], album: "", artwork: [], durationMs: 200000 };
+    const state = { provider: "web", track, progressMs: 5000, state: "playing" };
+    const jsonPath = path.join(directory, "Spotlight Desktop/now-playing.json");
+    const textPath = path.join(directory, "Spotlight Desktop/now-playing.txt");
     await enhancements.exportNowPlaying(state);
     const initial = await fs.readFile(jsonPath, "utf8");
     assert.equal(writes, 2);
     await enhancements.exportNowPlaying(state);
     assert.equal(writes, 2, "unchanged samples must not rewrite either file");
     assert.equal(await fs.readFile(jsonPath, "utf8"), initial);
-    const newer = { ...state, videoProgress: 6 };
+    const newer = { ...state, progressMs: 6000 };
     await Promise.all([enhancements.exportNowPlaying(newer), enhancements.exportNowPlaying(newer)]);
     assert.equal(writes, 3, "only one JSON write may run; unchanged text must not be rewritten");
     assert.equal(mkdirs, 1);
     assert.equal(JSON.parse(await fs.readFile(jsonPath, "utf8")).progress, 6);
     failText = true;
-    const changed = { ...newer, videoDetails: { ...state.videoDetails, title: "Next" } };
+    const changed = { ...newer, track: { ...track, title: "Next" } };
     await enhancements.exportNowPlaying(changed);
     assert.equal(await fs.readFile(textPath, "utf8"), "Artist — Track");
     failText = false;

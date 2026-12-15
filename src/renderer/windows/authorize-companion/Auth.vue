@@ -5,16 +5,16 @@ const appName = ref("");
 const code = ref("");
 
 function denyCompanion() {
-  window.ytmd.sendResult(false);
+  window.spotlight.sendResult(false);
 }
 
 function allowCompanion() {
-  window.ytmd.sendResult(true);
+  window.spotlight.sendResult(true);
 }
 
 onBeforeMount(async () => {
-  appName.value = await window.ytmd.getAppName();
-  code.value = await window.ytmd.getCode();
+  appName.value = await window.spotlight.getAppName();
+  code.value = await window.spotlight.getCode();
 });
 </script>
 
@@ -23,7 +23,7 @@ onBeforeMount(async () => {
     <div class="container">
       <h1 class="title">Companion Authorization Request</h1>
       <p class="subtitle">
-        <b>{{ appName }}</b> would like to control YouTube Music Desktop App
+        <b>{{ appName }}</b> would like to control Spotlight Desktop
       </p>
       <p class="code-confirm">
         Please ensure the code below matches what <b>{{ appName }}</b> is showing

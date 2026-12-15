@@ -1,8 +1,8 @@
 {
-  "name": "youtube-music-desktop-app",
-  "productName": "YTM Desktop",
-  "version": "3.5.7",
-  "description": "An independent, open-source desktop client for YouTube Music",
+  "name": "spotlight-desktop",
+  "productName": "Spotlight Desktop",
+  "version": "0.1.0",
+  "description": "An independent desktop client for Spotify",
   "main": ".vite/main/index.cjs",
   "private": true,
   "workspaces": [
@@ -17,10 +17,10 @@
     "lint:fix": "eslint --ext .ts,.tsx,.vue . --fix",
     "typecheck": "vue-tsc --noEmit",
     "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/dependencies.cjs && node tests/exports.cjs",
-    "test:built": "node tests/bundles.cjs && node tests/player-controls.cjs --built && node tests/settings-built.cjs && node tests/equalizer.cjs && node tests/small-display.cjs",
+    "test:built": "node tests/bundles.cjs && node tests/settings-built.cjs && node tests/small-display.cjs",
     "test:windows-startup": "node tests/windows-packaged-startup.cjs",
     "test:windows-installer": "pwsh -NoProfile -File tests/windows-installer.ps1",
-    "test:ui": "node tests/playback-coachmark.cjs && node tests/player-controls.cjs && node tests/equalizer.cjs",
+    "test:ui": "node tests/small-display.cjs",
     "prettier": "prettier --check \"src/**/*.{ts,tsx,vue,js,css}\" \"config/**/*.ts\" \"*.{ts,json}\"",
     "prettier:fix": "prettier --write \"src/**/*.{ts,tsx,vue,js,css}\" \"config/**/*.ts\" \"*.{ts,json}\"",
     "check": "yarn typecheck && yarn lint && yarn prettier",
@@ -28,19 +28,23 @@
     "postinstall": "husky"
   },
   "keywords": [
-    "youtube-music",
+    "spotify-client",
     "desktop",
     "electron",
     "music",
-    "stream-deck"
+    "stream-deck",
+    "small-display"
   ],
   "author": {
     "name": "AaranCloud",
     "email": "10285730+Lostepic@users.noreply.github.com"
   },
-  "repository": "github:Lostepic/ytmdesktop",
-  "bugs": "https://github.com/Lostepic/ytmdesktop/issues",
-  "homepage": "https://github.com/Lostepic/ytmdesktop#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop.git"
+  },
+  "bugs": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop/issues",
+  "homepage": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop",
   "license": "GPL-3.0-only",
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
@@ -55,7 +59,7 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.4",
     "@vitejs/plugin-vue": "^6.0.11",
-    "electron": "45.7.0",
+    "electron": "https://github.com/castlabs/electron-releases#v45.5.0+wvcus",
     "esbuild": "^0.28.2",
     "eslint": "^10.15.0",
     "eslint-config-prettier": "^10.1.8",

@@ -37,7 +37,7 @@ const EventEmitter = require("node:events");
   assert.ok(parsed.services.program, "patched minimatch must preserve typed parser project discovery");
   console.log("PASS: lint parser discovers typed projects with patched minimatch");
   const { default: Conf } = await import("conf");
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-upgrade-test-"));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "spotlight-upgrade-test-"));
   const store = new Conf({ cwd: directory, defaults: { integrations: {} } });
   store.set("integrations.companionServerAuthTokens", "fixture");
   store.set("appearance.zoom", 80);
@@ -218,24 +218,13 @@ const EventEmitter = require("node:events");
     ).toString("hex")
   );
   const companion = new module.exports.default();
-  let playlistChannel;
-  const playlists = [{ id: "test-list", title: "Test playlist", thumbnails: [{ url: "https://example.com/art.jpg", width: 240, height: 240 }] }];
-  const webContents = Object.assign(new EventEmitter(), {
-    mainFrame: { url: "https://music.youtube.com/" },
-    isDestroyed: () => false,
-    isCrashed: () => false,
-    send: (...args) => {
-      if (args[0] === "ytmView:getPlaylists") {
-        playlistChannel = `ytmView:getPlaylists:response:${args[1]}`;
-        queueMicrotask(() => {
-          ipcMain.emit(playlistChannel, { sender: {} }, [{ id: "untrusted" }]);
-          ipcMain.emit(playlistChannel, { sender: webContents, senderFrame: { url: "https://music.youtube.com/" } }, [{ id: "subframe" }]);
-          ipcMain.emit(playlistChannel, { sender: webContents, senderFrame: webContents.mainFrame }, playlists);
-        });
-      } else commands.push(args);
-    }
-  });
-  companion.provide(store, memoryStore, { webContents });
+  const playlists = [{ uri: "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", kind: "playlist", title: "Test playlist", artworkUrl: "https://i.scdn.co/image/art" }];
+  const playback = {
+    provider: {},
+    execute: async command => commands.push(command),
+    listPlaylists: async () => [...playlists, { uri: "spotify:album:37i9dQZF1DXcBWIGoYBM5M", kind: "album", title: "Not a playlist" }]
+  };
+  companion.provide(store, memoryStore, playback);
   companion.listenPort = 0;
   await companion.enable();
   const server = companion.fastifyServer;
@@ -248,9 +237,9 @@ const EventEmitter = require("node:events");
       response = await server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: tokens[i] }, payload: payloads[i] });
       assert.equal(response.statusCode, 204, response.body);
     }
-    assert.equal(commands[0][1], "playPause");
-    assert.equal(commands[1][2], 65);
-    assert.equal(commands[2][2], "ONE");
+    assert.equal(commands[0].type, "playPause");
+    assert.equal(commands[1].volume, 65);
+    assert.deepEqual({ ...commands[2] }, { type: "setRepeat", repeat: "track" });
     response = await server.inject({
       method: "POST",
       url: "/api/v1/command",
@@ -264,37 +253,24 @@ const EventEmitter = require("node:events");
     console.log("PASS: TypeBox 1/Fastify validates existing authenticated Stream Deck commands and rejects invalid input");
     response = await server.inject({ method: "GET", url: "/api/v1/playlists", headers: { authorization: tokens[0] } });
     assert.equal(response.statusCode, 200, response.body);
-    assert.deepEqual(response.json(), playlists);
-    assert.equal(ipcMain.listenerCount(playlistChannel), 0);
-    console.log("PASS: companion playlist artwork, trusted reply validation and request listener cleanup");
+    assert.deepEqual(response.json(), [
+      { id: playlists[0].uri, title: "Test playlist", thumbnails: [{ url: playlists[0].artworkUrl, width: 300, height: 300 }], thumbnailUrl: playlists[0].artworkUrl }
+    ]);
+    console.log("PASS: companion playlists come from the active provider, playlists only");
 
     const pause = () => new Promise(resolve => setTimeout(resolve, 150));
     const send = (token, payload) => server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: token }, payload });
-    assert.equal(webContents.listenerCount("destroyed"), 0);
-    assert.equal(webContents.listenerCount("render-process-gone"), 0);
     await pause();
-    const interrupted = Object.assign(new EventEmitter(), {
-      isDestroyed: () => false,
-      isCrashed: () => false,
-      send: (_channel, id) => {
-        playlistChannel = `ytmView:getPlaylists:response:${id}`;
-        interrupted.isCrashed = () => true;
-        interrupted.emit("render-process-gone");
-      }
-    });
-    companion.provide(store, memoryStore, { webContents: interrupted });
+    companion.provide(store, memoryStore, { provider: null });
     response = await server.inject({ method: "GET", url: "/api/v1/playlists", headers: { authorization: tokens[1] } });
-    assert.equal(response.json().code, "YOUTUBE_MUSIC_UNVAILABLE");
-    assert.equal(ipcMain.listenerCount(playlistChannel), 0);
-    assert.equal(interrupted.listenerCount("destroyed"), 0);
-    assert.equal(interrupted.listenerCount("render-process-gone"), 0);
+    assert.equal(response.json().code, "PLAYER_UNAVAILABLE");
     response = await send(tokens[0], { command: "next" });
-    assert.equal(response.json().code, "YOUTUBE_MUSIC_UNVAILABLE");
-    companion.provide(store, memoryStore, { webContents });
+    assert.equal(response.json().code, "PLAYER_UNAVAILABLE");
+    companion.provide(store, memoryStore, playback);
     assert.equal((await send(tokens[1], { command: "next" })).statusCode, 204);
-    assert.equal(commands.at(-1)[1], "next");
+    assert.equal(commands.at(-1).type, "next");
     assert.equal((await send(tokens[2], { command: "playQueueIndex", data: 0.5 })).statusCode, 400);
-    console.log("PASS: companion rejects interrupted playlist reads and recovers on a new player");
+    console.log("PASS: companion reports an unavailable player and recovers when a provider is active");
     response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "attacker.example:9863" } });
     assert.equal(response.statusCode, 403, "a rebound DNS name must not reach the API");
     response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "127.0.0.1:9863" } });
@@ -399,27 +375,6 @@ const EventEmitter = require("node:events");
     assert.equal(memoryEvents.listenerCount("changed"), 0);
   }
 
-  class Media {
-    get volume() {
-      return this.value ?? 1;
-    }
-    set volume(value) {
-      this.value = value;
-    }
-  }
-  const context = { HTMLMediaElement: Media, window: {} };
-  const enableVolumeRatio = vm.runInNewContext(
-    fs.readFileSync(path.join(__dirname, "../src/main/integrations/volume-ratio/script/enable.script.js"), "utf8"),
-    context
-  );
-  enableVolumeRatio();
-  const media = new Media();
-  media.volume = 0.5;
-  assert.equal(media.value, 0.125);
-  assert.equal(media.volume, 0.5);
-  assert.equal(Object.hasOwn(context, "get"), false);
-  assert.equal(Object.hasOwn(context, "set"), false);
-  console.log("PASS: volume ratio preserves its curve without leaking globals");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

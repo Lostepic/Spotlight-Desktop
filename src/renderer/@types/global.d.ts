@@ -1,74 +1,15 @@
-import { WindowsEventArguments } from "~shared/types";
-import Store from "../store-ipc/store";
-import { SettingsSnapshot, MemoryStoreSchema } from "~shared/store/schema";
-import type { CompanionSummary } from "~shared/integrations/companion-server/types";
-import MemoryStore from "../store-ipc/memory-store";
-import type { SmallDisplayPlayer, SmallDisplayPresentation, SmallDisplayCommand, SmallDisplayQueue, SmallDisplayBrowsePage } from "~shared/small-display";
+import type { MainWindowApi } from "../windows/main/preload";
+import type { SettingsWindowApi } from "../windows/settings/preload";
+import type { AuthorizeCompanionApi } from "../windows/authorize-companion/preload";
 
 declare global {
   interface Window {
-    ytmd: {
-      // Settings specific
-      isDarwin: boolean;
-      isLinux: boolean;
-      isWindows: boolean;
-      store: Store<SettingsSnapshot>;
-      memoryStore: MemoryStore<MemoryStoreSchema>;
-      listCompanions(): Promise<CompanionSummary[]>;
-      revokeCompanion(id: string): Promise<boolean>;
-      onCompanionsChanged(callback: () => void): () => void;
-      setListenBrainzToken(value: string | null): Promise<boolean>;
-      openSettingsWindow(): void;
-      restartApplication(): void;
-      restartApplicationForUpdate(): void;
-      getTrueFilePath(file: File): string;
-      listPlugins(): Promise<Array<{ id: string; name: string; permissions: string[] }>>;
-
-      // Companion Authorization specific
-      sendResult(authorized: boolean);
-      getAppName(): string;
-      getCode(): string;
-
-      // Main window specific
-      smallDisplay: {
-        sandboxed: boolean;
-        getPresentation(): Promise<SmallDisplayPresentation>;
-        getState(): Promise<SmallDisplayPlayer>;
-        setMode(enabled: boolean): void;
-        browse(browsing: boolean): void;
-        browsePage(page: SmallDisplayBrowsePage): void;
-        search(query: string): void;
-        back(): void;
-        fullscreen(): void;
-        chooseDisplay(): void;
-        watchQueue(open: boolean, start?: number): void;
-        playQueueItem(index: number, id: string): void;
-        onQueue(callback: (value: SmallDisplayQueue) => void): () => void;
-        command(command: SmallDisplayCommand, value?: number | string): void;
-        onPresentation(callback: (value: SmallDisplayPresentation) => void): () => void;
-        onState(callback: (value: SmallDisplayPlayer) => void): () => void;
-      };
-      switchFocus(context: "main" | "ytm"): void;
-
-      // YTM view specific
-      ytmViewNavigateDefault(): void;
-      ytmViewRecreate(): void;
-      openCurrentSongInBrowser(): void;
-
-      // Window control
-      minimizeWindow(): void;
-      maximizeWindow(): void;
-      restoreWindow(): void;
-      closeWindow(): void;
-      handleWindowEvents(callback: (event: Electron.IpcRendererEvent, args: WindowsEventArguments) => void): () => void;
-      requestWindowState(): void;
-
-      // App specific
-      getAppVersion(): Promise<string>;
-      openRepository(): void;
-      checkForUpdates(): void;
-      openReleases(): void;
-    };
+    /**
+     * The bridge each preload exposes. Its type is derived from the preload files themselves, so
+     * adding a member to a preload's `api` object is enough. Each window only has its own members
+     * at runtime even though the type is the union of all three.
+     */
+    spotlight: MainWindowApi & SettingsWindowApi & AuthorizeCompanionApi;
   }
 
   // Fixes the navigator type to include windowControlsOverlay

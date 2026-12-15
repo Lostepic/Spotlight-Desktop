@@ -8,10 +8,10 @@ $Root = (Resolve-Path -LiteralPath $Root).Path
 $version = (Get-Content -Raw -LiteralPath "$Root/package.json" | ConvertFrom-Json).version
 $vendor = "$Root/node_modules/electron-winstaller/vendor"
 $output = "$Root/out/make/squirrel.windows/x64"
-$installer = "$output/YTM Desktop-$version Setup.exe"
-$staging = "$Root/out/YTM Desktop-win32-x64"
-$app = "$staging/youtube-music-desktop-app.exe"
-$package = "youtube_music_desktop_app-$version-full.nupkg"
+$installer = "$output/Spotlight Desktop-$version Setup.exe"
+$staging = "$Root/out/Spotlight Desktop-win32-x64"
+$app = "$staging/spotlight-desktop.exe"
+$package = "spotlight_desktop-$version-full.nupkg"
 
 $expectedStatus = if ($RequireSigning) { 'Valid' } else { 'NotSigned' }
 $signer = $null
@@ -71,8 +71,8 @@ function Assert-PackageContents([IO.Compression.ZipArchive]$Archive) {
     $properties = @($Archive.Entries.FullName -cmatch '\Apackage/services/metadata/core-properties/[0-9a-f]{32}\.psmdcp\z')
     if ($properties.Count -ne 1) { throw 'Expected exactly one NuGet properties file.' }
     # The execution stub is generated with application-specific resources by Squirrel.
-    foreach ($name in @('[Content_Types].xml', '_rels/.rels', 'youtube_music_desktop_app.nuspec',
-            $properties[0], 'lib/net45/youtube-music-desktop-app_ExecutionStub.exe')) {
+    foreach ($name in @('[Content_Types].xml', '_rels/.rels', 'spotlight_desktop.nuspec',
+            $properties[0], 'lib/net45/spotlight-desktop_ExecutionStub.exe')) {
         $expected.Add($name, $null)
     }
     $updater = if (!$RequireSigning) { Get-Item -LiteralPath "$vendor/Squirrel.exe" }

@@ -1,4 +1,6 @@
-/** A bounded snapshot for the local touch UI, not the full player queue. */
+import { RepeatMode, type BrowsePage } from "./playback";
+
+/** A bounded snapshot for the local touch UI, not the full player queue. Times are in seconds. */
 export type SmallDisplayPlayer = {
   title: string;
   artist: string;
@@ -7,44 +9,34 @@ export type SmallDisplayPlayer = {
   ready: boolean;
   playing: boolean;
   buffering: boolean;
-  live: boolean;
-  adPlaying: boolean;
-  autoSkipAds: boolean;
-  adMuted: boolean;
   liked: boolean;
-  repeatMode: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
   duration: number;
   progress: number;
   volume: number;
   muted: boolean;
+  provider: "web" | "connect";
+  device: string;
 };
 
 export type SmallDisplayPresentation = { enabled: boolean; browsing: boolean; theme: number };
-export type SmallDisplayBrowsePage = "home" | "explore" | "library";
-// The desktop shell reserves these same CSS pixels around the music view.
+export type SmallDisplayBrowsePage = BrowsePage;
+// The desktop shell reserves these same CSS pixels around the player view.
 export const SMALL_DISPLAY_SEARCH_HEIGHT = 56;
 export const SMALL_DISPLAY_TABS_HEIGHT = 60;
 export const SMALL_DISPLAY_QUERY_LIMIT = 180;
 
-export function smallDisplaySearchEndpoint(value: unknown) {
+export function smallDisplaySearchQuery(value: unknown): string | undefined {
   if (typeof value !== "string") return;
   const query = value.trim();
   if (!query || query.length > SMALL_DISPLAY_QUERY_LIMIT) return;
-  return {
-    searchEndpoint: { query },
-    commandMetadata: { webCommandMetadata: { url: `/search?q=${encodeURIComponent(query)}`, webPageType: "WEB_PAGE_TYPE_SEARCH" } }
-  };
+  return query;
 }
-export function smallDisplayBrowseEndpoint(page: unknown): string | undefined {
-  switch (page) {
-    case "home":
-      return "FEmusic_home";
-    case "explore":
-      return "FEmusic_explore";
-    case "library":
-      return "FEmusic_library_landing";
-  }
+export function smallDisplayBrowsePage(page: unknown): SmallDisplayBrowsePage | undefined {
+  return page === "home" || page === "explore" || page === "library" ? page : undefined;
 }
+/** id is the Spotify URI of the item. */
 export type SmallDisplayQueueItem = { index: number; id: string; title: string; artist: string; artwork: string; duration: string; current: boolean };
 export const QUEUE_PAGE_SIZE = 60;
 export type SmallDisplayQueue = { items: SmallDisplayQueueItem[]; start: number; hasMore: boolean };
@@ -58,22 +50,23 @@ export const EMPTY_SMALL_DISPLAY_PLAYER: SmallDisplayPlayer = {
   ready: false,
   playing: false,
   buffering: false,
-  live: false,
-  adPlaying: false,
-  autoSkipAds: true,
-  adMuted: false,
   liked: false,
-  repeatMode: 0,
+  shuffle: false,
+  repeatMode: RepeatMode.Off,
   duration: 0,
   progress: 0,
   volume: 50,
-  muted: false
+  muted: false,
+  provider: "web",
+  device: ""
 };
+
+const repeatModes = new Set<string>(Object.values(RepeatMode));
 
 export function validSmallDisplayCommand(command: unknown, value: unknown, duration: number): command is SmallDisplayCommand {
   if (typeof command !== "string") return false;
   if (["previous", "playPause", "next", "toggleLike", "shuffle", "mute", "unmute"].includes(command)) return value === undefined;
-  if (command === "repeatMode") return ["NONE", "ALL", "ONE"].includes(value as string);
+  if (command === "repeatMode") return typeof value === "string" && repeatModes.has(value);
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
   if (command === "setVolume") return value >= 0 && value <= 100;
   return command === "seekTo" && Number.isFinite(duration) && duration > 0 && value >= 0 && value <= duration;

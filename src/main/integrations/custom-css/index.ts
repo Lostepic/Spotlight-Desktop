@@ -2,7 +2,7 @@ import { WebContentsView } from "electron";
 import fs from "fs";
 import path from "node:path";
 import { readLocalText } from "../../local-text";
-import { isMusicPage } from "../../music-access";
+import { isPlayerPage } from "../../music-access";
 import Conf from "conf";
 import log from "electron-log";
 
@@ -10,7 +10,7 @@ import IIntegration from "../integration";
 import { StoreSchema } from "~shared/store/schema";
 
 export default class CustomCSS implements IIntegration {
-  private ytmView: WebContentsView;
+  private view: WebContentsView;
   private store: Conf<StoreSchema>;
   private isEnabled = false;
   private hasInjectedOnce = false;
@@ -24,27 +24,27 @@ export default class CustomCSS implements IIntegration {
   // overlapping updates (file saves, reloads, setting changes) from leaving a stale sheet behind.
   private pending: Promise<void> = Promise.resolve();
 
-  public provide(store: Conf<StoreSchema>, ytmView: WebContentsView): void {
-    let ytmViewChanged = false;
-    if (ytmView !== this.ytmView) {
-      ytmViewChanged = true;
+  public provide(store: Conf<StoreSchema>, view: WebContentsView): void {
+    let viewChanged = false;
+    if (view !== this.view) {
+      viewChanged = true;
     }
 
-    this.ytmView = ytmView;
+    this.view = view;
     this.store = store;
 
-    if (ytmViewChanged) {
+    if (viewChanged) {
       this.customCSSKey = null;
     }
 
-    if ((this.isEnabled && !this.hasInjectedOnce) || (this.isEnabled && ytmViewChanged)) {
+    if ((this.isEnabled && !this.hasInjectedOnce) || (this.isEnabled && viewChanged)) {
       this.enable();
     }
   }
 
   public enable(): void {
     this.isEnabled = true;
-    if (!this.ytmView || this.customCSSKey) return;
+    if (!this.view || this.customCSSKey) return;
 
     this.updateCSS();
 
@@ -72,10 +72,6 @@ export default class CustomCSS implements IIntegration {
     }
   }
 
-  public getYTMScripts(): { name: string; script: string }[] {
-    return [];
-  }
-
   public updateCSS(): void {
     this.enqueue(async () => {
       if (!this.isEnabled) return;
@@ -93,12 +89,12 @@ export default class CustomCSS implements IIntegration {
   }
 
   private usableView(): WebContentsView | null {
-    return this.ytmView && !this.ytmView.webContents.isDestroyed() ? this.ytmView : null;
+    return this.view && !this.view.webContents.isDestroyed() ? this.view : null;
   }
 
   private async injectCSS(): Promise<void> {
     const view = this.usableView();
-    if (!view || !isMusicPage(view.webContents.getURL())) return;
+    if (!view || !isPlayerPage(view.webContents.getURL())) return;
     this.hasInjectedOnce = true;
 
     const cssPath: string | null = this.store.get("appearance.customCSSPath");
@@ -113,11 +109,10 @@ export default class CustomCSS implements IIntegration {
       return;
     }
 
-    if (!this.isEnabled || this.usableView() !== view || !isMusicPage(view.webContents.getURL())) return;
+    if (!this.isEnabled || this.usableView() !== view || !isPlayerPage(view.webContents.getURL())) return;
     const key = await view.webContents.insertCSS(content);
-    if (view !== this.ytmView) return;
+    if (view !== this.view) return;
     this.customCSSKey = key;
-    this.refitYTMPopups();
     this.watchCSSFile(cssPath);
   }
 
@@ -129,7 +124,6 @@ export default class CustomCSS implements IIntegration {
     const view = this.usableView();
     if (!view) return;
     await view.webContents.removeInsertedCSS(key);
-    this.refitYTMPopups();
   }
 
   private closeWatcher(): void {
@@ -169,9 +163,5 @@ export default class CustomCSS implements IIntegration {
     } catch (error) {
       log.warn("Custom CSS file could not be watched", error instanceof Error ? error.message : error);
     }
-  }
-
-  private refitYTMPopups(): void {
-    this.usableView()?.webContents.send("ytmView:refitPopups");
   }
 }

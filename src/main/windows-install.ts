@@ -7,8 +7,8 @@ import type { App } from "electron";
 // must never use an unrelated Update.exe found next to its parent directory.
 function installedUpdater(app: App): string | undefined {
   if (!app.isPackaged || process.platform !== "win32" || !process.env.LOCALAPPDATA) return;
-  const root = win32.join(process.env.LOCALAPPDATA, "youtube_music_desktop_app");
-  const expected = win32.join(root, `app-${app.getVersion()}`, "youtube-music-desktop-app.exe");
+  const root = win32.join(process.env.LOCALAPPDATA, "spotlight_desktop");
+  const expected = win32.join(root, `app-${app.getVersion()}`, "spotlight-desktop.exe");
   if (win32.relative(expected, process.execPath) !== "") return;
   const updater = win32.join(root, "Update.exe");
   try {
@@ -34,7 +34,7 @@ export function handleInstallerEvent(app: App): boolean {
   }
 
   const removing = command === "--squirrel-uninstall";
-  if (removing && app.isDefaultProtocolClient("ytmd")) app.removeAsDefaultProtocolClient("ytmd");
+  if (removing && app.isDefaultProtocolClient("spotlight")) app.removeAsDefaultProtocolClient("spotlight");
   const shortcut = removing ? "--removeShortcut" : "--createShortcut";
   // No shell or forwarded command-line arguments. Finish within Squirrel's callback window.
   try {

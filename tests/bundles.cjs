@@ -7,18 +7,18 @@ const manifest = require("../package.json");
 assert.equal(path.extname(manifest.main), ".cjs");
 const main = fs.readFileSync(path.join(root, manifest.main), "utf8");
 new vm.Script(main);
-for (const name of ["main", "settings", "authorize-companion", "ytmview"]) {
+for (const name of ["main", "settings", "authorize-companion", "spotifyview"]) {
   const preload = `../renderer/windows/${name}/preload.cjs`;
   assert.ok(main.includes(preload), `Missing runtime reference to ${preload}`);
   new vm.Script(fs.readFileSync(path.resolve(root, path.dirname(manifest.main), preload), "utf8"));
-  if (name !== "ytmview") assert.ok(fs.existsSync(path.join(root, `.vite/renderer/windows/${name}/index.html`)));
+  if (name !== "spotifyview") assert.ok(fs.existsSync(path.join(root, `.vite/renderer/windows/${name}/index.html`)));
 }
 console.log("PASS: Forge main entry, renderer pages and every sandbox preload are emitted as expected");
 
 // Exercise maintenance callbacks in the built bundle, with no real child
 // processes, protocol registration or desktop initialization.
 const local = "C:\\Local";
-const installDir = path.win32.join(local, "youtube_music_desktop_app");
+const installDir = path.win32.join(local, "spotlight_desktop");
 const exe = path.win32.join(installDir, "app-" + manifest.version, manifest.name + ".exe");
 const updater = path.win32.join(installDir, "Update.exe");
 function maintenance(flag, execPath, { hasUpdater = true, isFile = true, failed = false, ownsProtocol = true } = {}) {
@@ -71,6 +71,6 @@ assert.deepEqual(maintenance("--squirrel-install", exe), ["--createShortcut=" + 
 assert.deepEqual(maintenance("--squirrel-updated", exe), ["--createShortcut=" + manifest.name + ".exe"]);
 assert.deepEqual(maintenance("--squirrel-updated", exe, { failed: true }), ["--createShortcut=" + manifest.name + ".exe", "failed"]);
 assert.deepEqual(maintenance("--squirrel-updated", exe, { failed: "spawn" }), ["--createShortcut=" + manifest.name + ".exe", "failed"]);
-assert.deepEqual(maintenance("--squirrel-uninstall", exe), ["ytmd", "--removeShortcut=" + manifest.name + ".exe"]);
+assert.deepEqual(maintenance("--squirrel-uninstall", exe), ["spotlight", "--removeShortcut=" + manifest.name + ".exe"]);
 assert.deepEqual(maintenance("--squirrel-uninstall", exe, { ownsProtocol: false }), ["--removeShortcut=" + manifest.name + ".exe"]);
 console.log("PASS: only installed builds handle shortcuts; maintenance never starts the desktop");

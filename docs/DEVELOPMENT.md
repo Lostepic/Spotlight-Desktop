@@ -8,13 +8,13 @@ yarn install --immutable
 yarn start
 ```
 
-Run `yarn check` for TypeScript, lint, and formatting; `yarn test:unit` for app and integration logic; and `yarn test:ui` for Electron renderer tests. On headless Linux, run Electron tests with `xvfb-run --auto-servernum`.
+Run `yarn check` for TypeScript, lint, and formatting; `yarn test:unit` for app and integration logic; and `yarn test:ui` for the Small Display renderer test (needs a build). On headless Linux, run Electron tests with `xvfb-run --auto-servernum`.
 
 Run `yarn package` to build the unpacked app and `yarn test:built` to verify compiled assets and sandboxed renderers. The shortcut `yarn release:check` runs the code checks, unit tests, packaging and built tests without publishing anything.
 
 `yarn make --arch x64` builds Windows or Linux installers on the corresponding platform. On macOS, use `bash config/package-macos.sh arm64` or `bash config/package-macos.sh x64` to check the executable architecture, ad-hoc sign the app and archive it. Outputs go to `out/make`.
 
-Pull request builds produce test artifacts for all four targets, not public updates. Version tags run the cross-platform [release workflow](../.github/workflows/publish.yml), which uses the matching [changelog](CHANGELOG.md) entry as release notes.
+The [build workflow](../.github/workflows/build.yml) runs the code checks and unit tests. There is no publishing workflow and no update feed yet; installed builds only check for updates when built with `SPOTLIGHT_UPDATE_FEED_URL` set. Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing playback, IPC or settings.
 
 ### Windows packaging checks
 
@@ -27,8 +27,22 @@ The Windows package keeps Electron's `LICENSE` and `LICENSES.chromium.html` besi
 
 Two build-only adapters in `config/` handle older packaging APIs. `glob-compat` provides the callback interface for current glob matching. `installer-temp` uses Node 24's disposable directories in place of the deprecated cleanup dependency pulled in by `electron-winstaller` 5.4.4. Recheck these adapters when upgrading the makers.
 
-### Releases
+### Widevine (castlabs Electron)
 
-Only the tag workflow publishes releases. It checks the seven expected files and compares their SHA-256 digests and the checksum manifest with the draft before publishing. Retrying a published version updates its notes only. Use a new version and tag for any binary change.
+Spotify's web player plays Widevine-protected streams, so `electron` is the [castlabs Electron for Content Security](https://github.com/castlabs/electron-releases) build (`v45.5.0+wvcus`), installed from its git tag. The `+wvcus` builds include the Widevine component; the app waits for `components.whenReady()` before creating the player view and logs each component's status (also in memory store key `widevineStatus`). `.yarnrc.yml` approves only that git repository.
+
+- `yarn install` downloads the Electron binary on first use. If `node_modules/electron/dist` is missing, run `node node_modules/electron/install.js`.
+- Development builds play content with the unsigned Widevine "development" VMP status. Spotify may refuse higher quality (or all playback) on unsigned builds. That's expected in development.
+- Production builds must be VMP-signed with castlabs EVS (free account):
+
+  ```sh
+  python3 -m pip install --upgrade castlabs-evs
+  python3 -m castlabs_evs.account signup   # once; later: python3 -m castlabs_evs.account reauth
+  SPOTLIGHT_EVS_SIGN=1 yarn package
+  ```
+
+  The Forge `postPackage` hook runs `python -m castlabs_evs.vmp sign-pkg <output>` for each packaged app (override the interpreter with `SPOTLIGHT_EVS_PYTHON`). On Windows, EVS signing must happen after Authenticode signing; on macOS, VMP signing must happen before code signing, and `config/package-macos.sh` re-signs ad hoc, so production macOS signing needs a dedicated step.
+
+Do not add librespot or any code that downloads, decrypts or records streams, circumvents DRM or blocks Spotify ads.
 
 The Electron entry point in `src/main/index.ts` separates installer callbacks from normal startup in `src/main/application.ts`. Vue windows and preloads live in `src/renderer`, shared types in `src/shared`, and build configuration in `config/vite`.

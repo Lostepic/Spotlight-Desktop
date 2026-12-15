@@ -1,5 +1,6 @@
 import { Notification, NotificationConstructorOptions, nativeImage } from "electron";
-import playerStateStore, { PlayerState, Thumbnail, VideoDetails, VideoState } from "../../player-state-store";
+import playerStateStore from "../../player-state-store";
+import { Artwork, PlaybackState, PlayerSnapshot, Track } from "../../../shared/playback";
 import IIntegration from "../integration";
 import https from "https";
 
@@ -8,7 +9,7 @@ import https from "https";
 
 const THUMBNAIL_TIMEOUT_MS = 5_000;
 const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
-const ARTWORK_HOST_SUFFIXES = [".googleusercontent.com", ".ytimg.com", ".ggpht.com"];
+const ARTWORK_HOST_SUFFIXES = [".scdn.co", ".spotifycdn.com"];
 
 function isArtworkUrl(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -20,7 +21,7 @@ function isArtworkUrl(value: unknown): value is string {
   }
 }
 
-function getLowestResThumbnail(thumbnails: Thumbnail[]) {
+function getLowestResThumbnail(thumbnails: Artwork[]) {
   let currentWidth = 1024;
   let currentHeight = 1024;
   let url = null;
@@ -35,10 +36,10 @@ function getLowestResThumbnail(thumbnails: Thumbnail[]) {
   return url;
 }
 
-function displayNotification(videoDetails: VideoDetails, imageData: string) {
+function displayNotification(track: Track, imageData: string) {
   const notificationData: NotificationConstructorOptions = {
-    title: videoDetails.title,
-    body: videoDetails.author,
+    title: track.title,
+    body: track.artists.join(", "),
     silent: true,
     urgency: "low" // Linux only
   };
@@ -63,7 +64,7 @@ function displayNotification(videoDetails: VideoDetails, imageData: string) {
  */
 function getUrlContents(url: string) {
   return new Promise((resolve, reject) => {
-    // The address comes from the YouTube Music page, so only fetch artwork from the hosts it is served from.
+    // The address comes from the player, so only fetch artwork from the hosts it is served from.
     if (!isArtworkUrl(url)) {
       reject(new Error("Thumbnail is not hosted on a known artwork host"));
       return;
@@ -106,31 +107,33 @@ function getUrlContents(url: string) {
 
 export default class NowPlayingNotifications implements IIntegration {
   private isEnabled = false;
-  private lastDetails: VideoDetails = null;
-  private playerStateFunction: (state: PlayerState) => void;
+  private lastUri: string | null = null;
+  private playerStateFunction: (state: PlayerSnapshot) => void;
 
-  private async updateVideoDetails(state: PlayerState): Promise<void> {
+  private async updateTrack(state: PlayerSnapshot): Promise<void> {
     if (!this.isEnabled) {
       return;
     }
 
-    if (state.videoDetails && state.trackState === VideoState.Playing) {
-      if (this.lastDetails && this.lastDetails.id === state.videoDetails.id) {
+    const track = state.track;
+    if (track && state.state === PlaybackState.Playing) {
+      if (this.lastUri === track.uri) {
         return;
       }
 
-      this.lastDetails = state.videoDetails;
+      this.lastUri = track.uri;
 
-      if (state.videoDetails.thumbnails && state.videoDetails.thumbnails.length > 0) {
-        getUrlContents(getLowestResThumbnail(state.videoDetails.thumbnails))
+      const thumbnail = track.artwork?.length ? getLowestResThumbnail(track.artwork) : track.artworkUrl;
+      if (thumbnail) {
+        getUrlContents(thumbnail)
           .then(function (data: string) {
-            displayNotification(state.videoDetails, data);
+            displayNotification(track, data);
           })
           .catch(function () {
-            displayNotification(state.videoDetails, null);
+            displayNotification(track, null);
           });
       } else {
-        displayNotification(state.videoDetails, null);
+        displayNotification(track, null);
       }
     }
   }
@@ -141,7 +144,7 @@ export default class NowPlayingNotifications implements IIntegration {
 
   public enable(): void {
     if (!this.isEnabled) {
-      this.playerStateFunction = (state: PlayerState) => this.updateVideoDetails(state);
+      this.playerStateFunction = (state: PlayerSnapshot) => this.updateTrack(state);
       playerStateStore.addEventListener(this.playerStateFunction);
       this.isEnabled = true;
     }
@@ -151,9 +154,5 @@ export default class NowPlayingNotifications implements IIntegration {
       playerStateStore.removeEventListener(this.playerStateFunction);
       this.isEnabled = false;
     }
-  }
-
-  public getYTMScripts(): { name: string; script: string }[] {
-    return [];
   }
 }

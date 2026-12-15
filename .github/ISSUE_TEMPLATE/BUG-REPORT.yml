@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem with YTM Desktop
+description: Report a reproducible problem with Spotlight Desktop
 title: "[Bug]: "
 labels: [bug]
 body:
@@ -9,13 +9,13 @@ body:
       options:
         - label: I searched open and closed issues for this problem.
           required: true
-        - label: I understand that YTM Desktop is not affiliated with Google or YouTube.
+        - label: I understand that Spotlight Desktop is not affiliated with or endorsed by Spotify.
           required: true
   - type: input
     attributes:
-      label: YTM Desktop version
+      label: Spotlight Desktop version
       description: Shown in Settings → About.
-      placeholder: 3.0.0
+      placeholder: 0.1.0
     validations:
       required: true
   - type: dropdown

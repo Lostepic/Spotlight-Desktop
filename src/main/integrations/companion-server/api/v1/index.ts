@@ -1,11 +1,11 @@
-import { BrowserWindow, ipcMain, WebContentsView } from "electron";
+import { BrowserWindow, ipcMain } from "electron";
 import Conf from "conf";
 import { FastifyPluginCallback, FastifyPluginOptions } from "fastify";
 import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
 import type MemoryStore from "../../../../memory-store";
-import playerStateStore, { PlayerState, RepeatMode } from "../../../../player-state-store";
+import playerStateStore from "../../../../player-state-store";
+import type { PlaybackManager } from "../../../../playback";
 import { isolatedRendererPreferences } from "../../../../renderer-isolation";
-import { isMusicPage } from "../../../../music-access";
 import { createAuthToken, createPairingCodes, isAuthValid, isAuthValidMiddleware } from "../../api-shared/auth";
 import { fastifyRateLimit } from "@fastify/rate-limit";
 import crypto from "crypto";
@@ -15,7 +15,8 @@ import {
   APIV1RequestCodeBody,
   APIV1RequestCodeBodyType,
   APIV1RequestTokenBody,
-  APIV1RequestTokenBodyType
+  APIV1RequestTokenBodyType,
+  LegacyRepeatMode
 } from "../../api-shared/schemas";
 import {
   AuthorizationDeniedError,
@@ -29,78 +30,109 @@ import {
   InvalidChangeVideoRequestError,
   InvalidVolumeError,
   UnauthenticatedError,
-  YouTubeMusicTimeOutError,
-  YouTubeMusicUnavailableError
+  PlayerTimeOutError,
+  PlayerUnavailableError
 } from "../../api-shared/errors";
 import path from "node:path";
 import { COMPANION_APP_NAME_ARGUMENT } from "../../../../../shared/integrations/companion-server/types";
+import { isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot, QueueItem, RepeatMode, SPOTIFY_ID_PATTERN } from "../../../../../shared/playback";
 
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
 
-const transformPlayerState = (state: PlayerState) => {
+// The v1 API keeps the JSON shape the YTMDesktop Stream Deck plugin understands. Values are mapped
+// from the provider-neutral snapshot: ids are Spotify URIs, times are seconds.
+// A v2 API exposing PlayerSnapshot directly is planned (integrations agent).
+
+const legacyTrackState: Record<PlaybackState, number> = {
+  [PlaybackState.Unknown]: -1,
+  [PlaybackState.Paused]: 0,
+  [PlaybackState.Playing]: 1,
+  [PlaybackState.Buffering]: 2
+};
+
+const legacyRepeat: Record<RepeatMode, LegacyRepeatMode> = {
+  [RepeatMode.Off]: LegacyRepeatMode.None,
+  [RepeatMode.Context]: LegacyRepeatMode.All,
+  [RepeatMode.Track]: LegacyRepeatMode.One
+};
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round((ms || 0) / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function legacyArtwork(url: string | undefined) {
+  return url ? [{ url, width: 300, height: 300 }] : [];
+}
+
+const transformQueueItem = (item: QueueItem, selected: boolean) => ({
+  thumbnails: legacyArtwork(item.artworkUrl),
+  title: item.title,
+  author: item.artists.join(", "),
+  duration: formatDuration(item.durationMs),
+  selected,
+  videoId: item.uri,
+  counterparts: [] as unknown[]
+});
+
+export const transformPlayerState = (state: PlayerSnapshot) => {
+  const track = state.track;
   return {
     player: {
-      trackState: state.trackState,
-      videoProgress: state.videoProgress,
+      trackState: legacyTrackState[state.state] ?? -1,
+      videoProgress: state.progressMs / 1000,
       volume: state.volume,
       muted: state.muted,
-      adPlaying: state.adPlaying,
+      adPlaying: false,
       queue: state.queue
         ? {
-            autoplay: state.queue.autoplay,
-            items: state.queue.items,
-            automixItems: state.queue.automixItems,
-            isGenerating: state.queue.isGenerating,
-            isInfinite: state.queue.isInfinite,
-            repeatMode: state.queue.repeatMode,
-            selectedItemIndex: state.queue.selectedItemIndex
+            autoplay: false,
+            items: state.queue.items.map((item, index) => transformQueueItem(item, index === state.queue.currentIndex)),
+            automixItems: [] as unknown[],
+            isGenerating: false,
+            isInfinite: false,
+            repeatMode: legacyRepeat[state.repeat] ?? LegacyRepeatMode.Unknown,
+            selectedItemIndex: state.queue.currentIndex
           }
         : null
     },
-    video: state.videoDetails
+    video: track
       ? {
-          author: state.videoDetails.author,
-          channelId: state.videoDetails.channelId,
-          title: state.videoDetails.title,
-          album: state.videoDetails.album,
-          albumId: state.videoDetails.albumId,
-          likeStatus: state.videoDetails.likeStatus,
-          thumbnails: state.videoDetails.thumbnails,
-          durationSeconds: state.videoDetails.durationSeconds,
-          id: state.videoDetails.id,
-          isLive: state.videoDetails.isLive,
-          videoType: state.videoDetails.videoType,
-          // API Users: In YTM the initial player response for a song may not contain filled out metadata is fetched via another requests. This indicates that is complete.
-          //            For context you can refer to YTM playing a song but the player bar not displaying the information for the song yet. This is that behavior.
-          metadataFilled: state.hasFullMetadata
+          author: track.artists.join(", "),
+          channelId: "",
+          title: track.title,
+          album: track.album,
+          albumId: track.albumId ?? null,
+          likeStatus: track.liked === true ? 2 : track.liked === false ? 1 : -1,
+          thumbnails: track.artwork?.length ? track.artwork : legacyArtwork(track.artworkUrl),
+          durationSeconds: track.durationMs / 1000,
+          id: track.uri,
+          isLive: false,
+          videoType: track.kind === "episode" ? 3 : 0,
+          metadataFilled: true
         }
       : null,
-    // API Users:
-    // WARNING! WARNING! WARNING! WARNING!
-    // playlistId may not be what you expect it to be.
-    // - If the song playing comes from a randomly generated radio queue then this will be the id of that random queue (YTM does not persist these, pretend these IDs don't exist on the YTM backend)
-    // - If you add an album/playlist to queue once those songs start playing then playlistId will be the id of that album/playlist
-    // - Play Next for individual songs have a null playlistId when reached in a queue. Does not apply for Play Next to an entire album/playlist.
-    // In summary, this property doesn't reliably tell you this video belongs to the specified playlistId. Do not treat it as such. Use it as a state if something may be playing from a known playlistId
-    playlistId: state.playlistId
+    playlistId: state.context?.uri ?? null,
+    // Spotlight additions. Clients written for YTMDesktop ignore these.
+    provider: state.provider,
+    shuffle: state.shuffle,
+    device: state.device ?? null
   };
 };
 
 interface CompanionServerAPIv1Options extends FastifyPluginOptions {
   getStore: () => Conf<StoreSchema>;
   getMemoryStore: () => MemoryStore<MemoryStoreSchema>;
-  getYtmView: () => WebContentsView;
+  getPlayback: () => PlaybackManager;
 }
 
-type Playlist = {
-  id: string;
-  title: string;
-  thumbnails?: { url: string; width: number; height: number }[];
-  thumbnailUrl?: string;
-};
-
-// The same character set the ytmd:// protocol handler accepts. An absent identifier is valid.
-const isYouTubeIdentifier = (value?: string) => value == null || /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+/** Accepts a Spotify URI or a bare 22-character track id. */
+function trackUri(value: string | undefined): string | null | undefined {
+  if (value == null) return undefined;
+  if (isSpotifyUri(value)) return value;
+  if (SPOTIFY_ID_PATTERN.test(value)) return `spotify:track:${value}`;
+  return null;
+}
 
 const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> = async (fastify, options) => {
   const memoryStore = options.getMemoryStore();
@@ -124,143 +156,85 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
   });
 
   const requirePlayer = () => {
-    const ytmView = options.getYtmView();
-    if (!ytmView || ytmView.webContents.isDestroyed() || ytmView.webContents.isCrashed()) throw new YouTubeMusicUnavailableError();
-    return ytmView;
+    const playback = options.getPlayback();
+    if (!playback?.provider) throw new PlayerUnavailableError();
+    return playback;
   };
-  const sendCommand = (commandRequest: APIV1CommandRequestBodyType) => {
-    const ytmView = requirePlayer();
+  const toCommand = (commandRequest: APIV1CommandRequestBodyType): PlayerCommand | null => {
     switch (commandRequest.command) {
-      case "playPause": {
-        ytmView.webContents.send("remoteControl:execute", "playPause");
-        break;
-      }
-
-      case "play": {
-        ytmView.webContents.send("remoteControl:execute", "play");
-        break;
-      }
-
-      case "pause": {
-        ytmView.webContents.send("remoteControl:execute", "pause");
-        break;
-      }
-
-      case "volumeUp": {
-        ytmView.webContents.send("remoteControl:execute", "volumeUp");
-        break;
-      }
-
-      case "volumeDown": {
-        ytmView.webContents.send("remoteControl:execute", "volumeDown");
-        break;
-      }
+      case "playPause":
+      case "play":
+      case "pause":
+      case "volumeUp":
+      case "volumeDown":
+      case "mute":
+      case "unmute":
+      case "next":
+      case "previous":
+      case "toggleLike":
+        return { type: commandRequest.command };
 
       case "setVolume": {
         const volume = commandRequest.data;
-        // Check if Volume is a number and between 0 and 100
         if (isNaN(volume) || volume < 0 || volume > 100) {
           throw new InvalidVolumeError(volume);
         }
-
-        ytmView.webContents.send("remoteControl:execute", "setVolume", volume);
-        break;
-      }
-
-      case "mute": {
-        ytmView.webContents.send("remoteControl:execute", "mute");
-        break;
-      }
-
-      case "unmute": {
-        ytmView.webContents.send("remoteControl:execute", "unmute");
-        break;
+        return { type: "setVolume", volume };
       }
 
       case "seekTo": {
         const position = commandRequest.data;
-        const durationSeconds = playerStateStore.getState().videoDetails?.durationSeconds;
+        const durationSeconds = (playerStateStore.getState().track?.durationMs ?? NaN) / 1000;
         if (isNaN(position) || position < 0 || !Number.isFinite(durationSeconds) || position > durationSeconds) {
           throw new InvalidPositionError(position);
         }
-        ytmView.webContents.send("remoteControl:execute", "seekTo", position);
-        break;
+        return { type: "seekTo", positionMs: Math.round(position * 1000) };
       }
 
       case "changeVideo": {
-        const videoId = commandRequest.data.videoId;
-        const playlistId = commandRequest.data.playlistId;
-        if ((videoId == null && playlistId == null) || !isYouTubeIdentifier(videoId) || !isYouTubeIdentifier(playlistId)) {
+        const uri = trackUri(commandRequest.data.videoId);
+        const contextUri = commandRequest.data.playlistId;
+        if (uri === null || (contextUri != null && !isSpotifyUri(contextUri)) || (uri === undefined && contextUri == null)) {
           throw new InvalidChangeVideoRequestError();
         }
-        ytmView.webContents.send("remoteControl:execute", "navigate", {
-          watchEndpoint: {
-            videoId: videoId,
-            playlistId: playlistId
-          }
-        });
-        break;
-      }
-
-      case "next": {
-        ytmView.webContents.send("remoteControl:execute", "next");
-        break;
-      }
-
-      case "previous": {
-        ytmView.webContents.send("remoteControl:execute", "previous");
-        break;
+        return uri ? { type: "playUri", uri, ...(contextUri ? { contextUri } : {}) } : { type: "playUri", uri: contextUri };
       }
 
       case "repeatMode": {
-        const repeatMode = commandRequest.data;
-        switch (repeatMode) {
-          case RepeatMode.None: {
-            ytmView.webContents.send("remoteControl:execute", "repeatMode", "NONE");
-            break;
-          }
-          case RepeatMode.All: {
-            ytmView.webContents.send("remoteControl:execute", "repeatMode", "ALL");
-            break;
-          }
-          case RepeatMode.One: {
-            ytmView.webContents.send("remoteControl:execute", "repeatMode", "ONE");
-            break;
-          }
-          default: {
-            throw new InvalidRepeatModeError(repeatMode);
-          }
+        switch (commandRequest.data) {
+          case LegacyRepeatMode.None:
+            return { type: "setRepeat", repeat: RepeatMode.Off };
+          case LegacyRepeatMode.All:
+            return { type: "setRepeat", repeat: RepeatMode.Context };
+          case LegacyRepeatMode.One:
+            return { type: "setRepeat", repeat: RepeatMode.Track };
+          default:
+            throw new InvalidRepeatModeError(commandRequest.data);
         }
-        break;
       }
 
-      case "shuffle": {
-        ytmView.webContents.send("remoteControl:execute", "shuffle");
-        break;
-      }
+      case "shuffle":
+        return { type: "toggleShuffle" };
 
       case "playQueueIndex": {
         const index = commandRequest.data;
-        const state = playerStateStore.getState();
-
-        if (isNaN(index) || !state.queue || index > state.queue.items.length + state.queue.automixItems.length - 1) {
+        const queue = playerStateStore.getState().queue;
+        if (isNaN(index) || !queue || index > queue.items.length - 1) {
           throw new InvalidQueueIndexError(index);
         }
-
-        ytmView.webContents.send("remoteControl:execute", "playQueueIndex", index);
-        break;
+        return { type: "playQueueIndex", index, uri: queue.items[index].uri };
       }
 
-      case "toggleLike": {
-        ytmView.webContents.send("remoteControl:execute", "toggleLike");
-        break;
-      }
-
-      case "toggleDislike": {
-        ytmView.webContents.send("remoteControl:execute", "toggleDislike");
-        break;
-      }
+      case "toggleDislike":
+        // Spotify has no dislike. Accepted for compatibility, does nothing.
+        return null;
     }
+    return null;
+  };
+  const sendCommand = (commandRequest: APIV1CommandRequestBodyType) => {
+    const playback = requirePlayer();
+    const command = toCommand(commandRequest);
+    if (command) void playback.execute(command);
   };
 
   await fastify.register(fastifyRateLimit, {
@@ -460,8 +434,8 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
     "/playlists",
     {
       config: {
-        // This endpoint sends a real API request to YTM which allows to fetch playlists.
-        // API users: Please cache playlists, they are unlikely to change often. A websocket event will be emitted if a playlist is created or deleted
+        // This endpoint asks the active playback provider for the user's playlists.
+        // API users: Please cache playlists, they are unlikely to change often.
         rateLimit: {
           hook: "preHandler",
           max: 1,
@@ -476,41 +450,19 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       }
     },
     async (request, response) => {
-      const ytmView = requirePlayer();
-      const requestId = crypto.randomUUID();
-
-      const channel = `ytmView:getPlaylists:response:${requestId}`;
-      const playlists = await new Promise<Playlist[]>((resolve, reject) => {
-        const cleanup = () => {
-          clearTimeout(timeout);
-          ipcMain.removeListener(channel, listener);
-          ytmView.webContents.removeListener("destroyed", unavailable);
-          ytmView.webContents.removeListener("render-process-gone", unavailable);
-        };
-        const unavailable = () => {
-          cleanup();
-          reject(new YouTubeMusicUnavailableError());
-        };
-        const listener = (event: Electron.IpcMainEvent, playlists: Playlist[]) => {
-          if (!isPlayerFrame(event, ytmView)) return;
-          cleanup();
-          resolve(playlists);
-        };
-        const timeout = setTimeout(() => {
-          cleanup();
-          reject(new YouTubeMusicTimeOutError());
-        }, 30_000);
-        ipcMain.on(channel, listener);
-        ytmView.webContents.once("destroyed", unavailable);
-        ytmView.webContents.once("render-process-gone", unavailable);
-        try {
-          ytmView.webContents.send("ytmView:getPlaylists", requestId);
-        } catch (error) {
-          cleanup();
-          reject(error);
-        }
-      });
-      response.send(playlists);
+      const playback = requirePlayer();
+      let timeout: NodeJS.Timeout;
+      const playlists = await Promise.race([
+        playback.listPlaylists(),
+        new Promise<never>((_resolve, reject) => {
+          timeout = setTimeout(() => reject(new PlayerTimeOutError()), 30_000);
+        })
+      ]).finally(() => clearTimeout(timeout));
+      response.send(
+        playlists
+          .filter(item => item.kind === "playlist")
+          .map(item => ({ id: item.uri, title: item.title, thumbnails: legacyArtwork(item.artworkUrl), thumbnailUrl: item.artworkUrl }))
+      );
     }
   );
 
@@ -580,38 +532,15 @@ const CompanionServerAPIv1: FastifyPluginCallback<CompanionServerAPIv1Options> =
       });
     });*/
 
-  const stateStoreListener = (state: PlayerState) => {
+  const stateStoreListener = (state: PlayerSnapshot) => {
     const realtimeClients = fastify.io.of("/api/v1/realtime");
     if (realtimeClients.sockets.size > 0) realtimeClients.emit("state-update", transformPlayerState(state));
   };
   playerStateStore.addEventListener(stateStoreListener);
 
-  const createPlaylistObservedListener = (event: Electron.IpcMainEvent, playlist: Playlist) => {
-    const ytmView = options.getYtmView();
-    if (!isPlayerFrame(event, ytmView)) return;
-
-    fastify.io.of("/api/v1/realtime").emit("playlist-created", playlist);
-  };
-  ipcMain.on("ytmView:createPlaylistObserved", createPlaylistObservedListener);
-
-  const deletePlaylistObservedListener = (event: Electron.IpcMainEvent, playlistId: string) => {
-    const ytmView = options.getYtmView();
-    if (!isPlayerFrame(event, ytmView)) return;
-
-    fastify.io.of("/api/v1/realtime").emit("playlist-deleted", playlistId);
-  };
-  ipcMain.on("ytmView:deletePlaylistObserved", deletePlaylistObservedListener);
-
   fastify.addHook("onClose", async () => {
     playerStateStore.removeEventListener(stateStoreListener);
-    ipcMain.off("ytmView:createPlaylistObserved", createPlaylistObservedListener);
-    ipcMain.off("ytmView:deletePlaylistObserved", deletePlaylistObservedListener);
   });
 };
-
-function isPlayerFrame(event: Electron.IpcMainEvent, view: WebContentsView | null) {
-  const frame = event.senderFrame;
-  return !!view && event.sender === view.webContents && !!frame && frame === event.sender.mainFrame && isMusicPage(frame.url);
-}
 
 export default CompanionServerAPIv1;

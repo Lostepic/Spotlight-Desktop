@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, watch } from "vue";
 import TitleBar from "../../components/TitleBar.vue";
-import YTMViewLoading from "../../components/YTMViewLoading.vue";
-import logo from "~assets/icons/ytmd_white.png";
+import PlayerViewLoading from "../../components/PlayerViewLoading.vue";
+import logo from "~assets/icons/spotlight_white.png";
 import SmallDisplayPlayer from "../../components/SmallDisplayPlayer.vue";
 import SmallDisplayQueue from "../../components/SmallDisplayQueue.vue";
 import SmallDisplayBrowse from "../../components/SmallDisplayBrowse.vue";
@@ -19,7 +19,7 @@ const fullscreen = ref(false);
 const browseQuery = ref("");
 const queueOpen = ref(false);
 const queue = ref<QueueSnapshot>({ items: [], start: 0, hasMore: false });
-const display = window.ytmd.smallDisplay;
+const display = window.spotlight.smallDisplay;
 const removeQueue = display.onQueue(value => {
   queue.value = value;
 });
@@ -36,7 +36,7 @@ const removePresentation = display.onPresentation(value => {
 const removePlayer = display.onState(value => {
   player.value = value;
 });
-const removeWindow = window.ytmd.handleWindowEvents((_event, value) => {
+const removeWindow = window.spotlight.handleWindowEvents((_event, value) => {
   fullscreen.value = value.fullscreen;
 });
 onBeforeUnmount(() => {
@@ -65,14 +65,14 @@ onMounted(() => {
       keyboardFocusZero.value.focus();
       keyboardFocusZero.value.blur();
     }
-    window.ytmd.switchFocus("ytm");
+    window.spotlight.switchFocus("player");
   };
 
   keyboardFocus.value.onfocus = () => {
-    if (!presentation.value.enabled || presentation.value.browsing) window.ytmd.switchFocus("ytm");
+    if (!presentation.value.enabled || presentation.value.browsing) window.spotlight.switchFocus("player");
   };
 
-  window.ytmd.requestWindowState();
+  window.spotlight.requestWindowState();
 });
 </script>
 
@@ -86,7 +86,7 @@ onMounted(() => {
       has-settings-button
       has-minimize-button
       has-maximize-button
-      :title="presentation.enabled ? 'YTM' : 'YTM Desktop'"
+      :title="presentation.enabled ? 'Spotlight' : 'Spotlight Desktop'"
       :icon-file="logo"
     >
       <template #app-buttons>
@@ -121,7 +121,7 @@ onMounted(() => {
       :queue="queue"
       :title="player.title"
       :playing="player.playing"
-      :disabled="player.adPlaying || !player.ready"
+      :disabled="!player.ready"
       @back="queueOpen = false"
       @browse="display.browse(true)"
       @play="display.playQueueItem"
@@ -142,7 +142,7 @@ onMounted(() => {
     />
   </div>
   <Suspense v-else>
-    <YTMViewLoading />
+    <PlayerViewLoading />
   </Suspense>
   <div ref="keyboardFocus" tabindex="32767"></div>
 </template>

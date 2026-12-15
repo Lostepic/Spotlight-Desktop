@@ -47,67 +47,78 @@ async function load(relative, fetchOverride, overrides = {}) {
 
 function state(progress, overrides = {}) {
   return {
-    videoDetails: { id: "song", durationSeconds: 40, title: "Track", author: "Artist", isLive: false },
-    videoProgress: progress,
-    trackState: 1,
-    adPlaying: false,
+    provider: "web",
+    track: { id: "song", uri: "spotify:track:0000000000000000000song", durationMs: 40000, title: "Track", artists: ["Artist"], album: "", artwork: [] },
+    progressMs: progress * 1000,
+    state: "playing",
     queue: null,
     ...overrides
   };
 }
 
 (async () => {
-  const { isMusicPage, musicNavigation, externalMusicLink, musicSettings, redactDiagnosticURLs } = await load("music-access.ts");
-  for (const url of ["https://accounts.google.com/ServiceLogin", "https://accounts.google.co.uk/", "https://consent.youtube.com/"]) {
-    assert.ok(musicNavigation(url));
-    assert.equal(isMusicPage(url), false);
+  const { isPlayerPage, playerNavigation, externalPlayerLink, playerViewSettings, redactDiagnosticURLs, spotifyWebLink } = await load("music-access.ts");
+  for (const url of ["https://accounts.spotify.com/login", "https://challenge.spotifycdn.com/"]) {
+    assert.ok(playerNavigation(url, "https://open.spotify.com/"));
+    assert.equal(isPlayerPage(url), false);
   }
-  for (const url of ["http://music.youtube.com/", "https://music.youtube.com:444/", "https://user@music.youtube.com/", "https://music.youtube.com.invalid/", "file:///example", "invalid"]) {
-    assert.equal(musicNavigation(url), null);
-    assert.equal(externalMusicLink(url), null);
-    assert.equal(isMusicPage(url), false);
+  // Identity providers are allowed only during a sign-in that started on accounts.spotify.com.
+  assert.equal(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://open.spotify.com/"), null);
+  assert.ok(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://accounts.spotify.com/login"));
+  assert.ok(playerNavigation("https://appleid.apple.com/auth/authorize", "https://accounts.spotify.com/login"));
+  for (const url of ["http://open.spotify.com/", "https://open.spotify.com:444/", "https://user@open.spotify.com/", "https://open.spotify.com.invalid/", "file:///example", "invalid"]) {
+    assert.equal(playerNavigation(url, "https://accounts.spotify.com/"), null);
+    assert.equal(externalPlayerLink(url), null);
+    assert.equal(isPlayerPage(url), false);
   }
-  assert.ok(isMusicPage("https://music.youtube.com/watch?v=example"));
-  assert.equal(externalMusicLink("https://www.youtube.com/redirect"), null);
-  assert.equal(externalMusicLink("https://www.youtube.com/redirect/?q=example"), null);
-  assert.equal(externalMusicLink("https://music.youtube.com/watch?v=example"), "https://music.youtube.com/watch?v=example");
-  assert.equal(externalMusicLink("https://support.google.com/youtube"), "https://support.google.com/youtube");
+  assert.ok(isPlayerPage("https://open.spotify.com/track/example"));
+  assert.equal(externalPlayerLink("https://www.spotify.com/redirect"), null);
+  assert.equal(externalPlayerLink("https://accounts.google.com/"), null);
+  assert.equal(externalPlayerLink("https://support.spotify.com/article"), "https://support.spotify.com/article");
+  assert.equal(spotifyWebLink("spotify:track:4uLU6hMCjMI75M1A2tKUQC"), "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC");
+  assert.equal(spotifyWebLink("spotify:track:../../x"), null);
   const diagnostic = redactDiagnosticURLs(
-    "ERR_ABORTED: https://accounts.google.com/signin?session=private\nHTTPS://music.youtube.com/search?q=private\nytmd://play/private file:///private/log\n    at main:11"
+    "ERR_ABORTED: https://accounts.spotify.com/login?continue=private\nHTTPS://open.spotify.com/search/private\nspotlight://play/private file:///private/log\n    at main:11"
   );
   assert.ok(!diagnostic.includes("private"));
   assert.ok(diagnostic.includes("ERR_ABORTED"));
   assert.ok(diagnostic.endsWith("at main:11"));
-  const shared = musicSettings({
-    state: { windowBounds: "private" }, appearance: { customCSSPath: "private" },
+  const shared = playerViewSettings({
+    state: { windowBounds: "private" }, appearance: { customCSSPath: "private" }, connect: { refreshToken: "private" },
     integrations: { companionServerAuthTokens: "private" }, shortcuts: { playPause: "private", volumeDelta: 7 }, playback: {}
   });
   assert.equal(shared.shortcuts.volumeDelta, 7);
-  assert.equal(shared.playback.autoSkipAds, true, "existing profiles enable auto-skip without a migration");
   assert.ok(!JSON.stringify(shared).includes("private"));
-  const { settingsSnapshot, mergeSettings, individualSettings } = await load("settings-access.ts");
+  const { settingsSnapshot, mergeSettings, individualSettings, validateIndividualSetting } = await load("settings-access.ts");
   const current = {
-    state: { lastUrl: "private" }, general: {}, appearance: {}, playback: {}, shortcuts: {},
-    integrations: { companionServerEnabled: true, companionServerAuthTokens: "private-list", listenBrainzToken: "private-token" }
+    state: { lastUrl: "private" }, general: {}, appearance: {}, playback: { mode: "web" }, shortcuts: {},
+    connect: { clientId: "abc", refreshToken: "private-refresh", preferredDeviceId: null },
+    integrations: { companionServerEnabled: true, companionServerAuthTokens: "private-list", listenBrainzToken: "private-token", lastFmSessionKey: "private-session" }
   };
   const visible = settingsSnapshot(current);
   assert.ok(!JSON.stringify(visible).includes("private"));
   assert.equal(visible.integrations.hasListenBrainzToken, true);
-  assert.equal(individualSettings.has("integrations.companionServerAuthTokens"), false);
-  assert.equal(individualSettings.has("integrations.listenBrainzToken"), false);
+  assert.equal(visible.integrations.hasLastFmSession, true);
+  assert.equal(visible.connect.hasRefreshToken, true);
+  for (const secret of ["integrations.companionServerAuthTokens", "integrations.listenBrainzToken", "integrations.lastFmSessionKey", "connect.refreshToken"]) {
+    assert.equal(individualSettings.has(secret), false);
+  }
   const change = mergeSettings(current, current, {
     state: { lastUrl: "override" },
+    connect: { refreshToken: "stale", hasRefreshToken: false, clientId: " 0123456789abcdef " },
     integrations: { companionServerEnabled: false, companionServerAuthTokens: "stale", listenBrainzToken: null, hasListenBrainzToken: false }
   });
-  assert.deepEqual(Object.keys(change), ["integrations"]);
+  assert.deepEqual(Object.keys(change).sort(), ["connect", "integrations"]);
   assert.deepEqual({ ...change.integrations }, { ...current.integrations, companionServerEnabled: false });
-  const adDefaults = { blockAds: false, autoMuteAds: true, autoSkipAds: true };
-  const preferences = { blockAds: true, autoMuteAds: false, autoSkipAds: false };
-  const optedOut = mergeSettings(current, { ...current, playback: adDefaults }, { playback: preferences });
-  assert.deepEqual({ ...optedOut.playback }, preferences);
-  assert.equal(musicSettings({ ...current, ...optedOut }).playback.autoSkipAds, false);
-  assert.equal(musicSettings({ ...current, ...optedOut }).playback.blockAds, undefined);
-  assert.equal(musicSettings({ ...current, ...optedOut }).playback.autoMuteAds, undefined);
+  assert.deepEqual({ ...change.connect }, { ...current.connect, clientId: "0123456789abcdef" });
+  assert.equal(mergeSettings(current, current, { playback: { mode: "librespot" } }).playback.mode, "web");
+  assert.equal(mergeSettings(current, current, { playback: { mode: "connect" } }).playback.mode, "connect");
+  assert.equal(mergeSettings(current, current, { connect: { clientId: "not valid!" } }).connect.clientId, "abc");
+  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", "default"), "default");
+  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", null), null);
+  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", { id: 1 }), undefined);
+  assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a.b": ["player.read"] })["a.b"][0], "player.read");
+  assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a b": [1] }), undefined);
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
   console.log("PASS: strict navigation, external links and limited player settings");
 
@@ -123,7 +134,7 @@ function state(progress, overrides = {}) {
   permissions.set(pairing, true);
   const [first] = deadlines.keys();
   assert.equal(deadlines.get(first), 300000);
-  permissions.set("ytmViewLoading", true);
+  permissions.set("playerViewLoading", true);
   assert.equal(deadlines.size, 1);
   assert.ok(deadlines.has(first));
   permissions.set(pairing, false);
@@ -194,74 +205,96 @@ function state(progress, overrides = {}) {
   console.log("PASS: first-run lock, duplicate checks, download retries, and explicit restart only");
 
   const { default: playerStore } = await load("player-state-store/index.ts");
-  const queue = { items: [{ playlistPanelVideoRenderer: { videoId: "song", selected: true } }], repeatMode: "NONE" };
-  playerStore.updateFromStore(queue, "LIKE", 20, false, false);
-  const initialQueue = playerStore.getQueue();
-  assert.equal(initialQueue.selectedItemIndex, 0);
-  playerStore.updateFromStore(undefined, "LIKE", 45, true, true);
-  assert.equal(playerStore.getQueue(), initialQueue, "Volume/mute/ad updates must reuse the mapped playlist");
+  const snapshots = [];
+  playerStore.addEventListener(value => snapshots.push(value));
+  const queue = { items: [{ id: "a", uri: "spotify:track:aaaaaaaaaaaaaaaaaaaaaa", title: "A", artists: [], durationMs: 1 }], currentIndex: 0 };
+  playerStore.update({ queue, volume: 20 });
+  const initialQueue = playerStore.getState().queue;
+  playerStore.update({ volume: 45, muted: true });
+  assert.equal(playerStore.getState().queue, initialQueue, "Volume/mute updates must keep the queue identity");
   assert.equal(playerStore.getState().volume, 45);
   assert.equal(playerStore.getState().muted, true);
-  assert.equal(playerStore.getState().adPlaying, true);
-  playerStore.clearAd();
-  assert.equal(playerStore.getState().adPlaying, false);
-  assert.equal(playerStore.getState().muted, true);
-  assert.equal(playerStore.getQueue(), initialQueue);
-  playerStore.updateFromStore({ ...queue, items: [] }, "LIKE", 45, false, false);
-  assert.notEqual(playerStore.getQueue(), initialQueue);
-  assert.equal(playerStore.getQueue().items.length, 0);
-  playerStore.updateFromStore(null, "LIKE", 45, false, false);
-  assert.equal(playerStore.getQueue(), null);
-  console.log("PASS: unchanged player queues retain identity; replacements and clears still propagate");
+  assert.ok(Object.isFrozen(playerStore.getState()));
+  playerStore.update({ progressMs: 1234 });
+  assert.equal(playerStore.getState().progressUpdatedAt, now);
+  playerStore.reset("connect");
+  assert.equal(playerStore.getState().provider, "connect");
+  assert.equal(playerStore.getState().queue, null);
+  assert.equal(snapshots.length, 4);
+  console.log("PASS: player snapshots merge partial updates, keep identities and reset per provider");
 
-  const { smallDisplayQueue, smallDisplaySnapshot } = await load("small-display.ts");
-  const ad = state(10, { adPlaying: true });
-  assert.equal(smallDisplaySnapshot(ad).autoSkipAds, true);
-  assert.equal(smallDisplaySnapshot(ad, false).autoSkipAds, false);
-  assert.equal(smallDisplaySnapshot(ad, false).adPlaying, true);
-  assert.equal(smallDisplaySnapshot(ad, false, true).adMuted, true);
-  assert.equal(smallDisplaySnapshot(ad, true, false).adMuted, false);
-  assert.equal(smallDisplaySnapshot(state(12), true, true).adMuted, false);
-  const { AdMute } = await load("ad-protection.ts");
-  const adMute = new AdMute();
-  const audioView = () => ({
-    muted: false, destroyed: false,
-    isDestroyed() { return this.destroyed; },
-    isAudioMuted() { assert.ok(!this.destroyed); return this.muted; },
-    setAudioMuted(value) { assert.ok(!this.destroyed); this.muted = value; }
+  const { parsePlayerCommand, isSpotifyUri } = await load("../shared/playback.ts");
+  assert.deepEqual({ ...parsePlayerCommand({ type: "seekTo", positionMs: 1500.7 }) }, { type: "seekTo", positionMs: 1500 });
+  assert.deepEqual({ ...parsePlayerCommand({ type: "next", extra: "dropped" }) }, { type: "next" });
+  for (const bad of [null, [], "next", { type: "seekTo", positionMs: -1 }, { type: "setVolume", volume: 101 }, { type: "setRepeat", repeat: "all" },
+    { type: "playUri", uri: "https://open.spotify.com/track/x" }, { type: "playUri", uri: "spotify:track:short" }, { type: "transferToDevice", deviceId: "a b" },
+    { type: "playQueueIndex", index: 1.5 }, { type: "volumeUp", step: 0 }, { type: "unknown" }]) {
+    assert.equal(parsePlayerCommand(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(parsePlayerCommand({ type: "setRepeat", repeat: "context" }).repeat, "context");
+  assert.ok(isSpotifyUri("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"));
+  assert.ok(isSpotifyUri("spotify:user:someone:collection"));
+  assert.equal(isSpotifyUri("spotify:track:37i9dQZF1DXcBWIGoYBM5M:extra"), false);
+  console.log("PASS: untrusted player commands are validated and normalised");
+
+  {
+    const { PlaybackManager } = await load("playback/index.ts");
+    const { EventEmitter } = require("node:events");
+    const log = [];
+    class FakeProvider extends EventEmitter {
+      constructor(id) { super(); this.id = id; this.usesPlayerView = id === "web"; }
+      async start() { log.push(`start:${this.id}`); this.emit("snapshot", { volume: 30 }); }
+      async stop() { log.push(`stop:${this.id}`); }
+      async execute(command) { log.push(`${this.id}:${command.type}:${command.volume ?? command.repeat ?? ""}`); }
+    }
+    const settings = { "playback.mode": "web", "shortcuts.volumeDelta": 5 };
+    const listeners = [];
+    const memory = new Map();
+    const manager = new PlaybackManager(
+      { store: { get: key => settings[key], onDidChange: (_key, fn) => listeners.push(fn) }, memoryStore: { set: (k, v) => memory.set(k, v) } },
+      { web: () => new FakeProvider("web"), connect: () => new FakeProvider("connect") }
+    );
+    await manager.start();
+    assert.equal(manager.mode, "web");
+    assert.equal(memory.get("playbackMode"), "web");
+    await manager.execute({ type: "volumeUp" });
+    await manager.execute({ type: "cycleRepeat" });
+    listeners[0]({ mode: "connect" }, { mode: "web" });
+    await manager.setMode("connect");
+    assert.equal(manager.usesPlayerView, false);
+    await manager.execute({ type: "next" });
+    assert.deepEqual(log, ["start:web", "web:setVolume:35", "web:setRepeat:context", "stop:web", "start:connect", "connect:next:"]);
+    assert.equal((await manager.listDevices()).length, 0);
+    assert.equal(await manager.search("x"), null);
+    console.log("PASS: playback manager switches providers, normalises commands and tolerates missing capabilities");
+  }
+
+  const { smallDisplayQueue, smallDisplaySnapshot } = await load("small-display.ts", undefined, {
+    require: name => (name === "electron" ? { ipcMain: {}, Menu: {}, screen: {} } : name === "electron-log" ? { warn() {}, info() {} } : require(name))
   });
-  const firstView = audioView();
-  const secondView = audioView();
-  adMute.sync(firstView, true);
-  adMute.sync(firstView, false);
-  assert.equal(firstView.muted, false, "Turning off auto-mute during an ad restores sound");
-  adMute.sync(firstView, true);
-  adMute.sync(secondView, true);
-  assert.equal(firstView.muted, false, "Release the previous music view");
-  assert.equal(secondView.muted, true);
-  adMute.reset();
-  assert.equal(secondView.muted, false, "Navigating away from an ad restores sound");
-  adMute.sync(secondView, true);
-  secondView.destroyed = true;
-  adMute.reset();
-  assert.equal(adMute.active, false);
-  console.log("PASS: ad mute releases on opt-out, view replacement, navigation and destruction");
-  const tracks = Array.from({ length: 137 }, (_, index) => ({ videoId: "song-" + index }));
-  const longQueue = { queue: { items: tracks.slice(0, 97), automixItems: tracks.slice(97), selectedItemIndex: 85 } };
+  const snapshot = smallDisplaySnapshot(state(12, { repeat: "track", shuffle: true }));
+  assert.equal(snapshot.progress, 12);
+  assert.equal(snapshot.duration, 40);
+  assert.equal(snapshot.playing, true);
+  assert.equal(snapshot.repeatMode, "track");
+  assert.equal(snapshot.shuffle, true);
+  const tracks = Array.from({ length: 137 }, (_, index) => ({ uri: "spotify:track:song-" + index, title: "Song", artists: ["A"], durationMs: 61000 }));
+  const longQueue = { queue: { items: tracks, currentIndex: 85 } };
   const middle = smallDisplayQueue(longQueue);
   assert.equal(middle.start, 60);
   assert.equal(middle.items.length, 60);
-  assert.equal(middle.items.find(item => item.current).id, "song-85");
-  assert.equal(middle.items.at(-1).id, "song-119");
+  assert.equal(middle.items.find(item => item.current).id, "spotify:track:song-85");
+  assert.equal(middle.items.at(-1).id, "spotify:track:song-119");
+  assert.equal(middle.items[0].duration, "1:01");
   assert.equal(middle.hasMore, true);
   assert.equal(smallDisplayQueue(longQueue, 0).items[0].index, 0);
   const end = smallDisplayQueue(longQueue, 120);
   assert.equal(end.items.length, 17);
-  assert.equal(end.items[0].id, "song-120");
+  assert.equal(end.items[0].id, "spotify:track:song-120");
   assert.equal(end.hasMore, false);
   assert.equal(smallDisplayQueue(longQueue, 600).start, 120);
   assert.equal(smallDisplayQueue({ queue: null }, 60).start, 0);
-  console.log("PASS: bounded queue paging across playlist and automix, including shortened queues");
+  console.log("PASS: bounded queue paging, including shortened queues");
 
   const { visibleWindowBounds, settingsWindowPlacement, isCloseWindowShortcut } = await load("window-behavior.ts");
   const primary = { x: 0, y: 0, width: 1366, height: 768 };
@@ -305,11 +338,10 @@ function state(progress, overrides = {}) {
   session.update(state(1), 2000);
   session.update(state(30), 3000); // seek forward
   assert.equal(session.listenedSeconds, 1);
-  session.update(state(30, { trackState: 0 }), 4000);
-  session.update(state(30, { trackState: 0 }), 104000); // paused
+  session.update(state(30, { state: "paused" }), 4000);
+  session.update(state(30, { state: "paused" }), 104000); // paused
   assert.equal(session.listenedSeconds, 1);
-  session.update(state(31, { trackState: 2 }), 105000); // buffering
-  session.update(state(32, { adPlaying: true, videoDetails: { id: "advertisement" } }), 106000);
+  session.update(state(31, { state: "buffering" }), 105000); // buffering
   assert.equal(session.listenedSeconds, 1);
   assert.equal(session.sequence, 1);
   session.update(state(39), 107000);
@@ -317,7 +349,7 @@ function state(progress, overrides = {}) {
   session.update(state(0), 108000); // repeat
   assert.equal(session.sequence, sequence + 1);
   assert.equal(session.listenedSeconds, 0);
-  console.log("PASS: seeks, pauses, buffering, ads and repeat boundaries");
+  console.log("PASS: seeks, pauses, buffering and repeat boundaries");
 
   const Enhancements = (await load("integrations/enhancements/index.ts")).default;
   const enhancements = new Enhancements();
@@ -332,7 +364,7 @@ function state(progress, overrides = {}) {
   assert.equal(listens.filter(type => type === "single").length, 1);
   await tick(0);
   for (let i = 1; i < 20; i++) await tick(i);
-  for (let i = 0; i < 100; i++) await tick(19, { trackState: 0 });
+  for (let i = 0; i < 100; i++) await tick(19, { state: "paused" });
   assert.equal(listens.filter(type => type === "single").length, 1);
   await tick(19);
   await tick(20);
@@ -340,40 +372,15 @@ function state(progress, overrides = {}) {
   assert.equal(listens.filter(type => type === "playing_now").length, 2);
   await tick(21);
   assert.equal(listens.filter(type => type === "single").length, 2);
-  await tick(0, { videoDetails: { id: "other", durationSeconds: 0 } });
+  await tick(0, { track: { uri: "spotify:track:other", durationMs: 0, title: "Other", artists: ["A"], artwork: [] } });
   assert.equal(listens.filter(type => type === "single").length, 2);
   console.log("PASS: ListenBrainz repeat scrobbles, paused time and missing queues");
-
-  const pending = [];
-  const SponsorEnhancements = (await load("integrations/enhancements/index.ts", () => new Promise(resolve => pending.push(resolve)))).default;
-  const sponsor = new SponsorEnhancements();
-  sponsor.integrationSettings = { sponsorBlockEnabled: true };
-  sponsor.currentVideoId = "old";
-  const oldLookup = sponsor.loadSponsorSegments("old");
-  sponsor.sponsorRequest.abort();
-  sponsor.currentVideoId = "new";
-  const newLookup = sponsor.loadSponsorSegments("new");
-  const segments = [{ UUID: "new-segment", segment: [10, 20], actionType: "skip" }];
-  pending[1]({ ok: true, json: async () => segments });
-  await newLookup;
-  pending[0]({ ok: true, json: async () => [{ UUID: "stale-segment" }] });
-  await oldLookup;
-  assert.equal(sponsor.segments[0].UUID, "new-segment");
-  const commands = [];
-  sponsor.view = () => ({ webContents: { send: (...args) => commands.push(args) } });
-  await sponsor.onState(state(12, { adPlaying: true, videoDetails: { id: "advertisement" } }));
-  assert.equal(sponsor.currentVideoId, "new");
-  assert.equal(pending.length, 2, "an ad must not start a SponsorBlock lookup");
-  assert.equal(commands.length, 0);
-  await sponsor.onState(state(12, { videoDetails: { id: "new" } }));
-  assert.deepEqual(commands, [["remoteControl:execute", "seekTo", 20.05]], "resume SponsorBlock only on music");
-  console.log("PASS: late SponsorBlock responses cannot replace the current track's segments");
 
   {
     const fs = require("node:fs/promises");
     const { listPluginManifests } = await load("plugin-manifests.ts");
     const { readLocalText } = await load("local-text.ts");
-    const fixture = await fs.mkdtemp(path.join(require("node:os").tmpdir(), "ytmd-manifests-"));
+    const fixture = await fs.mkdtemp(path.join(require("node:os").tmpdir(), "spotlight-manifests-"));
     try {
       const css = path.join(fixture, "theme.css");
       const stylesheet = "/* 音楽 */ .player { color: red; }";
@@ -463,7 +470,8 @@ function state(progress, overrides = {}) {
     const shortcuts = { playPause: "A", next: "A", previous: "invalid", shuffle: "reserved" };
     const callbacks = new Map(), failures = new Map(), sent = [];
     const context = {
-      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} }, isMusicPage, ytmView: null,
+      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} }, isPlayerPage: url => url.startsWith("https://open.spotify.com/"),
+      playerView: null, runCommand: command => sent.push(command.type),
       globalShortcut: {
         unregisterAll: () => callbacks.clear(),
         register(key, callback) {
@@ -480,25 +488,24 @@ function state(progress, overrides = {}) {
       "shortcutsNextRegisterFailed", "shortcutsPreviousRegisterFailed", "shortcutsShuffleRegisterFailed"
     ]);
     callbacks.get("A")();
-    context.ytmView = { webContents: { isDestroyed: () => true } };
-    callbacks.get("A")();
-    context.ytmView = { webContents: { isDestroyed: () => false, getURL: () => "https://accounts.google.com/" } };
-    callbacks.get("A")();
-    context.ytmView = { webContents: {
-      isDestroyed: () => false, getURL: () => "https://music.youtube.com/", send: (...args) => sent.push(args),
-      navigationHistory: { canGoBack: () => true, goBack: () => sent.push("back"), canGoForward: () => false }
-    } };
-    callbacks.get("A")();
+    assert.deepEqual(sent, ["playPause"], "playback shortcuts work without a player view (connect mode)");
     Object.assign(shortcuts, {
-      playPause: "", next: "N", previous: "P", thumbsUp: "U", thumbsDown: "D",
+      playPause: "", next: "N", previous: "P", toggleLike: "U", repeat: "R",
       volumeUp: "I", volumeDown: "J", shuffle: "S", navigateBack: "B", navigateForward: "F"
     });
     register();
     assert.ok(!callbacks.has("A") && ![...failures.values()].some(Boolean));
-    for (const key of ["N", "P", "U", "D", "I", "J", "S", "B", "F"]) callbacks.get(key)();
-    const commands = ["playPause", "next", "previous", "toggleLike", "toggleDislike", "volumeUp", "volumeDown", "shuffle"];
-    assert.deepEqual(sent, [...commands.map(cmd => ["remoteControl:execute", cmd]), "back"]);
-    console.log("PASS: shortcut conflicts, invalid bindings, registration resets and live player commands");
+    callbacks.get("B")(); // no player view: ignored
+    context.playerView = { webContents: { isDestroyed: () => false, getURL: () => "https://accounts.spotify.com/" } };
+    callbacks.get("B")(); // sign-in page: ignored
+    context.playerView = { webContents: {
+      isDestroyed: () => false, getURL: () => "https://open.spotify.com/",
+      navigationHistory: { canGoBack: () => true, goBack: () => sent.push("back"), canGoForward: () => false, goForward: () => sent.push("forward") }
+    } };
+    sent.length = 0;
+    for (const key of ["N", "P", "U", "R", "I", "J", "S", "B", "F"]) callbacks.get(key)();
+    assert.deepEqual(sent, ["next", "previous", "toggleLike", "cycleRepeat", "volumeUp", "volumeDown", "toggleShuffle", "back"]);
+    console.log("PASS: shortcut conflicts, invalid bindings, registration resets and provider commands");
   }
 })().catch(error => {
   console.error(error);

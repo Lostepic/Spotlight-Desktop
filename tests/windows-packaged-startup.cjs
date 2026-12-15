@@ -6,13 +6,13 @@ const path = require("node:path");
 
 // Validate the actual Forge binary (including its fuses), not the development
 // Electron executable. Never allow this probe to use the installed profile.
-const executable = path.resolve(process.argv[2] ?? "out/YTM Desktop-win32-x64/youtube-music-desktop-app.exe");
+const executable = path.resolve(process.argv[2] ?? "out/Spotlight Desktop-win32-x64/spotlight-desktop.exe");
 assert.equal(process.platform, "win32", "This probe is for Windows packages");
 assert.ok(fs.statSync(executable).isFile(), "Build the packaged Windows app first");
 assert.ok(fs.existsSync(path.join(path.dirname(executable), "resources", "app.asar")), "Point the probe at a packaged app");
 assert.ok(!fs.existsSync(path.resolve(path.dirname(executable), "../Update.exe")), "Use a portable build so the probe cannot trigger the installed updater");
 
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-packaged-startup-"));
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "spotlight-packaged-startup-"));
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_ENV;

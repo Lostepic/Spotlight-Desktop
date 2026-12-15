@@ -170,17 +170,18 @@ async function load(file, mocks = {}, globals = {}) {
     }
   }
   const state = {
-    videoDetails: { id: "song", title: "Track", author: "Artist", durationSeconds: 200, thumbnails: [] },
-    videoProgress: 5,
-    trackState: 1,
-    hasFullMetadata: true
+    provider: "web",
+    track: { id: "4uLU6hMCjMI75M1A2tKUQC", uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC", title: "Track", artists: ["Artist"], album: "", durationMs: 200000, artwork: [] },
+    progressMs: 5000,
+    state: "playing"
   };
   const player = { getState: () => state, addEventListener() {}, removeEventListener() {} };
   const { default: Presence } = await load(
     "integrations/discord-presence/index.ts",
     {
       "./minimal-discord-client": { __esModule: true, default: PresenceClient },
-      "../../player-state-store": { __esModule: true, default: player, VideoState: { Playing: 1, Paused: 0 } }
+      "./client-id": { __esModule: true, DISCORD_CLIENT_ID: "test-client" },
+      "../../player-state-store": { __esModule: true, default: player }
     },
     {
       setTimeout: timer,
@@ -211,7 +212,7 @@ async function load(file, mocks = {}, globals = {}) {
     await advance(1000);
     assert.equal(clients[0].activities.at(-1).status_display_type, display === 99 ? 1 : display);
   }
-  const paused = { ...state, trackState: 0 };
+  const paused = { ...state, state: "paused" };
   presence.playerStateChanged(paused);
   for (let i = 0; i < 40; i++) {
     await advance(1000);

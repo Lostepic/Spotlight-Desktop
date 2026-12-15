@@ -27,21 +27,21 @@ const props = defineProps({
   }
 });
 
-const minimizeWindow = window.ytmd.minimizeWindow;
-const maximizeWindow = window.ytmd.maximizeWindow;
-const restoreWindow = window.ytmd.restoreWindow;
-const closeWindow = window.ytmd.closeWindow;
+const minimizeWindow = window.spotlight.minimizeWindow;
+const maximizeWindow = window.spotlight.maximizeWindow;
+const restoreWindow = window.spotlight.restoreWindow;
+const closeWindow = window.spotlight.closeWindow;
 
-const openSettingsWindow = window.ytmd.openSettingsWindow;
-const navigateToDefault = window.ytmd.ytmViewNavigateDefault;
-const openCurrentSongInBrowser = window.ytmd.openCurrentSongInBrowser;
+const openSettingsWindow = window.spotlight.openSettingsWindow;
+const navigateToDefault = window.spotlight.playerViewNavigateDefault;
+const openCurrentSongInBrowser = window.spotlight.openCurrentSongInBrowser;
 
 const windowControlsOverlay = window.navigator.windowControlsOverlay;
 const wcoVisible = ref(windowControlsOverlay?.visible ?? false);
 const windowMaximized = ref(false);
 const windowFullscreen = ref(false);
 
-const removeWindowEventListener = window.ytmd.handleWindowEvents((_event, state) => {
+const removeWindowEventListener = window.spotlight.handleWindowEvents((_event, state) => {
   windowMaximized.value = state.maximized;
   windowFullscreen.value = state.fullscreen;
 });
@@ -56,7 +56,7 @@ onBeforeUnmount(() => {
 });
 
 function restartApplicationForUpdate() {
-  window.ytmd.restartApplicationForUpdate();
+  window.spotlight.restartApplicationForUpdate();
 }
 
 const memory = useMemoryState(props.isMainWindow);
@@ -68,11 +68,11 @@ const memory = useMemoryState(props.isMainWindow);
       <div class="title">
         <span v-if="icon" class="icon material-symbols-outlined">{{ icon }}</span>
         <img v-if="iconFile" class="icon" :src="iconFile" />
-        <p v-if="title && !centerTitleText" class="title-text">{{ title }}{{ memory.ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+        <p v-if="title && !centerTitleText" class="title-text">{{ title }}{{ memory.playerViewUnresponsive ? " (Unresponsive)" : "" }}</p>
       </div>
     </div>
     <div v-if="title && centerTitleText" class="center">
-      <p class="title-text">{{ title }}{{ memory.ytmViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+      <p class="title-text">{{ title }}{{ memory.playerViewUnresponsive ? " (Unresponsive)" : "" }}</p>
     </div>
     <div class="right">
       <div v-if="isMainWindow" class="update-buttons">

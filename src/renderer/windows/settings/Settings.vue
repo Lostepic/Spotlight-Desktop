@@ -1,22 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { EQUALIZER_FREQUENCIES, EQUALIZER_PRESETS, normalizeEqualizerSettings } from "~shared/audio";
 import { useMemoryState } from "../../memory-state";
 import KeybindInput from "../../components/KeybindInput.vue";
-import YTMDSetting from "../../components/YTMDSetting.vue";
+import AppSetting from "../../components/AppSetting.vue";
 import { ThemePreset, TrayIconStyle } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
-import logo from "~assets/icons/ytmd.png";
+import logo from "~assets/icons/spotlight.png";
 
-declare const YTMD_GIT_COMMIT_HASH: string;
-declare const YTMD_GIT_BRANCH: string;
+declare const SPOTLIGHT_GIT_COMMIT_HASH: string;
+declare const SPOTLIGHT_GIT_BRANCH: string;
 
-const ytmdCommitHash = YTMD_GIT_COMMIT_HASH.substring(0, 7);
-const ytmdBranch = YTMD_GIT_BRANCH;
+const appCommitHash = SPOTLIGHT_GIT_COMMIT_HASH.substring(0, 7);
+const appBranch = SPOTLIGHT_GIT_BRANCH;
 
-const isDarwin = window.ytmd.isDarwin;
-const isLinux = window.ytmd.isLinux;
-const store = window.ytmd.store;
+const isDarwin = window.spotlight.isDarwin;
+const isLinux = window.spotlight.isLinux;
+const store = window.spotlight.store;
 const memory = useMemoryState();
 const safeStorageAvailable = computed(() => memory.safeStorageAvailable ?? false);
 const updateState = computed(() => memory.updateState);
@@ -30,11 +29,12 @@ const updateProgress = computed(() => {
   return state === "checking" || state === "downloading" || state === "restarting" ? busyUpdates[state] : "";
 });
 
-const [ytmdVersion, general, appearance, playback, integrations, shortcuts] = await Promise.all([
-  window.ytmd.getAppVersion(),
+const [appVersion, general, appearance, playback, connect, integrations, shortcuts] = await Promise.all([
+  window.spotlight.getAppVersion(),
   store.get("general"),
   store.get("appearance"),
   store.get("playback"),
+  store.get("connect"),
   store.get("integrations"),
   store.get("shortcuts")
 ]);
@@ -56,8 +56,6 @@ const showNotificationOnSongChange = ref<boolean>(general.showNotificationOnSong
 const startOnBoot = ref<boolean>(general.startOnBoot);
 const startMinimized = ref<boolean>(general.startMinimized);
 
-const alwaysShowVolumeSlider = ref<boolean>(appearance.alwaysShowVolumeSlider);
-const centeredPlayerControls = ref<boolean>(appearance.centeredPlayerControls ?? false);
 const customCSSEnabled = ref<boolean>(appearance.customCSSEnabled);
 const customCSSPath = ref<string>(appearance.customCSSPath);
 const zoom = ref<number>(appearance.zoom);
@@ -76,30 +74,12 @@ function changeCompactMode() {
 
 const continueWhereYouLeftOff = ref<boolean>(playback.continueWhereYouLeftOff);
 const continueWhereYouLeftOffPaused = ref<boolean>(playback.continueWhereYouLeftOffPaused);
-const blockAds = ref<boolean>(playback.blockAds ?? false);
-const autoSkipAds = ref<boolean>(playback.autoSkipAds ?? true);
-const autoMuteAds = ref<boolean>(playback.autoMuteAds ?? true);
 const enableSpeakerFill = ref<boolean>(playback.enableSpeakerFill);
 const progressInTaskbar = ref<boolean>(playback.progressInTaskbar);
-const ratioVolume = ref<boolean>(playback.ratioVolume);
-const equalizer = ref(normalizeEqualizerSettings(playback.equalizer));
-const equalizerPreset = computed(
-  () => Object.keys(EQUALIZER_PRESETS).find(name => EQUALIZER_PRESETS[name].every((gain, i) => gain === equalizer.value.gains[i])) ?? "Custom"
-);
-function saveEqualizer() {
-  store.set("playback.equalizer", normalizeEqualizerSettings(equalizer.value));
-}
-function selectEqualizerPreset(event: Event) {
-  const preset = EQUALIZER_PRESETS[(event.target as HTMLSelectElement).value];
-  if (preset) {
-    equalizer.value.gains = [...preset];
-    saveEqualizer();
-  }
-}
-function resetEqualizer() {
-  equalizer.value = { ...normalizeEqualizerSettings(null), enabled: equalizer.value.enabled };
-  saveEqualizer();
-}
+// AppSetting selects use numeric keys: 0 = built-in web player, 1 = Spotify Connect.
+const playbackModeIndex = ref<number>(playback.mode === "connect" ? 1 : 0);
+const playbackMode = computed(() => (playbackModeIndex.value === 1 ? "connect" : "web"));
+const connectClientId = ref<string>(connect.clientId ?? "");
 
 const companionServerEnabled = ref<boolean>(integrations.companionServerEnabled);
 const companions = ref<CompanionSummary[]>([]);
@@ -108,9 +88,6 @@ const companionServerCORSWildcardEnabled = ref<boolean>(integrations.companionSe
 const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled);
 const discordShowPlaybackButton = ref<boolean>(integrations.discordShowPlaybackButton ?? true);
 const discordActivityDisplay = ref<number>(integrations.discordActivityDisplay ?? 1);
-const sponsorBlockEnabled = ref<boolean>(integrations.sponsorBlockEnabled ?? false);
-const sponsorBlockSkipIntros = ref<boolean>(integrations.sponsorBlockSkipIntros ?? false);
-const sponsorBlockSkipOutros = ref<boolean>(integrations.sponsorBlockSkipOutros ?? false);
 const nowPlayingExportEnabled = ref<boolean>(integrations.nowPlayingExportEnabled ?? false);
 const listenBrainzEnabled = ref<boolean>(integrations.listenBrainzEnabled ?? false);
 const listenBrainzToken = ref("");
@@ -125,8 +102,8 @@ const pluginPermissionGrants = ref<Record<string, string[]>>(integrations.plugin
 const shortcutPlayPause = ref<string>(shortcuts.playPause);
 const shortcutNext = ref<string>(shortcuts.next);
 const shortcutPrevious = ref<string>(shortcuts.previous);
-const shortcutThumbsUp = ref<string>(shortcuts.thumbsUp);
-const shortcutThumbsDown = ref<string>(shortcuts.thumbsDown);
+const shortcutToggleLike = ref<string>(shortcuts.toggleLike ?? "");
+const shortcutRepeat = ref<string>(shortcuts.repeat ?? "");
 const shortcutVolumeUp = ref<string>(shortcuts.volumeUp);
 const shortcutVolumeDown = ref<string>(shortcuts.volumeDown);
 const shortcutsVolumeDelta = ref<number>(shortcuts.volumeDelta ?? 10);
@@ -141,8 +118,6 @@ store.onDidAnyChange(newState => {
   startOnBoot.value = newState.general.startOnBoot;
   startMinimized.value = newState.general.startMinimized;
 
-  alwaysShowVolumeSlider.value = newState.appearance.alwaysShowVolumeSlider;
-  centeredPlayerControls.value = newState.appearance.centeredPlayerControls ?? false;
   customCSSEnabled.value = newState.appearance.customCSSEnabled;
   customCSSPath.value = newState.appearance.customCSSPath;
   zoom.value = newState.appearance.zoom;
@@ -153,13 +128,10 @@ store.onDidAnyChange(newState => {
 
   continueWhereYouLeftOff.value = newState.playback.continueWhereYouLeftOff;
   continueWhereYouLeftOffPaused.value = newState.playback.continueWhereYouLeftOffPaused;
-  blockAds.value = newState.playback.blockAds ?? false;
-  autoSkipAds.value = newState.playback.autoSkipAds ?? true;
-  autoMuteAds.value = newState.playback.autoMuteAds ?? true;
   enableSpeakerFill.value = newState.playback.enableSpeakerFill;
   progressInTaskbar.value = newState.playback.progressInTaskbar;
-  ratioVolume.value = newState.playback.ratioVolume;
-  equalizer.value = normalizeEqualizerSettings(newState.playback.equalizer);
+  playbackModeIndex.value = newState.playback.mode === "connect" ? 1 : 0;
+  connectClientId.value = newState.connect.clientId ?? "";
 
   companionServerEnabled.value = newState.integrations.companionServerEnabled;
   hasListenBrainzToken.value = newState.integrations.hasListenBrainzToken;
@@ -167,9 +139,6 @@ store.onDidAnyChange(newState => {
   discordPresenceEnabled.value = newState.integrations.discordPresenceEnabled;
   discordShowPlaybackButton.value = newState.integrations.discordShowPlaybackButton ?? true;
   discordActivityDisplay.value = newState.integrations.discordActivityDisplay ?? 1;
-  sponsorBlockEnabled.value = newState.integrations.sponsorBlockEnabled ?? false;
-  sponsorBlockSkipIntros.value = newState.integrations.sponsorBlockSkipIntros ?? false;
-  sponsorBlockSkipOutros.value = newState.integrations.sponsorBlockSkipOutros ?? false;
   nowPlayingExportEnabled.value = newState.integrations.nowPlayingExportEnabled ?? false;
   listenBrainzEnabled.value = newState.integrations.listenBrainzEnabled ?? false;
   pluginManagerEnabled.value = newState.integrations.pluginManagerEnabled ?? false;
@@ -179,8 +148,8 @@ store.onDidAnyChange(newState => {
   shortcutPlayPause.value = newState.shortcuts.playPause;
   shortcutNext.value = newState.shortcuts.next;
   shortcutPrevious.value = newState.shortcuts.previous;
-  shortcutThumbsUp.value = newState.shortcuts.thumbsUp;
-  shortcutThumbsDown.value = newState.shortcuts.thumbsDown;
+  shortcutToggleLike.value = newState.shortcuts.toggleLike ?? "";
+  shortcutRepeat.value = newState.shortcuts.repeat ?? "";
   shortcutVolumeUp.value = newState.shortcuts.volumeUp;
   shortcutVolumeDown.value = newState.shortcuts.volumeDown;
   shortcutsVolumeDelta.value = newState.shortcuts.volumeDelta ?? 10;
@@ -191,7 +160,7 @@ store.onDidAnyChange(newState => {
 
 const companionServerAuthWindowEnabled = computed({
   get: () => memory.companionServerAuthWindowEnabled ?? false,
-  set: value => window.ytmd.memoryStore.set("companionServerAuthWindowEnabled", value)
+  set: value => window.spotlight.memoryStore.set("companionServerAuthWindowEnabled", value)
 });
 
 async function settingsChanged() {
@@ -204,8 +173,6 @@ async function settingsChanged() {
       disableHardwareAcceleration: disableHardwareAcceleration.value
     },
     appearance: {
-      alwaysShowVolumeSlider: alwaysShowVolumeSlider.value,
-      centeredPlayerControls: centeredPlayerControls.value,
       customCSSEnabled: customCSSEnabled.value,
       zoom: zoom.value,
       trayIconStyle: trayIconStyle.value,
@@ -216,13 +183,12 @@ async function settingsChanged() {
     playback: {
       continueWhereYouLeftOff: continueWhereYouLeftOff.value,
       continueWhereYouLeftOffPaused: continueWhereYouLeftOffPaused.value,
-      blockAds: blockAds.value,
-      autoSkipAds: autoSkipAds.value,
-      autoMuteAds: autoMuteAds.value,
+      mode: playbackMode.value,
       progressInTaskbar: progressInTaskbar.value,
-      enableSpeakerFill: enableSpeakerFill.value,
-      ratioVolume: ratioVolume.value,
-      equalizer: normalizeEqualizerSettings(equalizer.value)
+      enableSpeakerFill: enableSpeakerFill.value
+    },
+    connect: {
+      clientId: connectClientId.value.trim()
     },
     integrations: {
       companionServerEnabled: companionServerEnabled.value,
@@ -230,9 +196,6 @@ async function settingsChanged() {
       discordPresenceEnabled: discordPresenceEnabled.value,
       discordShowPlaybackButton: discordShowPlaybackButton.value,
       discordActivityDisplay: discordActivityDisplay.value,
-      sponsorBlockEnabled: sponsorBlockEnabled.value,
-      sponsorBlockSkipIntros: sponsorBlockSkipIntros.value,
-      sponsorBlockSkipOutros: sponsorBlockSkipOutros.value,
       nowPlayingExportEnabled: nowPlayingExportEnabled.value,
       listenBrainzEnabled: listenBrainzEnabled.value,
       pluginManagerEnabled: pluginManagerEnabled.value,
@@ -242,8 +205,8 @@ async function settingsChanged() {
       playPause: shortcutPlayPause.value,
       next: shortcutNext.value,
       previous: shortcutPrevious.value,
-      thumbsUp: shortcutThumbsUp.value,
-      thumbsDown: shortcutThumbsDown.value,
+      toggleLike: shortcutToggleLike.value,
+      repeat: shortcutRepeat.value,
       volumeUp: shortcutVolumeUp.value,
       volumeDown: shortcutVolumeDown.value,
       volumeDelta: shortcutsVolumeDelta.value,
@@ -258,7 +221,7 @@ async function saveListenBrainzToken(value: string | null) {
   if (savingToken.value || !safeStorageAvailable.value || value === "") return;
   savingToken.value = true;
   try {
-    const saved = await window.ytmd.setListenBrainzToken(value);
+    const saved = await window.spotlight.setListenBrainzToken(value);
     tokenSaveFailed.value = !saved;
     if (saved) {
       listenBrainzToken.value = "";
@@ -274,7 +237,7 @@ async function saveListenBrainzToken(value: string | null) {
 watch(settingsSearch, async query => {
   await nextTick();
   const normalized = query.trim().toLowerCase();
-  document.querySelectorAll<HTMLElement>(".content .ytmd-setting").forEach(setting => {
+  document.querySelectorAll<HTMLElement>(".content .app-setting").forEach(setting => {
     setting.style.display = !normalized || setting.textContent?.toLowerCase().includes(normalized) ? "" : "none";
   });
 });
@@ -292,7 +255,7 @@ async function settingChangedFile(event: Event) {
     throw new Error("No setting specified in File Input");
   }
 
-  store.set(setting, target.files.length > 0 ? window.ytmd.getTrueFilePath(target.files[0]) : null);
+  store.set(setting, target.files.length > 0 ? window.spotlight.getTrueFilePath(target.files[0]) : null);
 
   target.value = null;
 }
@@ -307,7 +270,7 @@ async function restartDiscordPresence() {
 async function deleteCompanionAuthToken(id: string) {
   try {
     // A newer pairing could have replaced this entry while Settings was open.
-    if (!(await window.ytmd.revokeCompanion(id))) await refreshCompanions();
+    if (!(await window.spotlight.revokeCompanion(id))) await refreshCompanions();
   } catch {
     companionError.value = "Could not remove this pairing. Try again.";
   }
@@ -321,7 +284,7 @@ let companionRequest = 0;
 async function refreshCompanions() {
   const request = ++companionRequest;
   try {
-    const devices = safeStorageAvailable.value && companionServerEnabled.value ? await window.ytmd.listCompanions() : [];
+    const devices = safeStorageAvailable.value && companionServerEnabled.value ? await window.spotlight.listCompanions() : [];
     if (request !== companionRequest) return;
     companions.value = devices;
     companionError.value = "";
@@ -330,7 +293,7 @@ async function refreshCompanions() {
   }
 }
 
-window.ytmd.onCompanionsChanged(() => {
+window.spotlight.onCompanionsChanged(() => {
   if (currentTab.value === 4) void refreshCompanions();
 });
 watch([companionServerEnabled, safeStorageAvailable], () => {
@@ -341,7 +304,7 @@ async function changeTab(newTab: number) {
   currentTab.value = newTab;
   if (newTab === 4) {
     void refreshCompanions();
-    plugins.value = await window.ytmd.listPlugins();
+    plugins.value = await window.spotlight.listPlugins();
   }
 }
 
@@ -364,17 +327,17 @@ function handlePluginPermission(event: Event, pluginId: string, permission: stri
 }
 
 function restartApplication() {
-  window.ytmd.restartApplication();
+  window.spotlight.restartApplication();
 }
 
-const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleases } = window.ytmd;
+const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleases } = window.spotlight;
 </script>
 
 <template>
   <div class="settings-container">
     <div class="content-container">
       <ul class="sidebar">
-        <li class="brand" aria-hidden="true"><span class="brand-mark material-symbols-outlined">graphic_eq</span><span>YTM Desktop</span></li>
+        <li class="brand" aria-hidden="true"><span class="brand-mark material-symbols-outlined">graphic_eq</span><span>Spotlight Desktop</span></li>
         <li>
           <button :class="{ active: currentTab === 1 }" @click="changeTab(1)">
             <span class="material-symbols-outlined">settings_applications</span>General
@@ -411,7 +374,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <button class="restart-button" @click="restartApplication">Restart</button>
         </div>
         <div v-if="currentTab === 1 || settingsSearch.trim()" class="general-tab">
-          <YTMDSetting
+          <AppSetting
             v-if="!isDarwin"
             v-model="hideToTrayOnClose"
             type="checkbox"
@@ -419,22 +382,22 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Closing the window keeps your music running in the background."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="showNotificationOnSongChange"
             type="checkbox"
             name="Now playing notifications"
             description="Show the track and artist when the song changes."
             @change="settingsChanged"
           />
-          <YTMDSetting v-model="startOnBoot" type="checkbox" name="Start with your computer" @change="settingsChanged" />
-          <YTMDSetting
+          <AppSetting v-model="startOnBoot" type="checkbox" name="Start with your computer" @change="settingsChanged" />
+          <AppSetting
             v-model="startMinimized"
             type="checkbox"
             name="Start minimized"
             description="Launch quietly without opening the player window."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="disableHardwareAcceleration"
             type="checkbox"
             restart-required
@@ -445,7 +408,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
         </div>
 
         <div v-if="currentTab === 2 || settingsSearch.trim()" class="appearance-tab">
-          <YTMDSetting
+          <AppSetting
             v-model="themePreset"
             :options-map="{
               [ThemePreset.Midnight]: 'Midnight',
@@ -458,42 +421,28 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Apply a polished built-in colour palette instantly."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="compactMode"
             type="checkbox"
             name="Compact mini-player"
             description="Keep a small always-on-top player focused on the current track and controls."
             @change="changeCompactMode"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="smallDisplayMode"
             type="checkbox"
             name="Small display mode"
             description="A touch-friendly now-playing view for Echo Show, spacedesk and small secondary screens. Also available from the tablet button in the title bar."
             @change="changeSmallDisplayMode"
           />
-          <YTMDSetting
-            v-model="alwaysShowVolumeSlider"
-            type="checkbox"
-            name="Always show volume slider"
-            description="Keep volume controls visible in the player bar."
-            @change="settingsChanged"
-          />
-          <YTMDSetting
-            v-model="centeredPlayerControls"
-            type="checkbox"
-            name="Center player controls"
-            description="Keep playback buttons centered independently of track information."
-            @change="settingsChanged"
-          />
-          <YTMDSetting
+          <AppSetting
             v-model="customCSSEnabled"
             type="checkbox"
             name="Custom CSS"
-            description="Apply your own stylesheet to YouTube Music."
+            description="Apply your own stylesheet to the built-in Spotify web player."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="customCSSEnabled"
             v-model="customCSSPath"
             type="file"
@@ -503,8 +452,8 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             @file-change="settingChangedFile"
             @clear="removeCustomCSSPath"
           />
-          <YTMDSetting v-model="zoom" type="range" max="200" min="50" step="10" name="Interface scale (%)" @change="settingsChanged" />
-          <YTMDSetting
+          <AppSetting v-model="zoom" type="range" max="200" min="50" step="10" name="Interface scale (%)" @change="settingsChanged" />
+          <AppSetting
             v-if="isLinux"
             v-model="trayIconStyle"
             :options-map="{ [TrayIconStyle.Auto]: 'Auto', [TrayIconStyle.White]: 'White', [TrayIconStyle.Black]: 'Black' }"
@@ -518,22 +467,39 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <div class="quality-card">
             <span class="material-symbols-outlined">high_quality</span>
             <div>
-              <strong>Best available source quality</strong>
+              <strong>Choose how Spotlight plays music</strong>
               <p>
-                YouTube Music supplies the stream. Select High audio quality in YouTube Music when available; your account, the source and connection set the
-                limit. EQ shapes the sound but cannot recover detail missing from the source.
+                Built-in player: the official Spotify web player inside Spotlight (up to 256 kbps AAC with Premium). Spotify Connect: Spotlight controls the
+                official Spotify app or another Connect device, which keeps its own quality (including lossless) and works with system-wide EQ.
               </p>
-              <small>For unprocessed playback, leave EQ and Speaker fill off. No sample rate or output device is forced.</small>
             </div>
           </div>
-          <YTMDSetting
+          <AppSetting
+            v-model="playbackModeIndex"
+            :options-map="{ 0: 'Built-in web player', 1: 'Spotify Connect (official app)' }"
+            type="select"
+            name="Playback mode"
+            description="Switching takes effect immediately."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="playbackMode === 'connect'"
+            type="custom"
+            flex-column
+            indented
+            name="Spotify developer Client ID"
+            description="Create an app at developer.spotify.com and paste its Client ID. Spotlight uses PKCE, so no client secret is needed."
+          >
+            <input v-model="connectClientId" type="text" aria-label="Spotify Client ID" autocomplete="off" maxlength="64" @change="settingsChanged" />
+          </AppSetting>
+          <AppSetting
             v-model="continueWhereYouLeftOff"
             name="Resume your session"
-            description="Open YouTube Music where you left off."
+            description="Open Spotify where you left off."
             type="checkbox"
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="continueWhereYouLeftOff"
             v-model="continueWhereYouLeftOffPaused"
             type="checkbox"
@@ -541,41 +507,14 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             name="Pause on application launch"
             @change="settingsChanged"
           />
-          <section class="ad-controls" aria-label="Ad controls">
-            <header v-if="!settingsSearch.trim()">
-              <strong>Ad controls</strong>
-              <p>Skipping and muting work independently, even when blocking is off.</p>
-            </header>
-            <YTMDSetting
-              v-model="blockAds"
-              type="checkbox"
-              name="Block ads"
-              description="Block known ad requests in YTM Desktop only. Some ads may still play, and YouTube may restrict playback."
-              @change="settingsChanged"
-            />
-            <YTMDSetting
-              v-model="autoSkipAds"
-              type="checkbox"
-              name="Auto-skip video ads"
-              description="Press YouTube Music’s Skip button when it appears, even in Small Display mode. Unskippable ads still play."
-              @change="settingsChanged"
-            />
-            <YTMDSetting
-              v-model="autoMuteAds"
-              type="checkbox"
-              name="Auto-mute ads"
-              description="Mute detected ads while they play without changing your song volume."
-              @change="settingsChanged"
-            />
-          </section>
-          <YTMDSetting
+          <AppSetting
             v-model="progressInTaskbar"
             type="checkbox"
             name="Show track progress on taskbar"
             description="See playback progress without bringing the app forward."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="enableSpeakerFill"
             type="checkbox"
             restart-required
@@ -583,75 +522,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Use a wider channel mix for multi-speaker setups."
             @change="settingChangedRequiresRestart"
           />
-          <YTMDSetting
-            v-model="ratioVolume"
-            type="checkbox"
-            name="Perceptual volume"
-            description="Use a smoother volume curve for finer low-volume control."
-            @change="settingsChanged"
-          />
-          <section class="equalizer" aria-label="Equalizer">
-            <YTMDSetting
-              v-model="equalizer.enabled"
-              type="checkbox"
-              name="10-band equalizer"
-              description="Optional tone controls. Off by default; flat settings leave original playback untouched until processing is needed."
-              @change="saveEqualizer"
-            />
-            <div class="eq-toolbar">
-              <label
-                >Preset
-                <select :value="equalizerPreset" @change="selectEqualizerPreset">
-                  <option v-for="(_gains, name) in EQUALIZER_PRESETS" :key="name" :value="name">{{ name }}</option>
-                  <option value="Custom" disabled>Custom</option>
-                </select></label
-              >
-              <button type="button" @click="resetEqualizer">Reset to flat</button>
-            </div>
-            <div class="eq-bands">
-              <label v-for="(frequency, i) in EQUALIZER_FREQUENCIES" :key="frequency" class="eq-band">
-                <span
-                  >{{ frequency >= 1000 ? frequency / 1000 + " kHz" : frequency + " Hz" }}
-                  <output>{{ equalizer.gains[i] > 0 ? "+" : "" }}{{ equalizer.gains[i] }} dB</output></span
-                >
-                <input
-                  v-model.number="equalizer.gains[i]"
-                  type="range"
-                  min="-12"
-                  max="12"
-                  step="0.5"
-                  :aria-label="frequency + ' Hz gain in dB'"
-                  @change="saveEqualizer"
-                />
-              </label>
-            </div>
-            <YTMDSetting
-              :model-value="equalizer.preampDb"
-              type="range"
-              name="Preamp (dB)"
-              :min="-12"
-              :max="6"
-              :step="0.5"
-              @update:model-value="equalizer.preampDb = Number($event)"
-              @change="saveEqualizer"
-            />
-            <YTMDSetting
-              v-model="equalizer.automaticHeadroom"
-              type="checkbox"
-              name="Automatic headroom"
-              description="Attenuate boosted curves to reduce clipping risk without compression. Switch off only if you manage output levels yourself."
-              @change="saveEqualizer"
-            />
-            <p class="eq-status" role="status">
-              {{ memory.equalizerStatus?.message ?? "Enable the equalizer and start playback to apply a curve." }}
-              <span v-if="Number.isFinite(memory.equalizerStatus?.preampDb)"> Effective preamp: {{ memory.equalizerStatus.preampDb.toFixed(1) }} dB.</span>
-              <span v-if="Number.isFinite(memory.equalizerStatus?.sampleRate)"> Output: {{ memory.equalizerStatus.sampleRate / 1000 }} kHz.</span>
-            </p>
-            <p class="eq-note">
-              Changes apply when you release a slider. Bypass disconnects the filters; after first use, audio stays routed through Web Audio until the page
-              reloads. Some protected or cross-origin sources cannot be processed.
-            </p>
-          </section>
         </div>
 
         <div v-if="currentTab === 4 || settingsSearch.trim()" class="integrations-tab">
@@ -662,7 +532,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               <p>Local API available at <code>127.0.0.1:9863</code> while the companion server is enabled.</p>
             </div>
           </div>
-          <YTMDSetting
+          <AppSetting
             v-model="companionServerEnabled"
             type="checkbox"
             name="Companion and plugin server"
@@ -670,30 +540,21 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             disabled-message="This integration cannot be enabled due to safeStorage being unavailable"
             @change="settingsChanged"
           />
-          <YTMDSetting
-            v-model="sponsorBlockEnabled"
-            type="checkbox"
-            name="SponsorBlock"
-            description="Automatically skip community-marked sponsor segments. No playback history is retained by YTM Desktop."
-            @change="settingsChanged"
-          />
-          <YTMDSetting v-if="sponsorBlockEnabled" v-model="sponsorBlockSkipIntros" type="checkbox" indented name="Also skip intros" @change="settingsChanged" />
-          <YTMDSetting v-if="sponsorBlockEnabled" v-model="sponsorBlockSkipOutros" type="checkbox" indented name="Also skip outros" @change="settingsChanged" />
-          <YTMDSetting
+          <AppSetting
             v-model="nowPlayingExportEnabled"
             type="checkbox"
             name="Now-playing export"
             description="Write now-playing.json and now-playing.txt locally for OBS, Stream Deck, and automation tools."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-model="listenBrainzEnabled"
             type="checkbox"
             name="ListenBrainz scrobbling"
             description="Send playing-now and completed listens using your securely stored token."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="listenBrainzEnabled"
             type="custom"
             flex-column
@@ -716,8 +577,8 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               <button v-if="hasListenBrainzToken" type="button" :disabled="savingToken" @click="saveListenBrainzToken(null)">Remove</button>
             </form>
             <p v-if="tokenSaveFailed" role="alert">Unable to update the token. Check your secure storage and try again.</p>
-          </YTMDSetting>
-          <YTMDSetting
+          </AppSetting>
+          <AppSetting
             v-model="pluginManagerEnabled"
             type="checkbox"
             name="Permission-gated plugin manager"
@@ -741,14 +602,14 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               </label>
             </article>
           </div>
-          <YTMDSetting
+          <AppSetting
             v-model="localTelemetryEnabled"
             type="checkbox"
             name="Local performance telemetry"
             description="Optionally store aggregate startup, buffering, and playback counters on this device. Nothing is transmitted."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="companionServerEnabled && safeStorageAvailable"
             v-model="companionServerCORSWildcardEnabled"
             type="checkbox"
@@ -757,7 +618,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="This setting could be dangerous as it allows any website you visit to communicate with the companion server"
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="companionServerEnabled && safeStorageAvailable"
             v-model="companionServerAuthWindowEnabled"
             type="checkbox"
@@ -765,7 +626,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             name="Pair a Stream Deck or companion"
             description="Open pairing for five minutes, then start authorization from your Stream Deck plugin or companion app."
           />
-          <YTMDSetting
+          <AppSetting
             v-if="companionServerEnabled && safeStorageAvailable"
             type="custom"
             flex-column
@@ -799,17 +660,17 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             </table>
             <p v-if="companionError" role="alert">{{ companionError }}</p>
             <p v-else-if="companions.length === 0" class="no-authorized-companions">No authorized companions</p>
-          </YTMDSetting>
-          <YTMDSetting v-model="discordPresenceEnabled" type="checkbox" name="Discord rich presence" @change="settingsChanged" />
-          <YTMDSetting
+          </AppSetting>
+          <AppSetting v-model="discordPresenceEnabled" type="checkbox" name="Discord rich presence" @change="settingsChanged" />
+          <AppSetting
             v-if="discordPresenceEnabled"
             v-model="discordShowPlaybackButton"
             type="checkbox"
             name="Show Discord playback button"
-            description="Include the Play on YTM Desktop button in your Discord activity."
+            description="Include a Listen on Spotify button in your Discord activity."
             @change="settingsChanged"
           />
-          <YTMDSetting
+          <AppSetting
             v-if="discordPresenceEnabled"
             v-model="discordActivityDisplay"
             type="select"
@@ -877,25 +738,18 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           </div>
           <div class="setting">
             <p class="shortcut-title">
-              Thumbs Up<span
-                v-if="memory.shortcutsThumbsUpRegisterFailed"
+              Like / unlike<span
+                v-if="memory.shortcutsToggleLikeRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
                 >error</span
               >
             </p>
-            <KeybindInput v-model="shortcutThumbsUp" @change="settingsChanged" />
+            <KeybindInput v-model="shortcutToggleLike" @change="settingsChanged" />
           </div>
           <div class="setting">
-            <p class="shortcut-title">
-              Thumbs Down<span
-                v-if="memory.shortcutsThumbsDownRegisterFailed"
-                class="material-symbols-outlined register-error"
-                title="Failed to register keybind. Does another application have this keybind?"
-                >error</span
-              >
-            </p>
-            <KeybindInput v-model="shortcutThumbsDown" @change="settingsChanged" />
+            <p class="shortcut-title">Repeat<span v-if="memory.shortcutsRepeatRegisterFailed" class="material-symbols-outlined register-error">error</span></p>
+            <KeybindInput v-model="shortcutRepeat" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
@@ -919,7 +773,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             </p>
             <KeybindInput v-model="shortcutVolumeDown" @change="settingsChanged" />
           </div>
-          <YTMDSetting
+          <AppSetting
             v-model="shortcutsVolumeDelta"
             type="range"
             max="20"
@@ -933,9 +787,10 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
 
         <div v-if="currentTab === 99" class="about-tab">
           <img class="icon" :src="logo" />
-          <h2 class="app-name">YTM Desktop</h2>
+          <h2 class="app-name">Spotlight Desktop</h2>
+          <p class="made-by">An independent client for Spotify. Not affiliated with or endorsed by Spotify.</p>
           <p class="made-by">Created and maintained by AaranCloud</p>
-          <button class="repository-button" @click="openRepository"><span class="material-symbols-outlined">code</span>View source on GitHub</button>
+          <button class="repository-button" @click="openRepository"><span class="material-symbols-outlined">code</span>View source</button>
           <button v-if="updateState === 'ready'" class="update-button" @click="restartApplicationForUpdate">
             <span class="material-symbols-outlined">upgrade</span>Restart to update
           </button>
@@ -952,9 +807,9 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             <span class="material-symbols-outlined">download</span>View latest release
           </button>
           <span class="version-info">
-            <p class="version">Version: {{ ytmdVersion }}</p>
-            <p v-if="ytmdBranch" class="branch">Branch: {{ ytmdBranch }}</p>
-            <p v-if="ytmdCommitHash" class="commit">Commit: {{ ytmdCommitHash }}</p>
+            <p class="version">Version: {{ appVersion }}</p>
+            <p v-if="appBranch" class="branch">Branch: {{ appBranch }}</p>
+            <p v-if="appCommitHash" class="commit">Commit: {{ appCommitHash }}</p>
           </span>
         </div>
       </div>

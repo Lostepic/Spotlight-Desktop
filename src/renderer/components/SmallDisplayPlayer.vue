@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import type { SmallDisplayPlayer, SmallDisplayCommand } from "~shared/small-display";
+import { RepeatMode } from "~shared/playback";
 
 const props = defineProps<{ player: SmallDisplayPlayer; theme: number; fullscreen: boolean }>();
 const emit = defineEmits<{
@@ -18,17 +19,22 @@ const time = (value: number) => {
   const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 };
-const seekable = computed(() => props.player.ready && props.player.duration > 0 && !props.player.live && !props.player.adPlaying);
+const seekable = computed(() => props.player.ready && props.player.duration > 0);
 const progress = computed(() => seekDraft.value ?? props.player.progress);
 const volume = computed(() => volumeDraft.value ?? props.player.volume);
-const repeatLabel = computed(() => ["Repeat off", "Repeat all", "Repeat one"][props.player.repeatMode] ?? "Repeat off");
+const repeatLabels: Record<RepeatMode, string> = { [RepeatMode.Off]: "Repeat off", [RepeatMode.Context]: "Repeat all", [RepeatMode.Track]: "Repeat one" };
+const nextRepeat: Record<RepeatMode, RepeatMode> = {
+  [RepeatMode.Off]: RepeatMode.Context,
+  [RepeatMode.Context]: RepeatMode.Track,
+  [RepeatMode.Track]: RepeatMode.Off
+};
+const repeatLabel = computed(() => repeatLabels[props.player.repeatMode] ?? "Repeat off");
 const playbackStatus = computed(() => {
   if (props.player.buffering) return "BUFFERING";
-  if (props.player.live) return "LIVE";
   if (props.player.playing) return "NOW PLAYING";
   return props.player.ready ? "PAUSED" : "YOUR MUSIC, WITH ROOM TO BREATHE";
 });
-watch([() => props.player.title, () => props.player.adPlaying], () => {
+watch([() => props.player.title], () => {
   seekDraft.value = null;
 });
 function seek() {
@@ -44,7 +50,7 @@ function changeVolume() {
 <template>
   <main class="small-player" :data-theme="theme" aria-label="Small display music player">
     <header class="display-header">
-      <span class="display-label">YTM <span> / SMALL DISPLAY</span></span>
+      <span class="display-label">SPOTLIGHT <span> / SMALL DISPLAY</span></span>
       <nav aria-label="Display mode">
         <button aria-label="Choose display" title="Choose display" @click="emit('screen')">
           <span class="material-symbols-outlined" aria-hidden="true">monitor</span>
@@ -81,39 +87,29 @@ function changeVolume() {
         <span v-else class="material-symbols-outlined artwork-placeholder" aria-hidden="true">music_note</span>
       </div>
       <div class="track-panel">
-        <span class="playback-status" :class="{ 'during-ad': player.adPlaying }">{{ playbackStatus }}</span>
+        <span class="playback-status">{{ playbackStatus }}</span>
         <h1 :title="player.title">{{ player.title }}</h1>
         <p class="artist" :title="player.artist">{{ player.artist }}</p>
         <p v-if="player.album" class="album" :title="player.album">{{ player.album }}</p>
         <div class="transport" aria-label="Playback controls">
-          <button aria-label="Previous track" :disabled="!player.ready || player.adPlaying" @click="emit('command', 'previous')">
+          <button aria-label="Previous track" :disabled="!player.ready" @click="emit('command', 'previous')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_previous</span>
           </button>
           <button class="play" :aria-label="player.playing ? 'Pause' : 'Play'" :disabled="!player.ready" @click="emit('command', 'playPause')">
             <span class="material-symbols-outlined" aria-hidden="true">{{ player.playing ? "pause" : "play_arrow" }}</span>
           </button>
-          <button aria-label="Next track" :disabled="!player.ready || player.adPlaying" @click="emit('command', 'next')">
+          <button aria-label="Next track" :disabled="!player.ready" @click="emit('command', 'next')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_next</span>
           </button>
-          <button
-            class="like"
-            aria-label="Like track"
-            :aria-pressed="player.liked"
-            :disabled="!player.ready || player.adPlaying"
-            @click="emit('command', 'toggleLike')"
-          >
+          <button class="like" aria-label="Like track" :aria-pressed="player.liked" :disabled="!player.ready" @click="emit('command', 'toggleLike')">
             <span class="material-symbols-outlined" aria-hidden="true">favorite</span>
           </button>
         </div>
       </div>
     </section>
 
-    <div v-if="player.adPlaying" class="ad-status" role="status">
-      <strong>{{ player.adMuted ? "Ad muted" : "Ad" }}</strong>
-      <span v-if="player.autoSkipAds">Auto-skip when available</span>
-    </div>
-    <div v-else class="seek-row">
-      <span>{{ player.live ? "LIVE" : time(progress) }}</span>
+    <div class="seek-row">
+      <span>{{ time(progress) }}</span>
       <input
         :value="progress"
         type="range"
@@ -127,19 +123,19 @@ function changeVolume() {
         @pointercancel="seekDraft = null"
         @blur="seekDraft = null"
       />
-      <span>{{ player.live ? "LIVE" : time(player.duration) }}</span>
+      <span>{{ time(player.duration) }}</span>
     </div>
     <footer class="utility-row">
-      <button aria-label="Shuffle queue" :disabled="!player.ready" @click="emit('command', 'shuffle')">
+      <button aria-label="Shuffle queue" :aria-pressed="player.shuffle" :disabled="!player.ready" @click="emit('command', 'shuffle')">
         <span class="material-symbols-outlined" aria-hidden="true">shuffle</span>
       </button>
       <button
         :aria-label="repeatLabel"
-        :aria-pressed="player.repeatMode > 0"
+        :aria-pressed="player.repeatMode !== RepeatMode.Off"
         :disabled="!player.ready"
-        @click="emit('command', 'repeatMode', ['ALL', 'ONE', 'NONE'][player.repeatMode] ?? 'NONE')"
+        @click="emit('command', 'repeatMode', nextRepeat[player.repeatMode] ?? RepeatMode.Off)"
       >
-        <span class="material-symbols-outlined" aria-hidden="true">{{ player.repeatMode === 2 ? "repeat_one" : "repeat" }}</span>
+        <span class="material-symbols-outlined" aria-hidden="true">{{ player.repeatMode === RepeatMode.Track ? "repeat_one" : "repeat" }}</span>
       </button>
       <div class="volume-control">
         <button :aria-label="player.muted ? 'Unmute' : 'Mute'" @click="emit('command', player.muted ? 'unmute' : 'mute')">

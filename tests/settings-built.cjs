@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 if (!process.versions.electron) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ytmd-settings-test-"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "app-settings-test-"));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = require("node:child_process").spawnSync(require("electron"), [__filename, profile], { env, stdio: "inherit" });
@@ -79,28 +79,7 @@ if (!process.versions.electron) {
         await window.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Appearance')).click()");
         assert.ok((await text()).includes("Interface scale"));
         await window.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Playback')).click()");
-        assert.ok((await text()).includes("10-band equalizer"));
-        assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.eq-band input[type=range]').length"), 10);
-        await window.webContents.executeJavaScript(
-          "(() => { const select = document.querySelector('.eq-toolbar select'); select.value = 'Bass boost'; select.dispatchEvent(new Event('change', {bubbles:true})); })()"
-        );
-        await new Promise(resolve => setTimeout(resolve, 100));
-        assert.ok(
-          saved.some(([key, value]) => key === "playback.equalizer" && value.gains[0] === 4),
-          "preset must persist through the built preload"
-        );
-        await window.webContents.executeJavaScript(
-          "(() => { const slider = [...document.querySelectorAll('.equalizer .ytmd-setting')].find(b => b.textContent.includes('Preamp (dB)')).querySelector('input[type=range]'); slider.value = '-3.5'; slider.dispatchEvent(new Event('input', {bubbles:true})); slider.dispatchEvent(new Event('change', {bubbles:true})); })()"
-        );
-        await new Promise(resolve => setTimeout(resolve, 100));
-        assert.ok(
-          saved.some(([key, value]) => key === "playback.equalizer" && value.preampDb === -3.5),
-          "range values must persist as numbers"
-        );
-        const layout = await window.webContents.executeJavaScript(
-          "[...document.querySelectorAll('.eq-band')].every(b => b.getBoundingClientRect().width > 100 && b.scrollWidth <= b.clientWidth + 1)"
-        );
-        assert.ok(layout, "EQ labels and sliders must fit at 80% interface scale");
+        assert.ok((await text()).includes("Playback mode"));
         const run = js => window.webContents.executeJavaScript(js);
         const waitFor = async condition => {
           for (let n = 0; n < 100; n++) {
@@ -109,46 +88,9 @@ if (!process.versions.electron) {
           }
           assert.fail("Settings did not reach " + condition);
         };
-        const adLabels = { blockAds: "Block ads", autoSkipAds: "Auto-skip video ads", autoMuteAds: "Auto-mute ads" };
-        const adToggle = key => `[...document.querySelectorAll('.ad-controls .ytmd-setting')]
-          .find(row => row.querySelector('.name')?.textContent.trim() === ${JSON.stringify(adLabels[key])})?.querySelector('input[type=checkbox]')`;
-        const defaults = { blockAds: false, autoSkipAds: true, autoMuteAds: true };
-        for (const [key, checked] of Object.entries(defaults)) {
-          assert.equal(await run(`${adToggle(key)}?.checked`), checked, `${key} should use its default on existing profiles`);
-        }
-        assert.ok((await text()).includes("YouTube may restrict playback"));
-        const changed = { ...defaults };
-        // Both fallback controls must be usable with blocking off.
-        for (const key of ["autoMuteAds", "autoSkipAds", "blockAds"]) {
-          const savedPlayback = new Promise(resolve => ipcMain.once("settings:setMany", (_event, changes) => resolve(changes.playback)));
-          await run(`${adToggle(key)}.click()`);
-          changed[key] = !changed[key];
-          const playback = await savedPlayback;
-          for (const [name, checked] of Object.entries(changed)) {
-            assert.equal(playback[name], checked, `Changing ${key} should persist the correct ${name} preference`);
-          }
-        }
-        const syncAds = async (next, previous) => {
-          window.webContents.send("settings:stateChanged", { ...values, playback: next }, { ...values, playback: previous });
-          for (const [key, checked] of Object.entries(next)) await waitFor(`${adToggle(key)}?.checked === ${checked}`);
-        };
-        await syncAds(defaults, changed);
-        await syncAds(changed, defaults);
         await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('General')).click()");
-        const search = query => run(`(() => {
-          const input = document.querySelector('[aria-label="Search settings"]');
-          input.value = ${JSON.stringify(query)};
-          input.dispatchEvent(new Event('input', {bubbles: true}));
-        })()`);
-        for (const [key, term] of Object.entries({ blockAds: "block ads", autoSkipAds: "video ads", autoMuteAds: "mute ads" })) {
-          await search(term);
-          await waitFor(`${adToggle(key)}?.offsetWidth > 0`);
-          assert.equal(await run(`${adToggle(key)}.checked`), changed[key]);
-        }
-        await search("");
-        await waitFor("!document.querySelector('.playback-tab')");
-        console.log("PASS: independent ad controls, defaults, persistence, live changes and settings search");
-        assert.equal(await run("typeof window.ytmd.safeStorage"), "undefined");
+        void waitFor;
+        assert.equal(await run("typeof window.spotlight.safeStorage"), "undefined");
         await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Integrations')).click()");
         await waitFor("document.body.innerText.includes('Test Deck')");
         await run("document.querySelector('.authorized-companions-table button').click()");

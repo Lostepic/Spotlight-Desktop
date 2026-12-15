@@ -1,5 +1,12 @@
 import { Static, Type } from "typebox";
-import { RepeatMode } from "../../../player-state-store";
+
+/** Repeat modes of the v1 companion API (kept numeric for existing Stream Deck clients). */
+export enum LegacyRepeatMode {
+  Unknown = -1,
+  None = 0,
+  All = 1,
+  One = 2
+}
 
 export const APIV1CommandRequestBody = Type.Union([
   Type.Object({
@@ -44,7 +51,7 @@ export const APIV1CommandRequestBody = Type.Union([
   }),
   Type.Object({
     command: Type.Literal("repeatMode"),
-    data: Type.Enum(RepeatMode)
+    data: Type.Enum(LegacyRepeatMode)
   }),
   Type.Object({
     command: Type.Literal("shuffle")

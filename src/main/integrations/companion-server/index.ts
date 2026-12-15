@@ -3,7 +3,7 @@ import Fastify, { FastifyError, FastifyInstance } from "fastify";
 import CompanionServerAPIv1 from "./api/v1";
 import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
 import Conf from "conf";
-import { WebContentsView } from "electron";
+import type { PlaybackManager } from "../../playback";
 import { TypeBoxTypeProvider } from "@fastify/type-provider-typebox";
 import { Server as SocketIOServer } from "socket.io";
 import cors from "@fastify/cors";
@@ -19,7 +19,7 @@ export default class CompanionServer implements IIntegration {
   private fastifyServer: FastifyInstance;
   private store: Conf<StoreSchema>;
   private memoryStore: MemoryStore<MemoryStoreSchema>;
-  private ytmView: WebContentsView;
+  private playback: PlaybackManager;
   private storeListener: (() => void) | null = null;
 
   private createServer() {
@@ -61,8 +61,8 @@ export default class CompanionServer implements IIntegration {
     });
     this.fastifyServer.register(CompanionServerAPIv1, {
       prefix: "/api/v1",
-      getYtmView: () => {
-        return this.ytmView;
+      getPlayback: () => {
+        return this.playback;
       },
       getStore: () => {
         return this.store;
@@ -93,10 +93,10 @@ export default class CompanionServer implements IIntegration {
     io.on("connection", socket => socket.disconnect());
   }
 
-  public provide(store: Conf<StoreSchema>, memoryStore: MemoryStore<MemoryStoreSchema>, ytmView: WebContentsView): void {
+  public provide(store: Conf<StoreSchema>, memoryStore: MemoryStore<MemoryStoreSchema>, playback: PlaybackManager): void {
     this.store = store;
     this.memoryStore = memoryStore;
-    this.ytmView = ytmView;
+    this.playback = playback;
   }
 
   public async enable() {
@@ -148,9 +148,5 @@ export default class CompanionServer implements IIntegration {
     } finally {
       clearAuthTokenCache();
     }
-  }
-
-  public getYTMScripts(): { name: string; script: string }[] {
-    return [];
   }
 }

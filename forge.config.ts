@@ -6,6 +6,7 @@ import { MakerRpm } from "@electron-forge/maker-rpm";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
+import { execFileSync } from "node:child_process";
 
 // There is probably a better way to do this, such as fetching it directly from forge
 let makerArch = null;
@@ -16,7 +17,7 @@ for (let i = 0; i < process.argv.length; i++) {
   }
 }
 
-// Optional Windows code signing. The release workflow sets these only when a certificate secret exists,
+// Optional Windows code signing. Set these only when a certificate exists,
 // so local and unsigned builds are unaffected.
 const windowsCertificate = process.env.WINDOWS_CERTIFICATE_FILE
   ? {
@@ -25,25 +26,39 @@ const windowsCertificate = process.env.WINDOWS_CERTIFICATE_FILE
     }
   : undefined;
 
+// Optional Widevine VMP signing with castlabs EVS (https://github.com/castlabs/electron-releases/wiki/EVS).
+// Development builds play with the castlabs development VMP signature. Distributed builds should be
+// production-signed: set SPOTLIGHT_EVS_SIGN=1 after `python3 -m pip install --upgrade castlabs-evs`
+// and `python3 -m castlabs_evs.account reauth`. Windows signing must happen after code signing,
+// so this runs in postPackage, before the makers. macOS must be VMP-signed before code signing (not handled here).
+const evsSigningEnabled = process.env.SPOTLIGHT_EVS_SIGN === "1";
+function evsSign(outputPath: string): void {
+  const python = process.env.SPOTLIGHT_EVS_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  console.log(`[evs] VMP signing ${outputPath}`);
+  execFileSync(python, ["-m", "castlabs_evs.vmp", "sign-pkg", outputPath], { stdio: "inherit" });
+}
+
 // electron-winstaller forwards additionalFiles to the NuGet template as metadata.
 const windowsInstaller = {
-  iconUrl: "https://raw.githubusercontent.com/Lostepic/ytmdesktop/main/src/assets/icons/ytmd.ico",
+  // Squirrel needs a URL for the package icon. Replace once a release host serves the icon.
+  iconUrl: "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop/raw/branch/main/src/assets/icons/spotlight.ico",
   additionalFiles: ["LICENSES.chromium.html", "version"].map(src => ({ src, target: `lib\\net45\\${src}` })),
   ...windowsCertificate
 };
 
 const config: ForgeConfig = {
   packagerConfig: {
-    executableName: "youtube-music-desktop-app",
-    icon: "./src/assets/icons/ytmd",
+    executableName: "spotlight-desktop",
+    appBundleId: "cloud.aaran.spotlight-desktop",
+    icon: "./src/assets/icons/spotlight",
     extraResource: [
       "./LICENSE",
-      "./src/assets/icons/ytmd.ico",
+      "./src/assets/icons/spotlight.ico",
       "./src/assets/icons/trayTemplate.png",
       "./src/assets/icons/trayTemplate@2x.png",
-      "./src/assets/icons/ytmd.png",
-      "./src/assets/icons/ytmd_white.png",
-      "./src/assets/icons/ytmd_black.png",
+      "./src/assets/icons/spotlight.png",
+      "./src/assets/icons/spotlight_white.png",
+      "./src/assets/icons/spotlight_black.png",
 
       "./src/assets/icons/controls/pause-button.png",
       "./src/assets/icons/controls/play-button.png",
@@ -52,8 +67,8 @@ const config: ForgeConfig = {
     ],
     protocols: [
       {
-        name: "YTM Desktop",
-        schemes: ["ytmd"]
+        name: "Spotlight Desktop",
+        schemes: ["spotlight"]
       }
     ],
     appCategoryType: "public.app-category.music",
@@ -61,22 +76,28 @@ const config: ForgeConfig = {
     ...(windowsCertificate ? { windowsSign: windowsCertificate } : {})
   },
   rebuildConfig: {},
+  hooks: {
+    postPackage: async (_config, { outputPaths }) => {
+      if (!evsSigningEnabled) return;
+      for (const outputPath of outputPaths) evsSign(outputPath);
+    }
+  },
   makers: [
     new MakerSquirrel(windowsInstaller),
     new MakerZIP({}, ["darwin"]),
     new MakerRpm({
       options: {
         categories: ["AudioVideo", "Audio"],
-        mimeType: ["x-scheme-handler/ytmd"],
-        icon: "./src/assets/icons/ytmd.png"
+        mimeType: ["x-scheme-handler/spotlight"],
+        icon: "./src/assets/icons/spotlight.png"
       }
     }),
     new MakerDeb({
       options: {
         categories: ["AudioVideo", "Audio"],
-        mimeType: ["x-scheme-handler/ytmd"],
+        mimeType: ["x-scheme-handler/spotlight"],
         section: "sound",
-        icon: "./src/assets/icons/ytmd.png"
+        icon: "./src/assets/icons/spotlight.png"
       }
     })
   ],
@@ -105,8 +126,8 @@ const config: ForgeConfig = {
           target: "preload"
         },
         {
-          entry: "src/renderer/ytmview/preload.ts",
-          config: "config/vite/preload/ytmview.ts",
+          entry: "src/renderer/spotifyview/preload.ts",
+          config: "config/vite/preload/spotifyview.ts",
           target: "preload"
         }
       ],

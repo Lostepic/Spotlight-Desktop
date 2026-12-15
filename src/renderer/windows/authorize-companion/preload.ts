@@ -18,7 +18,7 @@ function decodeAppName(argument: string | undefined): string {
   }
 }
 
-contextBridge.exposeInMainWorld("ytmd", {
+const api = {
   sendResult: (result: boolean) => ipcRenderer.send(`companionAuthorization:result:${requestId}`, result),
   getAppName: async () => appName,
   getCode: async () => code,
@@ -28,4 +28,8 @@ contextBridge.exposeInMainWorld("ytmd", {
   closeWindow: () => ipcRenderer.send(`companionWindow:close:${requestId}`),
   handleWindowEvents: (callback: (event: Electron.IpcRendererEvent, args: WindowsEventArguments) => void) =>
     ipcRenderer.on(`companionWindow:stateChanged:${requestId}`, callback)
-});
+};
+
+contextBridge.exposeInMainWorld("spotlight", api);
+
+export type AuthorizeCompanionApi = typeof api;

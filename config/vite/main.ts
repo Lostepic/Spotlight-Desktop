@@ -8,8 +8,9 @@ export default defineConfig({
     }
   },
   define: {
-    YTMD_DISABLE_UPDATES: process.env.NODE_ENV === "development",
-    YTMD_UPDATE_FEED_OWNER: "'Lostepic'",
-    YTMD_UPDATE_FEED_REPOSITORY: "'ytmdesktop'"
+    SPOTLIGHT_DISABLE_UPDATES: process.env.NODE_ENV === "development",
+    // Squirrel.Windows release feed. Empty disables the updater until a release host exists.
+    SPOTLIGHT_UPDATE_FEED_URL: JSON.stringify(process.env.SPOTLIGHT_UPDATE_FEED_URL ?? ""),
+    SPOTLIGHT_REPOSITORY_URL: JSON.stringify("https://git.home.aaran.cloud/AaranCloud/spotlight-desktop")
   }
 });

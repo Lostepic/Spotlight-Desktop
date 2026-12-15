@@ -10,7 +10,7 @@ let unsubscribe: () => void;
 export function useMemoryState(enabled = true) {
   if (!enabled) return memory;
   if (subscribers++ === 0) {
-    unsubscribe = window.ytmd.memoryStore.onStateChanged(state => {
+    unsubscribe = window.spotlight.memoryStore.onStateChanged(state => {
       Object.assign(memory, state);
     });
   }

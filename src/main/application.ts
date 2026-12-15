@@ -3,6 +3,7 @@ import {
   autoUpdater,
   BrowserWindow,
   clipboard,
+  components,
   crashReporter,
   dialog,
   globalShortcut,
@@ -21,56 +22,53 @@ import {
 import Conf from "conf";
 import log from "electron-log";
 import path from "path";
-import fs from "fs/promises";
 import { installedWindowsApp } from "./windows-install";
 import { createUpdater } from "./updates";
-import { listPluginManifests } from "./plugin-manifests";
-import { individualSettings, mergeSettings, settingsSnapshot } from "./settings-access";
-import { listCompanions, revokeCompanion } from "./integrations/companion-server/api-shared/auth";
-import { externalMusicLink, isMusicPage, musicNavigation, musicSettings, redactDiagnosticURLs } from "./music-access";
-import { AdMute, setAdBlocking } from "./ad-protection";
+import { externalPlayerLink, isPlayerPage, PLAYER_HOME_URL, playerNavigation, playerViewSettings, redactDiagnosticURLs, spotifyWebLink } from "./music-access";
 
 import MemoryStore, { expirePairing } from "./memory-store";
-import playerStateStore, { PlayerState, VideoState } from "./player-state-store";
-import { MemoryStoreSchema, SettingsSnapshot, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
+import playerStateStore from "./player-state-store";
+import { PlaybackManager } from "./playback";
+import { configurePlayerSession, playerPartition } from "./playback/web-session";
+import { MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
+import { isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot } from "../shared/playback";
 
 import CompanionServer from "./integrations/companion-server";
 import CustomCSS from "./integrations/custom-css";
 import DiscordPresence from "./integrations/discord-presence";
 import NowPlayingNotifications from "./integrations/notifications";
-import VolumeRatio from "./integrations/volume-ratio";
 import Enhancements from "./integrations/enhancements";
-import { normalizeEqualizerSettings } from "../shared/audio";
-import {
-  SMALL_DISPLAY_SEARCH_HEIGHT,
-  SMALL_DISPLAY_TABS_HEIGHT,
-  smallDisplayBrowseEndpoint,
-  smallDisplaySearchEndpoint,
-  validSmallDisplayCommand
-} from "../shared/small-display";
-import { smallDisplaySnapshot, smallDisplayQueue } from "./small-display";
+import { SMALL_DISPLAY_SEARCH_HEIGHT, SMALL_DISPLAY_TABS_HEIGHT } from "../shared/small-display";
+import { SmallDisplayController } from "./small-display";
 import { configureRendererIsolation, isolatedRendererPreferences } from "./renderer-isolation";
 import { isCloseWindowShortcut, settingsWindowPlacement, showAuxiliaryWindow, visibleWindowBounds } from "./window-behavior";
+import type { AppContext, IpcEvent, SenderKind } from "./app-context";
+import { registerPlaybackIpc } from "./ipc/playback-ipc";
+import { registerSettingsIpc } from "./ipc/settings-ipc";
+import { registerIntegrationsIpc } from "./ipc/integrations-ipc";
+import { registerConnectIpc } from "./ipc/connect-ipc";
 
 // Set by Forge's Vite plugin during development.
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
 
-declare const YTMD_DISABLE_UPDATES: boolean;
-declare const YTMD_UPDATE_FEED_OWNER: string;
-declare const YTMD_UPDATE_FEED_REPOSITORY: string;
+declare const SPOTLIGHT_DISABLE_UPDATES: boolean;
+/** Squirrel.Windows feed. Empty until a release host exists, which disables the updater. */
+declare const SPOTLIGHT_UPDATE_FEED_URL: string;
+declare const SPOTLIGHT_REPOSITORY_URL: string;
 
+const APP_NAME = "Spotlight Desktop";
 const assetFolder = path.join(process.env.NODE_ENV === "development" ? path.join(app.getAppPath(), "src/assets") : process.resourcesPath);
 const isDarwin = process.platform === "darwin";
 
 let applicationExited = false;
 let applicationQuitting = false;
 const installedOnWindows = installedWindowsApp(app);
-const repositoryUrl = `https://github.com/${YTMD_UPDATE_FEED_OWNER}/${YTMD_UPDATE_FEED_REPOSITORY}`;
-const releasesUrl = `${repositoryUrl}/releases/latest`;
+const repositoryUrl = SPOTLIGHT_REPOSITORY_URL;
+const releasesUrl = `${repositoryUrl}/releases`;
 
-// Match the AppUserModelID on the installed Squirrel shortcut for Windows notifications.
+// Match the AppUserModelID on the installed Squirrel shortcut for Windows notifications and SMTC.
 if (installedOnWindows) {
-  app.setAppUserModelId("com.squirrel.youtube_music_desktop_app.youtube-music-desktop-app");
+  app.setAppUserModelId("com.squirrel.spotlight_desktop.spotlight-desktop");
 }
 
 let stateSaverInterval: NodeJS.Timeout | null = null;
@@ -122,7 +120,7 @@ log.errorHandler.startCatching({
     );
 
     if (!app.isReady()) {
-      dialog.showErrorBox(`YouTube Music Desktop App Crashed`, `Application crashed before ready\n\n${dialogMessage}`);
+      dialog.showErrorBox(`${APP_NAME} Crashed`, `Application crashed before ready\n\n${dialogMessage}`);
     } else {
       const options = ["Copy to Clipboard and Exit", "Exit"];
       if (!app.isPackaged) {
@@ -131,7 +129,7 @@ log.errorHandler.startCatching({
 
       result = dialog.showMessageBoxSync({
         title: "Error",
-        message: "YouTube Music Desktop App Crashed",
+        message: `${APP_NAME} Crashed`,
         detail: dialogMessage,
         type: "error",
         buttons: options
@@ -139,7 +137,7 @@ log.errorHandler.startCatching({
 
       // Copy to Clipboard
       if (result === 0 || result === 2) {
-        clipboard.writeText(`YouTube Music Desktop App Crashed\n\n${dialogMessage}`);
+        clipboard.writeText(`${APP_NAME} Crashed\n\n${dialogMessage}`);
       }
     }
 
@@ -161,7 +159,7 @@ log.info("Application launched");
 configureRendererIsolation(app);
 
 // appMenu allows for some basic windows management, editMenu allow for copy and paste shortcuts on MacOS
-const template: MenuItemConstructorOptions[] = [{ role: "appMenu", label: "YouTube Music Desktop App" }, { role: "editMenu" }];
+const template: MenuItemConstructorOptions[] = [{ role: "appMenu", label: APP_NAME }, { role: "editMenu" }];
 const builtMenu = isDarwin ? Menu.buildFromTemplate(template) : null; // null for performance https://www.electronjs.org/docs/latest/tutorial/performance#8-call-menusetapplicationmenunull-when-you-do-not-need-a-default-menu
 Menu.setApplicationMenu(builtMenu);
 
@@ -170,23 +168,15 @@ const customCss = new CustomCSS();
 const discordPresence = new DiscordPresence();
 const enhancements = new Enhancements();
 const nowPlayingNotifications = new NowPlayingNotifications();
-const ratioVolume = new VolumeRatio();
-
-const ytmViewIntegrationScripts: { [name: string]: { [name: string]: string } } = {};
 
 let mainWindow: BrowserWindow = null;
 let preCompactBounds: Electron.Rectangle | null = null;
 let settingsWindow: BrowserWindow = null;
-let ytmView: WebContentsView = null;
-const adMute = new AdMute();
-let smallDisplayBrowsing = false;
-let lastSmallDisplayState = "";
-let smallDisplayQueueOpen = false;
-let previousTouchQueue: PlayerState["queue"] | undefined;
-let touchQueuePage: number | undefined;
+let playerView: WebContentsView = null;
 let desktopRendererReported = false;
-let ytmRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
-let ytmRecentCrashes: number[] = [];
+let playerRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+let playerRecentCrashes: number[] = [];
+let widevineReady: Promise<void> | null = null;
 let tray: Tray = null;
 let trayContextMenu = null;
 
@@ -198,12 +188,10 @@ enum CloseAction {
 
 // These variables tend to be changed often so we store it in memory and write on close (less disk usage)
 let lastUrl = "";
-let lastVideoId = "";
-let lastPlaylistId = "";
 
-let ytmViewLoadTimeout: NodeJS.Timeout | null = null;
-let ytmViewBoundsUpdateScheduled = false;
-let ytmViewAttached = false;
+let playerViewLoadTimeout: NodeJS.Timeout | null = null;
+let playerViewBoundsUpdateScheduled = false;
+let playerViewAttached = false;
 
 // Single Instances Lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -223,29 +211,27 @@ if (!gotTheLock) {
   });
 }
 
-// Protocol handler
+// Protocol handler: spotlight://play/spotify:track:<id> or spotlight://play/track/<id>
 function handleProtocol(url: string) {
-  if (!url.startsWith("ytmd://")) return;
+  if (typeof url !== "string" || !url.startsWith("spotlight://")) return;
 
   try {
     const protocolUrl = new URL(url);
-    const [videoId, playlistId] = protocolUrl.pathname.split("/").filter(Boolean);
-    const validIdentifier = (value?: string) => !value || /^[a-zA-Z0-9_-]{6,128}$/.test(value);
-
-    if (protocolUrl.protocol !== "ytmd:" || protocolUrl.hostname !== "play" || !videoId || !validIdentifier(videoId) || !validIdentifier(playlistId)) return;
+    if (protocolUrl.protocol !== "spotlight:" || protocolUrl.hostname !== "play") return;
+    const parts = protocolUrl.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+    const uri = parts.length === 1 ? parts[0] : parts.length === 2 ? `spotify:${parts[0]}:${parts[1]}` : "";
+    if (!isSpotifyUri(uri)) return;
 
     log.info("Handling play protocol request");
-    ytmView?.webContents.send("remoteControl:execute", "navigate", {
-      watchEndpoint: { videoId, playlistId }
-    });
+    void playback.execute({ type: "playUri", uri });
   } catch {
-    log.warn("Ignored malformed ytmd protocol request");
+    log.warn("Ignored malformed spotlight protocol request");
   }
 }
 
 // Development and portable builds must never take over an installed protocol handler.
-if (app.isPackaged && (process.platform !== "win32" || installedOnWindows) && !app.isDefaultProtocolClient("ytmd")) {
-  app.setAsDefaultProtocolClient("ytmd", process.execPath);
+if (app.isPackaged && (process.platform !== "win32" || installedOnWindows) && !app.isDefaultProtocolClient("spotlight")) {
+  app.setAsDefaultProtocolClient("spotlight", process.execPath);
 }
 
 // Create the in-memory store for state within the UI
@@ -259,10 +245,10 @@ memoryStore.onStateChanged(state => {
 log.info("Created memory store");
 
 const updates =
-  !YTMD_DISABLE_UPDATES && installedOnWindows
+  !SPOTLIGHT_DISABLE_UPDATES && SPOTLIGHT_UPDATE_FEED_URL && installedOnWindows
     ? createUpdater(
         autoUpdater,
-        `${releasesUrl}/download`,
+        SPOTLIGHT_UPDATE_FEED_URL,
         () => installedWindowsApp(app),
         process.argv.includes("--squirrel-firstrun"),
         (state, error) => {
@@ -292,7 +278,7 @@ function getMainWindowCloseAction(): CloseAction {
   const choice = dialog.showMessageBoxSync(mainWindow, {
     type: "question",
     buttons: ["Minimize to tray", "Quit", "Cancel"],
-    title: "Close YouTube Music Desktop?",
+    title: `Close ${APP_NAME}?`,
     message: "Keep music and integrations running in the background?",
     defaultId: 0,
     cancelId: 2,
@@ -319,8 +305,6 @@ const defaultSettings: StoreSchema = {
     startMinimized: false
   },
   appearance: {
-    alwaysShowVolumeSlider: false,
-    centeredPlayerControls: false,
     customCSSEnabled: false,
     customCSSPath: null,
     zoom: 100,
@@ -330,15 +314,17 @@ const defaultSettings: StoreSchema = {
     smallDisplayMode: false
   },
   playback: {
-    blockAds: false,
-    autoSkipAds: true,
-    autoMuteAds: true,
+    mode: "web",
     continueWhereYouLeftOff: true,
     continueWhereYouLeftOffPaused: true,
     enableSpeakerFill: false,
     progressInTaskbar: false,
-    ratioVolume: false,
-    equalizer: normalizeEqualizerSettings(null)
+    audioOutputDeviceId: null
+  },
+  connect: {
+    clientId: "",
+    refreshToken: null,
+    preferredDeviceId: null
   },
   integrations: {
     companionServerEnabled: false,
@@ -347,12 +333,12 @@ const defaultSettings: StoreSchema = {
     discordPresenceEnabled: false,
     discordShowPlaybackButton: true,
     discordActivityDisplay: 1,
-    sponsorBlockEnabled: false,
-    sponsorBlockSkipIntros: false,
-    sponsorBlockSkipOutros: false,
     nowPlayingExportEnabled: false,
     listenBrainzEnabled: false,
     listenBrainzToken: null,
+    lastFmEnabled: false,
+    lastFmSessionKey: null,
+    lastFmUsername: null,
     pluginManagerEnabled: false,
     pluginPermissionGrants: {},
     localTelemetryEnabled: false
@@ -361,20 +347,20 @@ const defaultSettings: StoreSchema = {
     playPause: "",
     next: "",
     previous: "",
-    thumbsUp: "",
-    thumbsDown: "",
+    toggleLike: "",
     volumeUp: "",
     volumeDown: "",
     volumeDelta: 10,
     shuffle: "",
+    repeat: "",
     navigateBack: "",
     navigateForward: ""
   },
   state: {
-    lastUrl: "https://music.youtube.com/",
-    lastPlaylistId: "",
-    lastVideoId: "",
-    lastVideoProgress: 0,
+    lastUrl: PLAYER_HOME_URL,
+    lastTrackUri: "",
+    lastContextUri: "",
+    lastProgressMs: 0,
     windowBounds: null,
     windowMaximized: false
   },
@@ -383,7 +369,8 @@ const defaultSettings: StoreSchema = {
   }
 };
 
-// Create the persistent config store
+// Create the persistent config store. This is a new application: there is no migration from
+// YTMDesktop data (it uses its own profile folder). Add Conf migrations here once a released schema has to change.
 const store = new Conf<StoreSchema>({
   configName: "config",
   cwd: app.getPath("userData"),
@@ -395,65 +382,44 @@ const store = new Conf<StoreSchema>({
   defaults: defaultSettings,
   beforeEachMigration: (store, context) => {
     log.info(`Performing store migration from ${context.fromVersion} to ${context.toVersion}`);
-  },
-  migrations: {
-    ">=2.0.0": store => {
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      store.delete("integrations.companionServerAuthWindowEnabled");
-      // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-      // @ts-ignore
-      store.delete("state.companionServerAuthWindowEnableTime");
-      if (!store.has("appearance.zoom")) {
-        store.set("appearance.zoom", 100);
-      }
-    },
-    ">=2.0.7": store => {
-      if (!store.has("appearance.trayIconStyle")) {
-        store.set("appearance.trayIconStyle", 0);
-      }
-    }
   }
 });
-// Last.fm support was removed. Older versions stored its settings, a session key and the
-// shared API credentials in config.json, so they are dropped from existing installs.
-// This runs before any change listener is registered, so it is silent.
-{
-  const legacyStore = store as unknown as Conf<Record<string, unknown>>;
-  if (legacyStore.has("lastfm")) legacyStore.delete("lastfm");
-  if (legacyStore.has("integrations.lastFMEnabled")) legacyStore.delete("integrations.lastFMEnabled");
+lastUrl = store.get("state").lastUrl;
+
+//#region   Application context + playback
+function senderIs(event: IpcEvent, kind: SenderKind): boolean {
+  const owner = kind === "main" ? mainWindow : kind === "settings" ? settingsWindow : playerView;
+  if (!owner || owner.webContents.isDestroyed() || event.sender !== owner.webContents) return false;
+  const frame = event.senderFrame;
+  if (!frame || frame !== event.sender.mainFrame) return false;
+  return kind !== "playerView" || isPlayerPage(frame.url);
 }
-const persistedState = store.get("state");
-lastUrl = persistedState.lastUrl;
-lastVideoId = persistedState.lastVideoId;
-lastPlaylistId = persistedState.lastPlaylistId;
+
+const playback: PlaybackManager = new PlaybackManager({
+  store,
+  memoryStore,
+  getPlayerView: () => (playerView && !playerView.webContents.isDestroyed() ? playerView : null),
+  isPlayerViewSender: event => senderIs(event, "playerView")
+});
+
+const appContext: AppContext = {
+  store,
+  memoryStore,
+  playback,
+  defaultSettings,
+  getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+  getSettingsWindow: () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : null),
+  getPlayerView: () => (playerView && !playerView.webContents.isDestroyed() ? playerView : null),
+  senderIs,
+  scheduleLayout: () => schedulePlayerViewBoundsUpdate()
+};
+
+const smallDisplay = new SmallDisplayController(appContext);
+//#endregion
 
 store.onDidAnyChange(async (newState, oldState) => {
-  if (settingsWindow !== null && !settingsWindow.webContents.isDestroyed()) {
-    settingsWindow.webContents.send("settings:stateChanged", settingsSnapshot(newState), settingsSnapshot(oldState));
-    if (newState.integrations.companionServerAuthTokens !== oldState.integrations.companionServerAuthTokens) {
-      settingsWindow.webContents.send("companions:changed");
-    }
-  }
-
-  if (ytmView && !ytmView.webContents.isDestroyed() && isMusicPage(ytmView.webContents.getURL())) {
-    ytmView.webContents.send("settings:stateChanged", musicSettings(newState), musicSettings(oldState));
-  }
-  const muteChanged = newState.playback.autoMuteAds !== oldState.playback.autoMuteAds;
-  if (muteChanged) adMute.sync(ytmView?.webContents, newState.playback.autoMuteAds !== false && playerStateStore.getState().adPlaying);
-  if (
-    mainWindow &&
-    (newState.appearance.smallDisplayMode !== oldState.appearance.smallDisplayMode || newState.appearance.themePreset !== oldState.appearance.themePreset)
-  ) {
-    if (newState.appearance.smallDisplayMode !== oldState.appearance.smallDisplayMode) {
-      smallDisplayBrowsing = false;
-      smallDisplayQueueOpen = false;
-      if (!newState.appearance.smallDisplayMode && mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-    }
-    sendSmallDisplayPresentation();
-    publishSmallDisplayState(true);
-  } else if (muteChanged || newState.playback.autoSkipAds !== oldState.playback.autoSkipAds) {
-    publishSmallDisplayState();
+  if (playerView && !playerView.webContents.isDestroyed() && isPlayerPage(playerView.webContents.getURL())) {
+    playerView.webContents.send("settings:stateChanged", playerViewSettings(newState), playerViewSettings(oldState));
   }
 
   // Setting start on boot in development tends to cause a blank electron executable to start on boot so let's never set that
@@ -473,15 +439,15 @@ store.onDidAnyChange(async (newState, oldState) => {
   }
 
   if (newState.appearance.zoom !== oldState.appearance.zoom) {
-    if (ytmView) {
-      ytmView.webContents.setZoomFactor(newState.appearance.zoom / 100);
+    if (playerView) {
+      playerView.webContents.setZoomFactor(newState.appearance.zoom / 100);
       log.info("Integration update: Zoom Factor");
     }
   }
 
   // Appearance
   if (newState.appearance.customCSSEnabled) {
-    customCss.provide(store, ytmView);
+    customCss.provide(store, playerView);
   }
   if (newState.appearance.customCSSEnabled && !oldState.appearance.customCSSEnabled) {
     customCss.enable();
@@ -508,24 +474,12 @@ store.onDidAnyChange(async (newState, oldState) => {
       mainWindow.setMinimumSize(Math.min(small ? 320 : 720, area.width), Math.min(small ? 300 : 500, area.height));
       if (wasCompact && preCompactBounds) mainWindow.setBounds(getVisibleWindowBounds(preCompactBounds), true);
     }
-    scheduleYTMViewBoundsUpdate();
-  }
-
-  // Playback
-  if (newState.playback.ratioVolume) {
-    ratioVolume.provide(ytmView);
-  }
-  if (newState.playback.ratioVolume && !oldState.playback.ratioVolume) {
-    ratioVolume.enable();
-    log.info("Integration enabled: Ratio volume");
-  } else if (!newState.playback.ratioVolume && oldState.playback.ratioVolume) {
-    ratioVolume.disable();
-    log.info("Integration disabled: Ratio volume");
+    schedulePlayerViewBoundsUpdate();
   }
 
   // Integrations
   if (newState.integrations.companionServerEnabled) {
-    companionServer.provide(store, memoryStore, ytmView);
+    companionServer.provide(store, memoryStore, playback);
   }
   if (newState.integrations.companionServerEnabled && !oldState.integrations.companionServerEnabled) {
     companionServer.enable();
@@ -560,7 +514,7 @@ store.onDidAnyChange(async (newState, oldState) => {
   if (anyShortcutChanged(newState, oldState)) registerShortcuts();
 });
 log.info("Created electron store");
-enhancements.provide(store, () => ytmView);
+enhancements.provide(store);
 
 if (store.get("general").disableHardwareAcceleration) {
   app.disableHardwareAcceleration();
@@ -571,21 +525,20 @@ if (store.get("playback").enableSpeakerFill) {
 }
 
 function saveState() {
-  // An ad has its own timeline. Preserve the last saved music position.
-  if (playerStateStore.getState().adPlaying) return;
   const currentState = store.get("state");
+  const snapshot = playerStateStore.getState();
   const nextState = {
     ...currentState,
     lastUrl,
-    lastVideoId,
-    lastPlaylistId,
-    lastVideoProgress: playerStateStore.getState().videoProgress
+    lastTrackUri: snapshot.track?.uri ?? currentState.lastTrackUri,
+    lastContextUri: snapshot.context?.uri ?? (snapshot.track ? "" : currentState.lastContextUri),
+    lastProgressMs: snapshot.track ? Math.max(0, Math.floor(snapshot.progressMs)) : currentState.lastProgressMs
   };
   if (
     currentState.lastUrl === nextState.lastUrl &&
-    currentState.lastVideoId === nextState.lastVideoId &&
-    currentState.lastPlaylistId === nextState.lastPlaylistId &&
-    currentState.lastVideoProgress === nextState.lastVideoProgress
+    currentState.lastTrackUri === nextState.lastTrackUri &&
+    currentState.lastContextUri === nextState.lastContextUri &&
+    currentState.lastProgressMs === nextState.lastProgressMs
   )
     return;
 
@@ -600,6 +553,10 @@ stateSaverInterval = setInterval(
   5 * 60 * 1000
 );
 
+function runCommand(command: PlayerCommand): void {
+  void playback.execute(command);
+}
+
 function setupTaskbarFeatures() {
   const taskbarIcons =
     process.platform === "win32"
@@ -612,91 +569,32 @@ function setupTaskbarFeatures() {
       : null;
   let lastThumbarState = "";
 
-  // Setup Taskbar Icons
-  if (mainWindow && mainWindow.isVisible() && taskbarIcons) {
+  const setThumbar = (flags: Electron.ThumbarButton["flags"], playing: boolean) => {
     mainWindow.setThumbarButtons([
-      {
-        tooltip: "Previous",
-        icon: taskbarIcons.previous,
-        flags: ["disabled"],
-        click() {
-          if (ytmView) {
-            ytmView.webContents.send("remoteControl:execute", "previous");
-          }
-        }
-      },
-      {
-        tooltip: "Play/Pause",
-        icon: taskbarIcons.play,
-        flags: ["disabled"],
-        click() {
-          if (ytmView) {
-            ytmView.webContents.send("remoteControl:execute", "playPause");
-          }
-        }
-      },
-      {
-        tooltip: "Next",
-        icon: taskbarIcons.next,
-        flags: ["disabled"],
-        click() {
-          if (ytmView) {
-            ytmView.webContents.send("remoteControl:execute", "next");
-          }
-        }
-      }
+      { tooltip: "Previous", icon: taskbarIcons.previous, flags, click: () => runCommand({ type: "previous" }) },
+      { tooltip: "Play/Pause", icon: playing ? taskbarIcons.pause : taskbarIcons.play, flags, click: () => runCommand({ type: "playPause" }) },
+      { tooltip: "Next", icon: taskbarIcons.next, flags, click: () => runCommand({ type: "next" }) }
     ]);
-  }
-  playerStateStore.addEventListener((state: PlayerState) => {
-    const hasVideo = !!state.videoDetails;
-    const isPlaying = state.trackState === VideoState.Playing;
+  };
+
+  // Setup Taskbar Icons
+  if (mainWindow && mainWindow.isVisible() && taskbarIcons) setThumbar(["disabled"], false);
+
+  playerStateStore.addEventListener((state: PlayerSnapshot) => {
+    const hasTrack = !!state.track;
+    const isPlaying = state.state === PlaybackState.Playing;
 
     if (taskbarIcons) {
-      const taskbarFlags = [];
-      if (!hasVideo) {
-        taskbarFlags.push("disabled");
-      }
-
-      const thumbarState = `${hasVideo}:${isPlaying}`;
+      const thumbarState = `${hasTrack}:${isPlaying}`;
       if (mainWindow && mainWindow.isVisible() && thumbarState !== lastThumbarState) {
         lastThumbarState = thumbarState;
-        mainWindow.setThumbarButtons([
-          {
-            tooltip: "Previous",
-            icon: taskbarIcons.previous,
-            flags: taskbarFlags,
-            click() {
-              if (ytmView) {
-                ytmView.webContents.send("remoteControl:execute", "previous");
-              }
-            }
-          },
-          {
-            tooltip: "Play/Pause",
-            icon: isPlaying ? taskbarIcons.pause : taskbarIcons.play,
-            flags: taskbarFlags,
-            click() {
-              if (ytmView) {
-                ytmView.webContents.send("remoteControl:execute", "playPause");
-              }
-            }
-          },
-          {
-            tooltip: "Next",
-            icon: taskbarIcons.next,
-            flags: taskbarFlags,
-            click() {
-              if (ytmView) {
-                ytmView.webContents.send("remoteControl:execute", "next");
-              }
-            }
-          }
-        ]);
+        setThumbar(hasTrack ? [] : ["disabled"], isPlaying);
       }
     }
 
     if (mainWindow && store.get("playback.progressInTaskbar")) {
-      mainWindow.setProgressBar(hasVideo ? state.videoProgress / state.videoDetails.durationSeconds : -1, {
+      const duration = state.track?.durationMs ?? 0;
+      mainWindow.setProgressBar(hasTrack && duration > 0 ? state.progressMs / duration : -1, {
         mode: isPlaying ? "normal" : "paused"
       });
     }
@@ -710,7 +608,7 @@ function setupTaskbarFeatures() {
 }
 
 function trayIconFileName(style: TrayIconStyle) {
-  if (process.platform === "win32") return "ytmd.ico";
+  if (process.platform === "win32") return "spotlight.ico";
   if (process.platform === "darwin") return "trayTemplate.png";
 
   let color: "white" | "black";
@@ -721,7 +619,7 @@ function trayIconFileName(style: TrayIconStyle) {
   } else {
     color = nativeTheme.shouldUseDarkColors ? "white" : "black";
   }
-  return `ytmd_${color}.png`;
+  return `spotlight_${color}.png`;
 }
 
 function getTrayIconPath() {
@@ -738,36 +636,36 @@ function setTrayIcon() {
 function registerShortcuts() {
   const shortcuts = store.get("shortcuts");
   // Preserve registration order: the first successful binding owns a shared key.
-  const bindings = [
-    ["playPause", "shortcutsPlayPauseRegisterFailed", "playPause"],
-    ["next", "shortcutsNextRegisterFailed", "next"],
-    ["previous", "shortcutsPreviousRegisterFailed", "previous"],
-    ["thumbsUp", "shortcutsThumbsUpRegisterFailed", "toggleLike"],
-    ["thumbsDown", "shortcutsThumbsDownRegisterFailed", "toggleDislike"],
-    ["volumeUp", "shortcutsVolumeUpRegisterFailed", "volumeUp"],
-    ["volumeDown", "shortcutsVolumeDownRegisterFailed", "volumeDown"],
-    ["shuffle", "shortcutsShuffleRegisterFailed", "shuffle"],
+  const bindings: ReadonlyArray<readonly [keyof StoreSchema["shortcuts"], keyof MemoryStoreSchema, PlayerCommand | "navigateBack" | "navigateForward"]> = [
+    ["playPause", "shortcutsPlayPauseRegisterFailed", { type: "playPause" }],
+    ["next", "shortcutsNextRegisterFailed", { type: "next" }],
+    ["previous", "shortcutsPreviousRegisterFailed", { type: "previous" }],
+    ["toggleLike", "shortcutsToggleLikeRegisterFailed", { type: "toggleLike" }],
+    ["volumeUp", "shortcutsVolumeUpRegisterFailed", { type: "volumeUp" }],
+    ["volumeDown", "shortcutsVolumeDownRegisterFailed", { type: "volumeDown" }],
+    ["shuffle", "shortcutsShuffleRegisterFailed", { type: "toggleShuffle" }],
+    ["repeat", "shortcutsRepeatRegisterFailed", { type: "cycleRepeat" }],
     ["navigateBack", "shortcutsNavigateBackRegisterFailed", "navigateBack"],
     ["navigateForward", "shortcutsNavigateForwardRegisterFailed", "navigateForward"]
-  ] as const;
+  ];
 
   globalShortcut.unregisterAll();
   const claimed = new Set<string>();
   for (const [name, failureKey, command] of bindings) {
     const accelerator = shortcuts[name];
     let registered = false;
-    if (accelerator && !claimed.has(accelerator)) {
+    if (typeof accelerator === "string" && accelerator && !claimed.has(accelerator)) {
       try {
         registered = globalShortcut.register(accelerator, () => {
-          // The renderer can be replaced or redirected to a sign-in page between keystrokes.
-          const contents = ytmView?.webContents;
-          if (!contents || contents.isDestroyed() || !isMusicPage(contents.getURL())) return;
-          if (command === "navigateBack") {
-            if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-          } else if (command === "navigateForward") {
-            if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
+          if (command === "navigateBack" || command === "navigateForward") {
+            // The renderer can be replaced or redirected to a sign-in page between keystrokes.
+            const contents = playerView?.webContents;
+            if (!contents || contents.isDestroyed() || !isPlayerPage(contents.getURL())) return;
+            const history = contents.navigationHistory;
+            if (command === "navigateBack" && history.canGoBack()) history.goBack();
+            if (command === "navigateForward" && history.canGoForward()) history.goForward();
           } else {
-            contents.send("remoteControl:execute", command);
+            runCommand(command);
           }
         });
         if (registered) claimed.add(accelerator);
@@ -791,15 +689,15 @@ function sendMainWindowStateIpc() {
   }
 }
 
-// Functions with call to ytmView renderer
-function ytmViewNavigated() {
-  if (ytmView !== null) {
-    const url = ytmView.webContents.getURL();
-    if (url.startsWith("https://music.youtube.com/")) {
+// Functions with call to the player view
+function playerViewNavigated() {
+  if (playerView !== null) {
+    const url = playerView.webContents.getURL();
+    if (isPlayerPage(url)) {
       lastUrl = url;
-      ytmView.webContents.send("ytmView:navigationStateChanged", {
-        canGoBack: ytmView.webContents.navigationHistory.canGoBack(),
-        canGoForward: ytmView.webContents.navigationHistory.canGoForward()
+      playerView.webContents.send("playerView:navigationStateChanged", {
+        canGoBack: playerView.webContents.navigationHistory.canGoBack(),
+        canGoForward: playerView.webContents.navigationHistory.canGoForward()
       });
     }
   }
@@ -815,38 +713,25 @@ function sendSettingsWindowStateIpc() {
   }
 }
 
-// The music view is absent while it is being recreated and after the crash-loop guard gives up.
-function sendRemoteCommand(command: string, value?: unknown): void {
-  if (!ytmView || ytmView.webContents.isDestroyed()) return;
-  ytmView.webContents.send("remoteControl:execute", command, value);
-}
-
-function senderIs(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, owner: BrowserWindow | WebContentsView | null): boolean {
-  if (!owner || owner.webContents.isDestroyed() || event.sender !== owner.webContents) return false;
-  const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) return false;
-  return owner !== ytmView || isMusicPage(frame.url);
-}
-
-function openExternalFromYtmView(input: string) {
-  const url = externalMusicLink(input);
+function openExternalFromPlayerView(input: string) {
+  const url = externalPlayerLink(input);
   if (url) void shell.openExternal(url).catch(() => log.warn("Could not open external link"));
 }
 
-function loadMusicPage(input: string): void {
-  const contents = ytmView?.webContents;
-  const target = musicNavigation(input);
+function loadPlayerPage(input: string): void {
+  const contents = playerView?.webContents;
+  const target = playerNavigation(input, contents?.getURL());
   if (!contents || contents.isDestroyed() || !target) return;
   // did-fail-load reports the failure to the UI. A rejected navigation can also
   // include the full URL, so never propagate the raw error to the crash handler.
   void contents.loadURL(target.href).catch(error => {
-    if (contents === ytmView?.webContents && error?.errno !== -3) log.warn("Could not load YouTube Music");
+    if (contents === playerView?.webContents && error?.errno !== -3) log.warn("Could not load the Spotify web player");
   });
 }
 
-function clearMusicLoadTimeout(): void {
-  if (ytmViewLoadTimeout) clearTimeout(ytmViewLoadTimeout);
-  ytmViewLoadTimeout = null;
+function clearPlayerLoadTimeout(): void {
+  if (playerViewLoadTimeout) clearTimeout(playerViewLoadTimeout);
+  playerViewLoadTimeout = null;
 }
 
 const createOrShowSettingsWindow = (): void => {
@@ -870,7 +755,7 @@ const createOrShowSettingsWindow = (): void => {
     resizable: true,
     frame: false,
     show: false,
-    icon: getIconPath("ytmd.png"),
+    icon: getIconPath("spotlight.png"),
     parent: mainWindow,
     modal: !isDarwin,
     titleBarStyle: "hidden",
@@ -934,13 +819,48 @@ const createOrShowSettingsWindow = (): void => {
   else settingsWindow.loadFile(path.join(__dirname, `../renderer/windows/settings/index.html`));
 };
 
-const createYTMView = (): void => {
-  ytmViewAttached = false;
-  memoryStore.set("ytmViewUnresponsive", false);
-  memoryStore.set("ytmViewLoadTimedout", false);
-  memoryStore.set("ytmViewLoadingError", false);
-  memoryStore.set("ytmViewLoading", true);
-  memoryStore.set("ytmViewLoadingStatus", "Initializing...");
+//#region   Widevine (castlabs ECS)
+/**
+ * Waits for the Widevine CDM component (castlabs ECS `components` API). The web player cannot play
+ * protected audio before this resolves. Stock Electron has no `components`, which is reported as unsupported.
+ */
+function waitForWidevine(): Promise<void> {
+  if (widevineReady) return widevineReady;
+  widevineReady = (async () => {
+    if (!components || typeof components.whenReady !== "function") {
+      log.warn("Widevine: this Electron build has no components API (not castlabs ECS). Protected playback will fail.");
+      memoryStore.set("widevineStatus", { state: "unsupported", message: "This build does not include Widevine support." });
+      return;
+    }
+    memoryStore.set("widevineStatus", { state: "pending" });
+    try {
+      const started = Date.now();
+      await components.whenReady([components.WIDEVINE_CDM_ID]);
+      const status = components.status();
+      for (const [id, component] of Object.entries(status)) {
+        log.info(`Widevine: component ${component.title ?? id} status=${component.status} version=${component.version ?? "none"}`);
+      }
+      const widevine = status[components.WIDEVINE_CDM_ID];
+      log.info(`Widevine: ready after ${Date.now() - started} ms`);
+      memoryStore.set("widevineStatus", { state: "ready", version: widevine?.version ?? undefined });
+    } catch (error) {
+      const details = (error as Electron.ComponentsError)?.errors?.map(item => `${item.detail?.id ?? "component"}: ${item.message}`).join("; ");
+      log.error("Widevine: component installation failed", details || (error instanceof Error ? error.message : error));
+      memoryStore.set("widevineStatus", { state: "error", message: "Widevine could not be installed. Protected playback is unavailable." });
+    }
+  })();
+  return widevineReady;
+}
+//#endregion
+
+//#region   Player view (open.spotify.com)
+const createPlayerView = (): void => {
+  playerViewAttached = false;
+  memoryStore.set("playerViewUnresponsive", false);
+  memoryStore.set("playerViewLoadTimedout", false);
+  memoryStore.set("playerViewLoadingError", false);
+  memoryStore.set("playerViewLoading", true);
+  memoryStore.set("playerViewLoadingStatus", "Initializing...");
 
   const view = new WebContentsView({
     webPreferences: {
@@ -948,86 +868,70 @@ const createYTMView = (): void => {
       // Keep the media pipeline at full scheduling priority when the window is
       // minimized or hidden so background playback does not underrun.
       backgroundThrottling: false,
-      partition: app.isPackaged ? "persist:ytmview" : "persist:ytmview-dev",
-      preload: path.join(__dirname, `../renderer/windows/ytmview/preload.cjs`),
+      partition: playerPartition(app.isPackaged),
+      preload: path.join(__dirname, `../renderer/windows/spotifyview/preload.cjs`),
       autoplayPolicy: store.get("playback.continueWhereYouLeftOffPaused") ? "document-user-activation-required" : "no-user-gesture-required"
     }
   });
-  ytmView = view;
-  ytmView.setBackgroundColor("#0b0b10");
+  playerView = view;
+  playerView.setBackgroundColor("#0b0b10");
   const zoom = store.get("appearance.zoom");
-  if (zoom) ytmView.webContents.setZoomFactor(zoom / 100);
-  companionServer.provide(store, memoryStore, ytmView);
-  customCss.provide(store, ytmView);
-  ratioVolume.provide(ytmView);
+  if (zoom) playerView.webContents.setZoomFactor(zoom / 100);
+  customCss.provide(store, playerView);
 
-  // Attach events to ytm view
-  ytmView.webContents.on("will-navigate", event => {
-    if (!musicNavigation(event.url)) {
+  // Attach events to the player view
+  playerView.webContents.on("will-navigate", event => {
+    if (!playerNavigation(event.url, view.webContents.getURL())) {
       event.preventDefault();
-      openExternalFromYtmView(event.url);
+      openExternalFromPlayerView(event.url);
     }
   });
-  ytmView.webContents.on("will-redirect", event => {
-    const url = musicNavigation(event.url);
-    if (!url) {
-      event.preventDefault();
-      return;
-    }
-
-    if (event.isMainFrame && ["www.youtube.com", "youtube.com"].includes(url.hostname) && ["/premium", "/musicpremium"].includes(url.pathname)) {
-      // Avoid competing with the original redirect in premium-only regions.
-      event.preventDefault();
-      loadMusicPage(
-        "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F"
-      );
-    }
+  playerView.webContents.on("will-redirect", event => {
+    if (!playerNavigation(event.url, view.webContents.getURL())) event.preventDefault();
   });
-  ytmView.webContents.on("did-navigate", () => {
-    if (view !== ytmView) return;
-    // A new document cannot send the previous player's ad-end event.
-    resetAdPlayback();
-    ytmViewNavigated();
+  playerView.webContents.on("did-navigate", () => {
+    if (view !== playerView) return;
+    playerViewNavigated();
   });
-  ytmView.webContents.on("did-navigate-in-page", ytmViewNavigated);
-  ytmView.webContents.on("enter-html-full-screen", () => {
+  playerView.webContents.on("did-navigate-in-page", playerViewNavigated);
+  playerView.webContents.on("enter-html-full-screen", () => {
     if (mainWindow) {
       mainWindow.setFullScreen(true);
     }
   });
-  ytmView.webContents.on("leave-html-full-screen", () => {
+  playerView.webContents.on("leave-html-full-screen", () => {
     if (mainWindow) {
       mainWindow.setFullScreen(false);
     }
   });
-  ytmView.webContents.on("before-input-event", handleMainWindowInput);
-  ytmView.webContents.on("render-process-gone", (_event, details) => {
-    if (view !== ytmView || applicationQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-    log.warn("Music renderer stopped", details.reason, details.exitCode);
+  playerView.webContents.on("before-input-event", handleMainWindowInput);
+  playerView.webContents.on("render-process-gone", (_event, details) => {
+    if (view !== playerView || applicationQuitting || !mainWindow || mainWindow.isDestroyed()) return;
+    log.warn("Player renderer stopped", details.reason, details.exitCode);
     const now = Date.now();
-    ytmRecentCrashes = [...ytmRecentCrashes.filter(time => now - time < 60_000), now];
+    playerRecentCrashes = [...playerRecentCrashes.filter(time => now - time < 60_000), now];
     saveState();
-    disposeYTMView();
-    if (ytmRecentCrashes.length > 2) {
-      memoryStore.set("ytmViewLoadingError", true);
-      memoryStore.set("ytmViewLoadingStatus", "The music renderer stopped repeatedly. Try reloading the player. Your sign-in and settings are kept.");
+    disposePlayerView();
+    if (playerRecentCrashes.length > 2) {
+      memoryStore.set("playerViewLoadingError", true);
+      memoryStore.set("playerViewLoadingStatus", "The player stopped repeatedly. Try reloading the player. Your sign-in and settings are kept.");
       return;
     }
-    ytmRecoveryTimer = setTimeout(() => {
-      ytmRecoveryTimer = null;
-      if (!applicationQuitting && mainWindow && !mainWindow.isDestroyed() && !ytmView) createYTMView();
+    playerRecoveryTimer = setTimeout(() => {
+      playerRecoveryTimer = null;
+      if (!applicationQuitting && mainWindow && !mainWindow.isDestroyed() && !playerView && playback.usesPlayerView) createPlayerView();
     }, 750);
   });
-  ytmView.webContents.on("page-title-updated", (_event, title) => {
+  playerView.webContents.on("page-title-updated", (_event, title) => {
     if (mainWindow) {
-      mainWindow.setTitle(`${title} | YTM Desktop`);
+      mainWindow.setTitle(`${title} | ${APP_NAME}`);
     }
   });
-  ytmView.webContents.on("context-menu", (_event, params) => {
+  playerView.webContents.on("context-menu", (_event, params) => {
     if (store.get("developer.enableDevTools")) {
       Menu.buildFromTemplate([
         {
-          label: "YouTube Music Desktop",
+          label: APP_NAME,
           type: "normal",
           enabled: false
         },
@@ -1038,8 +942,8 @@ const createYTMView = (): void => {
           label: "Open Developer Tools",
           type: "normal",
           click: () => {
-            if (ytmView) {
-              ytmView.webContents.openDevTools({
+            if (playerView) {
+              playerView.webContents.openDevTools({
                 mode: "detach"
               });
             }
@@ -1053,15 +957,15 @@ const createYTMView = (): void => {
       });
     }
   });
-  ytmView.webContents.on("will-prevent-unload", event => {
+  playerView.webContents.on("will-prevent-unload", event => {
     if (mainWindow) {
       if (!applicationQuitting) {
-        if (view === ytmView && isMusicPage(view.webContents.getURL())) {
+        if (view === playerView && isPlayerPage(view.webContents.getURL())) {
           const choice = dialog.showMessageBoxSync(mainWindow, {
             type: "question",
             buttons: ["Leave", "Stay"],
             title: "Navigation",
-            message: "YouTube Music is preventing navigation. Do you want to leave or stay?",
+            message: "Spotify is preventing navigation. Do you want to leave or stay?",
             defaultId: 0,
             cancelId: 1
           });
@@ -1075,15 +979,15 @@ const createYTMView = (): void => {
 
     event.preventDefault();
   });
-  ytmView.webContents.on("unresponsive", () => {
-    memoryStore.set("ytmViewUnresponsive", true);
+  playerView.webContents.on("unresponsive", () => {
+    memoryStore.set("playerViewUnresponsive", true);
   });
-  ytmView.webContents.on("responsive", () => {
-    memoryStore.set("ytmViewUnresponsive", false);
+  playerView.webContents.on("responsive", () => {
+    memoryStore.set("playerViewUnresponsive", false);
   });
 
-  ytmView.webContents.setWindowOpenHandler(details => {
-    openExternalFromYtmView(details.url);
+  playerView.webContents.setWindowOpenHandler(details => {
+    openExternalFromPlayerView(details.url);
 
     return {
       action: "deny"
@@ -1091,55 +995,58 @@ const createYTMView = (): void => {
   });
 
   // Loading status event handlers
-  ytmView.webContents.on("dom-ready", () => {
-    if (view === ytmView) showYTMView();
+  playerView.webContents.on("dom-ready", () => {
+    if (view === playerView) showPlayerView();
   });
-  ytmView.webContents.once("dom-ready", () => log.info("Music renderer loaded"));
+  playerView.webContents.once("dom-ready", () => log.info("Player renderer loaded"));
 
-  ytmView.webContents.on("did-start-loading", () => {
-    memoryStore.set("ytmViewLoadingStatus", "Loading YouTube Music...");
+  playerView.webContents.on("did-start-loading", () => {
+    memoryStore.set("playerViewLoadingStatus", "Loading Spotify...");
   });
 
-  ytmView.webContents.on("did-stop-loading", () => {
-    if (!memoryStore.get("ytmViewLoadingError")) {
-      memoryStore.set("ytmViewLoadingStatus", "Loaded YouTube Music");
+  playerView.webContents.on("did-stop-loading", () => {
+    if (!memoryStore.get("playerViewLoadingError")) {
+      memoryStore.set("playerViewLoadingStatus", "Loaded Spotify");
     }
   });
 
-  ytmView.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+  playerView.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
     // ERR_ABORTED is normal when a newer navigation replaces a pending one.
-    if (view !== ytmView || !isMainFrame || errorCode === -3) return;
-    clearMusicLoadTimeout();
-    memoryStore.set("ytmViewLoadingError", true);
-    memoryStore.set("ytmViewLoadingStatus", `Failed to load YouTube Music: ${errorDescription} (${errorCode})`);
+    if (view !== playerView || !isMainFrame || errorCode === -3) return;
+    clearPlayerLoadTimeout();
+    memoryStore.set("playerViewLoadingError", true);
+    memoryStore.set("playerViewLoadingStatus", `Failed to load Spotify: ${errorDescription} (${errorCode})`);
   });
 
-  memoryStore.set("ytmViewLoadingStatus", "Initialized");
+  memoryStore.set("playerViewLoadingStatus", "Initialized");
 
-  ytmViewLoadTimeout = setTimeout(() => {
-    if (view !== ytmView) return;
-    ytmViewLoadTimeout = null;
-    memoryStore.set("ytmViewLoadTimedout", true);
+  playerViewLoadTimeout = setTimeout(() => {
+    if (view !== playerView) return;
+    playerViewLoadTimeout = null;
+    memoryStore.set("playerViewLoadTimedout", true);
   }, 30 * 1000);
+
+  playback.playerViewChanged();
+
   const savedUrl = store.get("state.lastUrl");
-  if (store.get("playback.continueWhereYouLeftOff") && isMusicPage(savedUrl)) {
-    loadMusicPage(savedUrl);
+  if (store.get("playback.continueWhereYouLeftOff") && isPlayerPage(savedUrl)) {
+    loadPlayerPage(savedUrl);
   } else {
-    lastUrl = "https://music.youtube.com/";
+    lastUrl = PLAYER_HOME_URL;
     store.set("state.lastUrl", lastUrl);
-    loadMusicPage(lastUrl);
+    loadPlayerPage(lastUrl);
   }
 };
 
-function updateYTMViewBounds(): void {
-  if (!mainWindow || !ytmView || mainWindow.isDestroyed()) return;
+function updatePlayerViewBounds(): void {
+  if (!mainWindow || !playerView || mainWindow.isDestroyed()) return;
 
   const { width, height } = mainWindow.getContentBounds();
   const small = store.get("appearance.smallDisplayMode") === true;
-  ytmView.setVisible(!small || smallDisplayBrowsing);
-  const browsing = small && smallDisplayBrowsing;
+  playerView.setVisible(!small || smallDisplay.isBrowsing);
+  const browsing = small && smallDisplay.isBrowsing;
   const titleBarHeight = (mainWindow.isFullScreen() ? 0 : 36) + (browsing ? SMALL_DISPLAY_SEARCH_HEIGHT : 0);
-  ytmView.setBounds({
+  playerView.setBounds({
     x: 0,
     y: titleBarHeight,
     width,
@@ -1147,73 +1054,62 @@ function updateYTMViewBounds(): void {
   });
 }
 
-function sendSmallDisplayPresentation(): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-  mainWindow.webContents.send("smallDisplay:presentation", {
-    enabled: store.get("appearance.smallDisplayMode") === true,
-    browsing: smallDisplayBrowsing,
-    theme: store.get("appearance.themePreset") ?? 0
-  });
-  scheduleYTMViewBoundsUpdate();
-}
+function showPlayerView(): void {
+  if (!mainWindow || !playerView || mainWindow.isDestroyed() || playerView.webContents.isDestroyed()) return;
 
-function currentSmallDisplayPlayer() {
-  return smallDisplaySnapshot(playerStateStore.getState(), store.get("playback.autoSkipAds"), adMute.active);
-}
-
-function publishSmallDisplayState(force = false): void {
-  if (!store.get("appearance.smallDisplayMode") || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-  const snapshot = currentSmallDisplayPlayer();
-  snapshot.progress = Math.floor(snapshot.progress);
-  const key = JSON.stringify(snapshot);
-  if (!force && key === lastSmallDisplayState) return;
-  lastSmallDisplayState = key;
-  mainWindow.webContents.send("smallDisplay:state", snapshot);
-}
-
-function showYTMView(): void {
-  if (!mainWindow || !ytmView || mainWindow.isDestroyed() || ytmView.webContents.isDestroyed()) return;
-
-  memoryStore.set("ytmViewLoading", false);
-  clearMusicLoadTimeout();
-  if (memoryStore.get("ytmViewLoadTimedout")) memoryStore.set("ytmViewLoadTimedout", false);
-  if (!ytmViewAttached) {
-    mainWindow.contentView.addChildView(ytmView);
-    ytmViewAttached = true;
+  memoryStore.set("playerViewLoading", false);
+  clearPlayerLoadTimeout();
+  if (memoryStore.get("playerViewLoadTimedout")) memoryStore.set("playerViewLoadTimedout", false);
+  if (!playerViewAttached) {
+    mainWindow.contentView.addChildView(playerView);
+    playerViewAttached = true;
   }
-  updateYTMViewBounds();
+  updatePlayerViewBounds();
 }
 
-function scheduleYTMViewBoundsUpdate(): void {
-  if (ytmViewBoundsUpdateScheduled) return;
+function schedulePlayerViewBoundsUpdate(): void {
+  if (playerViewBoundsUpdateScheduled) return;
 
-  ytmViewBoundsUpdateScheduled = true;
+  playerViewBoundsUpdateScheduled = true;
   setImmediate(() => {
-    ytmViewBoundsUpdateScheduled = false;
-    updateYTMViewBounds();
+    playerViewBoundsUpdateScheduled = false;
+    updatePlayerViewBounds();
   });
 }
 
-function resetAdPlayback(): void {
-  adMute.reset();
-  playerStateStore.clearAd();
-}
-
-function disposeYTMView(): void {
-  clearMusicLoadTimeout();
-  if (ytmRecoveryTimer) {
-    clearTimeout(ytmRecoveryTimer);
-    ytmRecoveryTimer = null;
+function disposePlayerView(): void {
+  clearPlayerLoadTimeout();
+  if (playerRecoveryTimer) {
+    clearTimeout(playerRecoveryTimer);
+    playerRecoveryTimer = null;
   }
-  if (!ytmView) return;
+  if (!playerView) return;
 
-  const view = ytmView;
-  ytmView = null;
-  resetAdPlayback();
-  if (ytmViewAttached && mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
-  ytmViewAttached = false;
+  const view = playerView;
+  playerView = null;
+  if (playerViewAttached && mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
+  playerViewAttached = false;
   if (!view.webContents.isDestroyed()) view.webContents.close();
+  playback.playerViewChanged();
 }
+
+/** Creates the player view when the active provider needs it (after Widevine is ready), otherwise removes it. */
+async function syncPlayerView(): Promise<void> {
+  if (!playback.usesPlayerView) {
+    disposePlayerView();
+    memoryStore.set("playerViewLoading", false);
+    memoryStore.set("playerViewLoadingError", false);
+    return;
+  }
+  if (playerView) return;
+  memoryStore.set("playerViewLoading", true);
+  memoryStore.set("playerViewLoadingStatus", "Preparing protected playback (Widevine)...");
+  await waitForWidevine();
+  if (applicationQuitting || playerView || !mainWindow || mainWindow.isDestroyed() || !playback.usesPlayerView) return;
+  createPlayerView();
+  log.info("Created player view");
+}
+//#endregion
 
 function getVisibleWindowBounds(bounds: Electron.Rectangle | null): Electron.Rectangle {
   return visibleWindowBounds(
@@ -1239,7 +1135,7 @@ function handleMainWindowInput(event: Electron.Event, input: Electron.Input): vo
 
 const createMainWindow = (): void => {
   desktopRendererReported = false;
-  smallDisplayQueueOpen = false;
+  smallDisplay.resetWindow();
   // Create the browser window.
   const windowBounds = getVisibleWindowBounds(store.get("state").windowBounds);
   mainWindow = new BrowserWindow({
@@ -1249,7 +1145,8 @@ const createMainWindow = (): void => {
     frame: false,
     backgroundColor: "#0b0b10",
     show: false,
-    icon: getIconPath("ytmd.png"),
+    icon: getIconPath("spotlight.png"),
+    title: APP_NAME,
     titleBarStyle: "hidden",
     titleBarOverlay: {
       color: "#000000",
@@ -1272,14 +1169,14 @@ const createMainWindow = (): void => {
   }
 
   // Attach events to main window
-  mainWindow.on("resize", scheduleYTMViewBoundsUpdate);
+  mainWindow.on("resize", schedulePlayerViewBoundsUpdate);
 
   mainWindow.on("enter-full-screen", () => {
-    scheduleYTMViewBoundsUpdate();
+    schedulePlayerViewBoundsUpdate();
     sendMainWindowStateIpc();
   });
   mainWindow.on("leave-full-screen", () => {
-    scheduleYTMViewBoundsUpdate();
+    schedulePlayerViewBoundsUpdate();
     sendMainWindowStateIpc();
   });
   mainWindow.on("maximize", sendMainWindowStateIpc);
@@ -1303,7 +1200,7 @@ const createMainWindow = (): void => {
 
   mainWindow.once("closed", () => {
     mainWindow = null;
-    disposeYTMView();
+    disposePlayerView();
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => {
@@ -1338,9 +1235,9 @@ const createMainWindow = (): void => {
     void dialog
       .showMessageBox(startupWindow, {
         type: "error",
-        title: "YTM Desktop couldn’t open",
+        title: `${APP_NAME} couldn’t open`,
         message: "The desktop interface stopped responding.",
-        detail: "Try restarting YTM Desktop. Your account and settings have not been reset.",
+        detail: `Try restarting ${APP_NAME}. Your account and settings have not been reset.`,
         buttons: ["Restart", "Quit"],
         defaultId: 0,
         cancelId: 1
@@ -1376,8 +1273,8 @@ const createMainWindow = (): void => {
   mainWindow.once("ready-to-show", presentMainWindow);
   mainWindow.webContents.on("did-finish-load", () => {
     clearTimeout(startupTimeout);
-    sendSmallDisplayPresentation();
-    publishSmallDisplayState(true);
+    smallDisplay.sendPresentation();
+    smallDisplay.publishState(true);
     presentMainWindow();
   });
 
@@ -1388,282 +1285,29 @@ const createMainWindow = (): void => {
   void load.catch(error => showStartupFailure(String(error)));
 };
 
-// This method will be called when Electron has finished
-// initialization and is ready to create browser windows.
-// Some APIs can only be used after this event occurs.
-app.on("ready", async () => {
-  playerStateStore.addEventListener(state => {
-    publishSmallDisplayState();
-    if (!smallDisplayQueueOpen || previousTouchQueue === state.queue || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isCrashed()) return;
-    previousTouchQueue = state.queue;
-    const page = smallDisplayQueue(state, touchQueuePage);
-    touchQueuePage = page.start;
-    mainWindow.webContents.send("smallDisplay:queue", page);
-  });
-  ipcMain.on("smallDisplay:watchQueue", (event, open, requestedIndex?: number) => {
-    if (!senderIs(event, mainWindow) || typeof open !== "boolean") return;
-    if (requestedIndex !== undefined && (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0)) return;
-    smallDisplayQueueOpen = open && store.get("appearance.smallDisplayMode") === true;
-    if (!smallDisplayQueueOpen) {
-      previousTouchQueue = undefined;
-      touchQueuePage = undefined;
-      return;
-    }
-    const state = playerStateStore.getState();
-    previousTouchQueue = state.queue;
-    const page = smallDisplayQueue(state, requestedIndex);
-    touchQueuePage = page.start;
-    event.sender.send("smallDisplay:queue", page);
-  });
-  ipcMain.on("smallDisplay:playQueueItem", (event, index, id) => {
-    if (!senderIs(event, mainWindow) || !smallDisplayQueueOpen || !ytmView || ytmView.webContents.isDestroyed()) return;
-    if (!Number.isSafeInteger(index) || index < 0 || typeof id !== "string") return;
-    const state = playerStateStore.getState();
-    const queue = state.queue;
-    if (!queue || state.adPlaying) return;
-    const item = index < queue.items.length ? queue.items[index] : queue.automixItems[index - queue.items.length];
-    if (item?.videoId !== id) return;
-    ytmView.webContents.send("remoteControl:execute", "playQueueIndex", { index, id });
-  });
-  ipcMain.handle("smallDisplay:getPresentation", event => {
-    if (!senderIs(event, mainWindow)) return null;
-    return { enabled: store.get("appearance.smallDisplayMode") === true, browsing: smallDisplayBrowsing, theme: store.get("appearance.themePreset") ?? 0 };
-  });
-  ipcMain.handle("smallDisplay:getState", event => {
-    if (!senderIs(event, mainWindow)) return null;
-    return currentSmallDisplayPlayer();
-  });
-  ipcMain.on("smallDisplay:setMode", (event, enabled) => {
-    if (!senderIs(event, mainWindow) || typeof enabled !== "boolean") return;
-    const appearance = store.get("appearance");
-    store.set("appearance", { ...appearance, smallDisplayMode: enabled, compactMode: enabled ? false : appearance.compactMode });
-  });
-  ipcMain.on("smallDisplay:browse", (event, browsing) => {
-    if (!senderIs(event, mainWindow) || !store.get("appearance.smallDisplayMode") || typeof browsing !== "boolean") return;
-    smallDisplayBrowsing = browsing;
-    sendSmallDisplayPresentation();
-    if (!browsing) publishSmallDisplayState(true);
-  });
-  ipcMain.on("smallDisplay:browsePage", (event, page: unknown) => {
-    if (!senderIs(event, mainWindow) || !smallDisplayBrowsing || !ytmView || ytmView.webContents.isDestroyed()) return;
-    const browseId = smallDisplayBrowseEndpoint(page);
-    if (browseId) ytmView.webContents.send("remoteControl:execute", "navigate", { browseEndpoint: { browseId } });
-  });
-  ipcMain.on("smallDisplay:search", (event, query: unknown) => {
-    if (!senderIs(event, mainWindow) || !smallDisplayBrowsing || !ytmView || ytmView.webContents.isDestroyed()) return;
-    const endpoint = smallDisplaySearchEndpoint(query);
-    if (endpoint) ytmView.webContents.send("remoteControl:execute", "navigate", endpoint);
-  });
-  ipcMain.on("smallDisplay:back", event => {
-    if (!senderIs(event, mainWindow) || !smallDisplayBrowsing || !ytmView || ytmView.webContents.isDestroyed()) return;
-    const history = ytmView.webContents.navigationHistory;
-    if (history.canGoBack()) history.goBack();
-  });
-  ipcMain.on("smallDisplay:fullscreen", event => {
-    if (!senderIs(event, mainWindow)) return;
-    mainWindow.setFullScreen(!mainWindow.isFullScreen());
-  });
-  ipcMain.on("smallDisplay:chooseDisplay", event => {
-    if (!senderIs(event, mainWindow) || !store.get("appearance.smallDisplayMode")) return;
-    const currentId = screen.getDisplayMatching(mainWindow.getBounds()).id;
-    Menu.buildFromTemplate(
-      screen.getAllDisplays().map((display, index) => ({
-        label: `${display.label || `Display ${index + 1}`} — ${display.size.width} × ${display.size.height}`,
-        type: "radio" as const,
-        checked: currentId === display.id,
-        click: () => {
-          if (!mainWindow || mainWindow.isDestroyed()) return;
-          const connected = screen.getAllDisplays().find(item => item.id === display.id);
-          if (!connected) return;
-          if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
-          if (mainWindow.isMaximized()) mainWindow.unmaximize();
-          mainWindow.setBounds(connected.workArea);
-          mainWindow.show();
-          mainWindow.focus();
-          scheduleYTMViewBoundsUpdate();
-        }
-      }))
-    ).popup({ window: mainWindow });
-  });
-  ipcMain.on("smallDisplay:command", (event, command, value) => {
-    if (!senderIs(event, mainWindow) || !store.get("appearance.smallDisplayMode") || !ytmView || ytmView.webContents.isDestroyed()) return;
-    const state = playerStateStore.getState();
-    if (!validSmallDisplayCommand(command, value, state.videoDetails?.durationSeconds ?? 0)) return;
-    if (command === "seekTo" && (state.videoDetails?.isLive || state.adPlaying)) return;
-    ytmView.webContents.send("remoteControl:execute", command, value);
-  });
-  log.info("Application ready");
-
-  // First run checks
-  const firstRunPath = path.join(app.getPath("userData"), ".first-run");
-  try {
-    await fs.access(firstRunPath, fs.constants.F_OK);
-  } catch {
-    // This is the first run of the program
-    const firstRunTouch = await fs.open(firstRunPath, "a");
-    await firstRunTouch.close();
-
-    const v1ConfigPath = path.join(app.getPath("userData"), "..", "youtube-music-desktop-app", "config.json");
-    try {
-      const v1Config = JSON.parse(await fs.readFile(v1ConfigPath, { encoding: "utf-8" }));
-      const migrateDialog = await dialog.showMessageBox({
-        type: "question",
-        message: "Would you like to migrate your settings?",
-        detail:
-          "A configuration file for YouTube Music Desktop App v1 was found. Your settings can be migrated.\n\nWARNING: Not all settings will be migrated as they may no longer be available in v2.",
-        buttons: ["No", "Migrate Settings"]
-      });
-
-      if (migrateDialog.response === 1) {
-        if ("settings-companion-server" in v1Config) {
-          store.set("integrations.companionServerEnabled", v1Config["settings-companion-server"]);
-        }
-
-        if ("settings-continue-where-left-of" in v1Config) {
-          store.set("playback.continueWhereYouLeftOff", v1Config["settings-continue-where-left-of"]);
-        }
-
-        if ("settings-custom-css-page" in v1Config) {
-          if (v1Config["settings-custom-css-page"]) {
-            const v1CustomCSSPath = path.join(app.getPath("userData"), "..", "youtube-music-desktop-app", "custom", "css", "page.css");
-            const copyPath = path.join(app.getPath("userData"), "custom_css.css");
-            await fs.copyFile(v1CustomCSSPath, copyPath);
-
-            store.set("appearance.customCSSPath", copyPath);
-            store.set("appearance.customCSSEnabled", true);
-          }
-        }
-
-        if ("settings-decibel-volume" in v1Config) {
-          store.set("playback.ratioVolume", v1Config["settings-decibel-volume"]);
-        }
-
-        if ("settings-discord-rich-presence" in v1Config) {
-          store.set("integrations.discordPresenceEnabled", v1Config["settings-discord-rich-presence"]);
-        }
-
-        if ("settings-page-zoom" in v1Config) {
-          store.set("appearance.zoom", v1Config["settings-page-zoom"]);
-        }
-
-        if ("settings-keep-background" in v1Config) {
-          store.set("general.hideToTrayOnClose", v1Config["settings-keep-background"]);
-        }
-
-        if ("settings-show-notifications" in v1Config) {
-          store.set("general.showNotificationOnSongChange", v1Config["settings-show-notifications"]);
-        }
-
-        if ("settings-start-minimized" in v1Config) {
-          store.set("general.startMinimized", v1Config["settings-start-minimized"]);
-        }
-
-        if ("settings-start-on-boot" in v1Config) {
-          store.set("general.startOnBoot", v1Config["settings-start-on-boot"]);
-        }
-
-        if ("settings-surround-sound" in v1Config) {
-          store.set("playback.enableSpeakerFill", v1Config["settings-surround-sound"]);
-        }
-
-        if ("settings-accelerators" in v1Config) {
-          if ("media-play-pause" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-play-pause"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.playPause", v1Config["settings-accelerators"]["media-play-pause"]);
-            }
-          }
-
-          if ("media-track-next" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-track-next"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.next", v1Config["settings-accelerators"]["media-track-next"]);
-            }
-          }
-
-          if ("media-track-previous" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-track-previous"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.previous", v1Config["settings-accelerators"]["media-track-previous"]);
-            }
-          }
-
-          if ("media-track-like" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-track-like"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.thumbsUp", v1Config["settings-accelerators"]["media-track-like"]);
-            }
-          }
-
-          if ("media-track-dislike" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-track-dislike"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.thumbsDown", v1Config["settings-accelerators"]["media-track-dislike"]);
-            }
-          }
-
-          if ("media-volume-up" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-volume-up"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.volumeUp", v1Config["settings-accelerators"]["media-volume-up"]);
-            }
-          }
-
-          if ("media-volume-down" in v1Config["settings-accelerators"]) {
-            if (v1Config["settings-accelerators"]["media-volume-down"].toLowerCase() !== "disabled") {
-              store.set("shortcuts.volumeDown", v1Config["settings-accelerators"]["media-volume-down"]);
-            }
-          }
-        }
-
-        await dialog.showMessageBox({
-          type: "info",
-          message: "Settings migrated.",
-          detail: "Your settings have been migrated."
-        });
-      }
-    } catch {
-      /* do nothing */
-    }
-  }
-
-  if (!safeStorage.isEncryptionAvailable()) {
-    memoryStore.set("safeStorageAvailable", false);
-  } else {
-    memoryStore.set("safeStorageAvailable", true);
-  }
-
-  // Handle main window ipc
+//#region   Foundation-owned IPC: windows, player view lifecycle, app
+function registerWindowIpc(): void {
   ipcMain.on("mainWindow:minimize", event => {
-    if (mainWindow !== null) {
-      if (!senderIs(event, mainWindow)) return;
-
-      mainWindow.minimize();
-    }
+    if (mainWindow !== null && senderIs(event, "main")) mainWindow.minimize();
   });
 
   ipcMain.on("mainWindow:maximize", event => {
-    if (mainWindow !== null) {
-      if (!senderIs(event, mainWindow)) return;
-
-      mainWindow.maximize();
-    }
+    if (mainWindow !== null && senderIs(event, "main")) mainWindow.maximize();
   });
 
   ipcMain.on("mainWindow:restore", event => {
-    if (mainWindow !== null) {
-      if (!senderIs(event, mainWindow)) return;
-
-      mainWindow.restore();
-    }
+    if (mainWindow !== null && senderIs(event, "main")) mainWindow.restore();
   });
 
   ipcMain.on("mainWindow:close", event => {
-    if (mainWindow !== null) {
-      if (!senderIs(event, mainWindow)) return;
-
-      const action = getMainWindowCloseAction();
-      if (action === CloseAction.MinimizeToTray) mainWindow.hide();
-      if (action === CloseAction.Quit) app.quit();
-    }
+    if (mainWindow === null || !senderIs(event, "main")) return;
+    const action = getMainWindowCloseAction();
+    if (action === CloseAction.MinimizeToTray) mainWindow.hide();
+    if (action === CloseAction.Quit) app.quit();
   });
 
   ipcMain.on("mainWindow:requestWindowState", event => {
-    if (!senderIs(event, mainWindow)) return;
+    if (!senderIs(event, "main")) return;
     if (!desktopRendererReported) {
       desktopRendererReported = true;
       log.info("Desktop interface ready");
@@ -1671,303 +1315,115 @@ app.on("ready", async () => {
     sendMainWindowStateIpc();
   });
 
-  // Handle settings window ipc
   ipcMain.on("settingsWindow:open", event => {
-    if (!senderIs(event, mainWindow)) return;
-
+    if (!senderIs(event, "main")) return;
     createOrShowSettingsWindow();
   });
 
-  ipcMain.on("ytmView:openCurrentSongInBrowser", event => {
-    if (!senderIs(event, mainWindow)) return;
-    const videoId = playerStateStore.getState().videoDetails?.id;
-    if (videoId) openExternalFromYtmView(`https://music.youtube.com/watch?v=${encodeURIComponent(videoId)}`);
-  });
-
   ipcMain.on("settingsWindow:minimize", event => {
-    if (settingsWindow !== null) {
-      if (!senderIs(event, settingsWindow)) return;
-
-      settingsWindow.minimize();
-    }
+    if (settingsWindow !== null && senderIs(event, "settings")) settingsWindow.minimize();
   });
 
   ipcMain.on("settingsWindow:maximize", event => {
-    if (settingsWindow !== null) {
-      if (!senderIs(event, settingsWindow)) return;
-
-      settingsWindow.maximize();
-    }
+    if (settingsWindow !== null && senderIs(event, "settings")) settingsWindow.maximize();
   });
 
   ipcMain.on("settingsWindow:restore", event => {
-    if (settingsWindow !== null) {
-      if (!senderIs(event, settingsWindow)) return;
-
-      settingsWindow.restore();
-    }
+    if (settingsWindow !== null && senderIs(event, "settings")) settingsWindow.restore();
   });
 
   ipcMain.on("settingsWindow:close", event => {
-    if (settingsWindow !== null) {
-      if (!senderIs(event, settingsWindow)) return;
-
-      settingsWindow.close();
-    }
+    if (settingsWindow !== null && senderIs(event, "settings")) settingsWindow.close();
   });
 
   ipcMain.on("settingsWindow:restartapplication", event => {
-    if (!senderIs(event, settingsWindow)) return;
-
+    if (!senderIs(event, "settings")) return;
     app.relaunch();
     app.quit();
   });
+}
 
-  // Handle ytm view ipc
-  ipcMain.on("ytmView:loaded", event => {
-    if (ytmView !== null && mainWindow !== null) {
-      if (!senderIs(event, ytmView)) return;
+function registerPlayerViewIpc(): void {
+  // The spotifyview preload reports that the web player is ready.
+  ipcMain.on("playerView:loaded", event => {
+    if (playerView === null || mainWindow === null || !senderIs(event, "playerView")) return;
 
-      showYTMView();
-      if (store.get("developer.enableDevTools")) {
-        ytmView.webContents.openDevTools({
-          mode: "detach"
-        });
-      }
-
-      // TODO: this is just a hack fix for ratio volume to run the enable script
-      ratioVolume.ytmViewLoaded();
-      // TODO: this is just a hack fix for custom css to update CSS when the view loads
-      customCss.updateCSS();
+    showPlayerView();
+    if (store.get("developer.enableDevTools")) {
+      playerView.webContents.openDevTools({
+        mode: "detach"
+      });
     }
+    // Update custom CSS when the view loads
+    customCss.updateCSS();
   });
 
-  ipcMain.on("ytmView:videoProgressChanged", (event, progress) => {
-    if (!senderIs(event, ytmView) || !Number.isFinite(progress) || progress < 0) return;
-
-    playerStateStore.updateVideoProgress(progress);
-  });
-
-  ipcMain.on("ytmView:equalizerStatus", (event, status) => {
-    if (!senderIs(event, ytmView) || !status || typeof status.message !== "string") return;
-    if (!["off", "flat", "waiting", "active", "bypassed", "unavailable", "suspended"].includes(status.state)) return;
-    memoryStore.set("equalizerStatus", {
-      state: status.state,
-      message: status.message.slice(0, 220),
-      sampleRate: Number.isFinite(status.sampleRate) ? status.sampleRate : null,
-      preampDb: Number.isFinite(status.preampDb) ? status.preampDb : null
-    });
-  });
-
-  ipcMain.on("ytmView:videoStateChanged", (event, state) => {
-    if (!senderIs(event, ytmView) || ![-1, 0, 1, 2, 3, 5].includes(state)) return;
-
-    // ytm state mapping definitions
-    // -1 -> Unstarted
-    // 1 -> Playing
-    // 2 -> Paused
-    // 3 -> Buffering
-    // 5 -> Video Cued
-
-    // ytm state flow
-    // Play Button Click
-    //   -1 -> 5 -> -1 -> 3 -> 1
-    // First Play Button Click (Only happens when the player is first loaded)
-    //   -1 -> 3 -> 1
-    // Previous/Next Song Click
-    //   -1 -> 5 -> -1 -> 5 -> -1 -> 3 -> 1
-
-    playerStateStore.updateVideoState(state);
-  });
-
-  // The payloads below are assembled inside the YouTube Music page. A shape this app does not
-  // expect must be dropped rather than throw, since an uncaught error here ends the application.
-  ipcMain.on("ytmView:videoDataChanged", (event, videoDetails, playlistId, album, likeStatus, hasFullMetadata) => {
-    if (!senderIs(event, ytmView) || typeof videoDetails?.videoId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(videoDetails.videoId)) return;
-    const safePlaylistId = typeof playlistId === "string" ? playlistId : null;
-    const safeAlbum = album && typeof album.id === "string" && typeof album.text === "string" ? { id: album.id, text: album.text } : null;
-
-    try {
-      playerStateStore.updateVideoDetails(videoDetails, safePlaylistId, safeAlbum, likeStatus, hasFullMetadata === true);
-    } catch (error) {
-      log.warn("Ignored malformed video details from the music view", error instanceof Error ? error.message : error);
-      return;
-    }
-    lastVideoId = videoDetails.videoId;
-    lastPlaylistId = safePlaylistId;
-  });
-
-  ipcMain.on("ytmView:storeStateChanged", (event, queue, likeStatus, volume, muted, adPlaying) => {
-    if (!senderIs(event, ytmView) || !Number.isFinite(volume) || volume < 0 || volume > 100) return;
-
-    try {
-      adMute.sync(event.sender, adPlaying === true && store.get("playback.autoMuteAds") !== false);
-      playerStateStore.updateFromStore(queue, likeStatus, volume, muted, adPlaying);
-    } catch (error) {
-      log.warn("Ignored malformed player state from the music view", error instanceof Error ? error.message : error);
-    }
-  });
-
-  ipcMain.on("ytmView:switchFocus", (event, context) => {
-    if (!senderIs(event, ytmView) && !senderIs(event, mainWindow)) return;
-    if (context !== "main" && context !== "ytm") return;
-    if (!mainWindow || mainWindow.isDestroyed() || !ytmView || ytmView.webContents.isDestroyed()) return;
+  ipcMain.on("playerView:switchFocus", (event, context) => {
+    if (!senderIs(event, "playerView") && !senderIs(event, "main")) return;
+    if (context !== "main" && context !== "player") return;
+    if (!mainWindow || mainWindow.isDestroyed() || !playerView || playerView.webContents.isDestroyed()) return;
 
     if (context === "main") {
-      if (mainWindow && ytmView.webContents.isFocused()) {
-        mainWindow.webContents.focus();
-      }
-    } else if (context === "ytm" && !(store.get("appearance.smallDisplayMode") && !smallDisplayBrowsing)) {
-      if (ytmView && mainWindow.webContents.isFocused()) {
-        ytmView.webContents.focus();
-      }
+      if (playerView.webContents.isFocused()) mainWindow.webContents.focus();
+    } else if (!(store.get("appearance.smallDisplayMode") && !smallDisplay.isBrowsing)) {
+      if (mainWindow.webContents.isFocused()) playerView.webContents.focus();
     }
   });
 
-  ipcMain.on("ytmView:navigateDefault", event => {
-    if (ytmView) {
-      if (!senderIs(event, mainWindow)) return;
-
-      loadMusicPage("https://music.youtube.com/");
-    }
+  ipcMain.on("playerView:navigateDefault", event => {
+    if (!playerView || !senderIs(event, "main")) return;
+    loadPlayerPage(PLAYER_HOME_URL);
   });
 
-  ipcMain.on("ytmView:recreate", event => {
-    if (!senderIs(event, mainWindow)) return;
-
-    if (applicationQuitting) return;
+  ipcMain.on("playerView:recreate", event => {
+    if (!senderIs(event, "main") || applicationQuitting) return;
     // Manual retry must work even after automatic crash recovery stopped.
-    ytmRecentCrashes = [];
-    disposeYTMView();
-    createYTMView();
+    playerRecentCrashes = [];
+    disposePlayerView();
+    void syncPlayerView();
   });
 
-  ipcMain.handle("ytmView:getIntegrationScripts", event => {
-    if (!senderIs(event, ytmView)) return;
-
-    return ytmViewIntegrationScripts;
+  ipcMain.on("playerView:openCurrentSongInBrowser", event => {
+    if (!senderIs(event, "main")) return;
+    const uri = playerStateStore.getState().track?.uri;
+    const link = uri ? spotifyWebLink(uri) : null;
+    if (link) openExternalFromPlayerView(link);
   });
+}
 
-  // Handle memory store ipc
-  ipcMain.on("memoryStore:set", (event, key: string, value?: unknown) => {
-    if (!senderIs(event, settingsWindow) || key !== "companionServerAuthWindowEnabled" || typeof value !== "boolean") return;
-    if (value && (!store.get("integrations.companionServerEnabled") || !memoryStore.get("safeStorageAvailable"))) return;
-
-    memoryStore.set(key, value);
-  });
-
-  ipcMain.on("memoryStore:subscribe", event => {
-    if (!senderIs(event, settingsWindow) && !senderIs(event, mainWindow)) return;
-    event.reply("memoryStore:stateChanged", memoryStore.snapshot());
-  });
-
-  // Handle settings store ipc
-  ipcMain.on("settings:set", (event, key: string, value?: unknown) => {
-    if (!senderIs(event, settingsWindow) || !individualSettings.has(key)) return;
-    if (key === "playback.equalizer") value = normalizeEqualizerSettings(value);
-    store.set(key, value);
-  });
-
-  ipcMain.on("settings:setMany", (event, values: Partial<SettingsSnapshot>) => {
-    if (!senderIs(event, settingsWindow) || !values || typeof values !== "object" || Array.isArray(values)) return;
-
-    const merged = mergeSettings(store.store, defaultSettings, values);
-    if (Object.keys(merged).length) store.set(merged);
-  });
-
-  ipcMain.handle("settings:get", (event, key: string) => {
-    if (typeof key !== "string") return;
-    if (senderIs(event, ytmView)) {
-      const settings = musicSettings(store.store);
-      return Object.hasOwn(settings, key) ? settings[key as keyof typeof settings] : undefined;
-    }
-    if (!senderIs(event, settingsWindow)) return;
-    const visible = settingsSnapshot(store.store);
-    return Object.hasOwn(visible, key) ? visible[key as keyof typeof visible] : undefined;
-  });
-
-  ipcMain.handle("companions:list", event => {
-    if (!senderIs(event, settingsWindow) || !memoryStore.get("safeStorageAvailable")) return [];
-    return listCompanions(store);
-  });
-
-  ipcMain.handle("companions:revoke", (event, id: string) => {
-    if (!senderIs(event, settingsWindow) || !memoryStore.get("safeStorageAvailable") || typeof id !== "string") return false;
-    return revokeCompanion(store, id);
-  });
-
-  ipcMain.handle("listenBrainz:setToken", (event, value: string | null) => {
-    if (!senderIs(event, settingsWindow) || !memoryStore.get("safeStorageAvailable")) return false;
-    if (value !== null && (typeof value !== "string" || !value.trim() || value.length > 512)) return false;
-    try {
-      const encrypted = value === null ? null : safeStorage.encryptString(value.trim()).toString("hex");
-      store.set("integrations.listenBrainzToken", encrypted);
-      return true;
-    } catch {
-      log.warn("Could not update ListenBrainz credentials");
-      return false;
-    }
-  });
-
-  ipcMain.handle("plugins:list", async event => {
-    if (!senderIs(event, settingsWindow)) return [];
-    return listPluginManifests(path.join(app.getPath("userData"), "plugins"));
-  });
-
-  // Handle app ipc
+function registerAppIpc(): void {
   ipcMain.handle("app:getVersion", event => {
-    if (!senderIs(event, settingsWindow)) return;
-
+    if (!senderIs(event, "settings")) return;
     return app.getVersion();
   });
 
   ipcMain.on("app:openRepository", event => {
-    if (!senderIs(event, settingsWindow)) return;
-
+    if (!senderIs(event, "settings")) return;
     void shell.openExternal(repositoryUrl).catch(() => log.warn("Could not open repository"));
   });
 
   ipcMain.on("app:openReleases", event => {
-    if (!senderIs(event, settingsWindow)) return;
+    if (!senderIs(event, "settings")) return;
     void shell.openExternal(releasesUrl).catch(() => log.warn("Could not open releases"));
   });
 
   ipcMain.on("app:checkForUpdates", event => {
-    if (!senderIs(event, settingsWindow)) return;
-
+    if (!senderIs(event, "settings")) return;
     updates?.check();
   });
 
   ipcMain.on("app:restartApplicationForUpdate", event => {
-    if (!senderIs(event, mainWindow) && !senderIs(event, settingsWindow)) return;
-
+    if (!senderIs(event, "main") && !senderIs(event, "settings")) return;
     updates?.restart();
   });
+}
+//#endregion
 
-  log.info("Setup IPC handlers");
-
-  const musicSession = session.fromPartition(app.isPackaged ? "persist:ytmview" : "persist:ytmview-dev");
-  if (store.get("playback.blockAds") === true) setAdBlocking(musicSession, true);
-  store.onDidChange("playback", (current, previous) => {
-    if (current.blockAds !== previous.blockAds) setAdBlocking(musicSession, current.blockAds === true);
-  });
-  musicSession.setPermissionCheckHandler(
-    (contents, permission, origin) => !!ytmView && contents === ytmView.webContents && permission === "fullscreen" && isMusicPage(origin)
-  );
-  musicSession.setPermissionRequestHandler((contents, permission, callback, details) => {
-    callback(!!ytmView && contents === ytmView.webContents && permission === "fullscreen" && details.isMainFrame && isMusicPage(details.requestingUrl));
-  });
-
-  log.info("Setup permission handlers");
-
-  // Register global shortcuts
-  registerShortcuts();
-
-  // Create the tray
+function createTray(): void {
   tray = new Tray(getTrayIconPath());
   trayContextMenu = Menu.buildFromTemplate([
     {
-      label: "YouTube Music Desktop",
+      label: APP_NAME,
       type: "normal",
       enabled: false
     },
@@ -1990,23 +1446,17 @@ app.on("ready", async () => {
     {
       label: "Play/Pause",
       type: "normal",
-      click: () => {
-        sendRemoteCommand("playPause");
-      }
+      click: () => runCommand({ type: "playPause" })
     },
     {
       label: "Previous",
       type: "normal",
-      click: () => {
-        sendRemoteCommand("previous");
-      }
+      click: () => runCommand({ type: "previous" })
     },
     {
       label: "Next",
       type: "normal",
-      click: () => {
-        sendRemoteCommand("next");
-      }
+      click: () => runCommand({ type: "next" })
     },
     {
       type: "separator"
@@ -2019,7 +1469,7 @@ app.on("ready", async () => {
       }
     }
   ]);
-  tray.setToolTip("YouTube Music Desktop");
+  tray.setToolTip(APP_NAME);
   tray.setContextMenu(trayContextMenu);
   tray.on("click", () => {
     if (mainWindow) {
@@ -2030,28 +1480,47 @@ app.on("ready", async () => {
       }
     }
   });
+}
 
+// This method will be called when Electron has finished
+// initialization and is ready to create browser windows.
+// Some APIs can only be used after this event occurs.
+app.on("ready", async () => {
+  log.info("Application ready");
+
+  memoryStore.set("safeStorageAvailable", safeStorage.isEncryptionAvailable());
+
+  // IPC. Each register* function lives in a file owned by one feature area (see docs/ARCHITECTURE.md).
+  registerWindowIpc();
+  registerPlayerViewIpc();
+  registerAppIpc();
+  registerSettingsIpc(appContext);
+  registerPlaybackIpc(appContext);
+  registerConnectIpc(appContext);
+  registerIntegrationsIpc(appContext);
+  smallDisplay.register();
+  log.info("Setup IPC handlers");
+
+  configurePlayerSession(session.fromPartition(playerPartition(app.isPackaged)), contents => !!playerView && contents === playerView.webContents);
+  log.info("Setup player session");
+
+  // Register global shortcuts
+  registerShortcuts();
+
+  createTray();
   log.info("Created tray icon");
 
   createMainWindow();
   log.info("Created main window");
 
-  memoryStore.set("ytmViewLoading", true);
-  memoryStore.set("ytmViewLoadingStatus", "Initializing YouTube Music...");
-
-  // Update checks are independent of the player. Never hold the YouTube Music
-  // renderer behind network or release-feed latency.
+  // Update checks are independent of the player. Never hold the player behind network or release-feed latency.
   updates?.check();
 
-  // Integrations preflight initialization
-  ytmViewIntegrationScripts["ratioVolume"] = ratioVolume.getYTMScripts().reduce<{ [name: string]: string }>((map, obj) => {
-    map[obj.name] = obj.script;
-    return map;
-  }, {});
-
-  // Create the YouTube Music view
-  createYTMView();
-  log.info("Created YTM view");
+  // Playback: start the configured provider and follow mode changes. The web provider needs the
+  // player view, which is only created once Widevine is ready.
+  playback.on("providerChanged", () => void syncPlayerView());
+  await playback.start();
+  void syncPlayerView();
 
   // Setup taskbar features
   setupTaskbarFeatures();
@@ -2060,34 +1529,23 @@ app.on("ready", async () => {
   // Integrations setup
   log.info("Starting enabled integrations");
 
-  // NowPlayingNotifications
   if (store.get("general").showNotificationOnSongChange) {
     nowPlayingNotifications.enable();
     log.info("Integration enabled: Now playing notifications");
   }
 
-  // CustomCSS
   if (store.get("appearance").customCSSEnabled) {
-    customCss.provide(store, ytmView);
+    customCss.provide(store, playerView);
     customCss.enable();
     log.info("Integration enabled: Custom CSS");
   }
 
-  // RatioVolume
-  if (store.get("playback").ratioVolume) {
-    ratioVolume.provide(ytmView);
-    ratioVolume.enable();
-    log.info("Integration enabled: Ratio volume");
-  }
-
-  // CompanionServer
   if (store.get("integrations").companionServerEnabled) {
-    companionServer.provide(store, memoryStore, ytmView);
+    companionServer.provide(store, memoryStore, playback);
     companionServer.enable();
     log.info("Integration enabled: Companion server");
   }
 
-  // DiscordPresence
   if (store.get("integrations").discordPresenceEnabled) {
     discordPresence.provide(memoryStore, store.get("integrations.discordShowPlaybackButton") ?? true, store.get("integrations.discordActivityDisplay") ?? 1);
     discordPresence.enable();
@@ -2101,6 +1559,7 @@ app.on("before-quit", () => {
   log.info("Application quitting\n\n");
   applicationQuitting = true;
   saveState();
+  void playback.stop().catch(error => log.warn("Playback provider failed to stop", error));
 });
 
 app.on("open-url", (_, url) => {
@@ -2121,9 +1580,6 @@ app.on("activate", () => {
   // dock icon is clicked and there are no other windows open.
   if (BrowserWindow.getAllWindows().length === 0) {
     createMainWindow();
-    createYTMView();
+    void syncPlayerView();
   }
 });
-
-// In this file you can include the rest of your app's specific main process
-// code. You can also put them in separate files and import them here.

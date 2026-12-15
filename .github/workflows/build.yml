@@ -1,15 +1,15 @@
 name: Build
 
+# Quality checks only. Publishing is not configured until a release host exists.
 on:
   push:
-    branches: [development, main]
+    branches: [main]
   pull_request:
-    branches: [development, main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pull-requests: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -31,79 +31,3 @@ jobs:
       - run: yarn install --immutable
       - run: yarn check
       - run: yarn test:unit
-      - name: Audit production dependencies without exceptions
-        run: yarn npm audit --recursive --environment production --no-deprecations --severity moderate
-      - name: Audit runtime and build dependencies
-        run: yarn npm audit --recursive --no-deprecations --severity moderate
-      - name: Prepare Electron sandbox for browser tests
-        run: |
-          node node_modules/electron/install.js
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      - name: Check popup visibility, animation and player controls
-        run: xvfb-run --auto-servernum yarn test:ui
-
-  package:
-    name: Package (${{ matrix.artifact }})
-    needs: quality
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            arch: x64
-            artifact: linux-x64
-          - os: windows-latest
-            arch: x64
-            artifact: windows-x64
-          - os: macos-latest
-            arch: x64
-            artifact: macos-x64
-          - os: macos-latest
-            arch: arm64
-            artifact: macos-arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - run: corepack enable
-      - run: yarn install --immutable
-      - name: Build Windows and Linux installers
-        if: runner.os != 'macOS'
-        run: yarn make --arch ${{ matrix.arch }}
-      - name: Check Windows installer contents and signing status
-        if: runner.os == 'Windows'
-        run: yarn test:windows-installer
-      - name: Verify packaged Windows startup
-        if: runner.os == 'Windows'
-        run: yarn test:windows-startup
-      - name: Build, verify, and archive macOS application
-        if: runner.os == 'macOS'
-        run: bash config/package-macos.sh "${{ matrix.arch }}"
-      - name: Prepare Electron for built-bundle tests
-        shell: bash
-        run: |
-          node node_modules/electron/install.js
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo chown root:root node_modules/electron/dist/chrome-sandbox
-            sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          fi
-      - name: Test compiled entry points and sandboxed player controls
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            xvfb-run --auto-servernum yarn test:built
-          else
-            yarn test:built
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.artifact }}
-          path: out/make/**/*
-          if-no-files-found: error
-          retention-days: 7

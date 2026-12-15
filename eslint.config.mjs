@@ -17,7 +17,7 @@ export default [
     rules: { "vue/multi-word-component-names": "off", "import-x/no-unresolved": "off" }
   },
   { files: ["**/*.vue"], languageOptions: { parserOptions: { parser: tsParser } } },
-  // These files are function expressions injected into YouTube Music as raw text.
+  // Raw-text scripts (*.script.js) are function expressions evaluated in a web page.
   { files: ["**/*.script.js"], rules: { "@typescript-eslint/no-unused-expressions": "off" } },
   prettier
 ];

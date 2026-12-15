@@ -1,4 +1,4 @@
-import type { EqualizerSettings, EqualizerStatus } from "../audio";
+import type { PlaybackProviderId } from "../playback";
 
 export enum TrayIconStyle {
   Auto = 0,
@@ -25,8 +25,6 @@ export type StoreSchema = {
     startMinimized: boolean;
   };
   appearance: {
-    alwaysShowVolumeSlider: boolean;
-    centeredPlayerControls: boolean;
     customCSSEnabled: boolean;
     customCSSPath: string | null;
     zoom: number;
@@ -36,15 +34,22 @@ export type StoreSchema = {
     smallDisplayMode: boolean;
   };
   playback: {
-    blockAds: boolean;
-    autoSkipAds: boolean;
-    autoMuteAds: boolean;
+    /** "web" = built-in Spotify web player, "connect" = control the official app / a Connect device. */
+    mode: PlaybackProviderId;
     continueWhereYouLeftOff: boolean;
     continueWhereYouLeftOffPaused: boolean;
     enableSpeakerFill: boolean;
     progressInTaskbar: boolean;
-    ratioVolume: boolean;
-    equalizer: EqualizerSettings;
+    /** Output device for the built-in web player (HTMLMediaElement.setSinkId id). null = system default. */
+    audioOutputDeviceId: string | null;
+  };
+  connect: {
+    /** Client ID of the user's own Spotify developer app. Public value, not a secret. */
+    clientId: string;
+    /** safeStorage-encrypted (hex) OAuth refresh token. Never exposed to renderers. */
+    refreshToken: string | null;
+    /** Connect device to target when nothing is active. */
+    preferredDeviceId: string | null;
   };
   integrations: {
     companionServerEnabled: boolean;
@@ -53,12 +58,13 @@ export type StoreSchema = {
     discordPresenceEnabled: boolean;
     discordShowPlaybackButton: boolean;
     discordActivityDisplay: number;
-    sponsorBlockEnabled: boolean;
-    sponsorBlockSkipIntros: boolean;
-    sponsorBlockSkipOutros: boolean;
     nowPlayingExportEnabled: boolean;
     listenBrainzEnabled: boolean;
     listenBrainzToken: string | null;
+    lastFmEnabled: boolean;
+    /** safeStorage-encrypted (hex) Last.fm session key. Never exposed to renderers. */
+    lastFmSessionKey: string | null;
+    lastFmUsername: string | null;
     pluginManagerEnabled: boolean;
     pluginPermissionGrants: Record<string, string[]>;
     localTelemetryEnabled: boolean;
@@ -67,20 +73,21 @@ export type StoreSchema = {
     playPause: string;
     next: string;
     previous: string;
-    thumbsUp: string;
-    thumbsDown: string;
+    toggleLike: string;
     volumeUp: string;
     volumeDown: string;
     volumeDelta: number;
     shuffle: string;
+    repeat: string;
     navigateBack: string;
     navigateForward: string;
   };
   state: {
+    /** Last open.spotify.com page in the built-in player. */
     lastUrl: string;
-    lastPlaylistId: string;
-    lastVideoId: string;
-    lastVideoProgress: number;
+    lastTrackUri: string;
+    lastContextUri: string;
+    lastProgressMs: number;
     windowBounds: Electron.Rectangle | null;
     windowMaximized: boolean;
   };
@@ -89,31 +96,51 @@ export type StoreSchema = {
   };
 };
 
+/** What the settings window may read. Secrets are replaced by has* flags. */
 export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts"> & {
-  integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken"> & { hasListenBrainzToken: boolean };
+  connect: Omit<StoreSchema["connect"], "refreshToken"> & { hasRefreshToken: boolean };
+  integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken" | "lastFmSessionKey"> & {
+    hasListenBrainzToken: boolean;
+    hasLastFmSession: boolean;
+  };
 };
 
 export type UpdateState = "disabled" | "idle" | "checking" | "current" | "downloading" | "ready" | "restarting" | "error";
 
+export type ConnectStatus = {
+  state: "signedOut" | "signingIn" | "signedIn" | "error";
+  displayName?: string;
+  product?: string;
+  message?: string;
+};
+
+export type WidevineStatus = {
+  state: "pending" | "ready" | "error" | "unsupported";
+  version?: string;
+  message?: string;
+};
+
 export type MemoryStoreSchema = {
-  equalizerStatus: EqualizerStatus;
   discordPresenceConnectionFailed: boolean;
   shortcutsPlayPauseRegisterFailed: boolean;
   shortcutsNextRegisterFailed: boolean;
   shortcutsPreviousRegisterFailed: boolean;
-  shortcutsThumbsUpRegisterFailed: boolean;
-  shortcutsThumbsDownRegisterFailed: boolean;
+  shortcutsToggleLikeRegisterFailed: boolean;
   shortcutsVolumeUpRegisterFailed: boolean;
   shortcutsVolumeDownRegisterFailed: boolean;
   shortcutsShuffleRegisterFailed: boolean;
+  shortcutsRepeatRegisterFailed: boolean;
   shortcutsNavigateBackRegisterFailed: boolean;
   shortcutsNavigateForwardRegisterFailed: boolean;
   companionServerAuthWindowEnabled: boolean;
   safeStorageAvailable: boolean;
   updateState: UpdateState;
-  ytmViewLoadTimedout: boolean;
-  ytmViewLoading: boolean;
-  ytmViewLoadingError: boolean;
-  ytmViewLoadingStatus: string;
-  ytmViewUnresponsive: boolean;
+  playbackMode: PlaybackProviderId;
+  connectStatus: ConnectStatus;
+  widevineStatus: WidevineStatus;
+  playerViewLoadTimedout: boolean;
+  playerViewLoading: boolean;
+  playerViewLoadingError: boolean;
+  playerViewLoadingStatus: string;
+  playerViewUnresponsive: boolean;
 };
