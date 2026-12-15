@@ -152,7 +152,7 @@ Discord allows 5 activity updates every 20 seconds, so when you skip through man
 
 ### Reset
 
-**Settings → About → Reset all data** signs you out, restores every setting to its default and deletes the listening history on this computer. It asks for confirmation, restarts Spotlight and cannot be undone. It does not change your Spotify account. To forget only the sign-in use **Disconnect** in **Settings → Spotify account**. **Export diagnostics** and **Open logs folder** are in the same place; see [Troubleshooting](TROUBLESHOOTING.md).
+**Settings → About → Reset all data** signs you out, restores every setting to its default and deletes the listening history, cached lyrics and local performance data on this computer. It asks for confirmation, restarts Spotlight and cannot be undone. It does not change your Spotify account. To forget only the sign-in use **Disconnect** in **Settings → Spotify account**. **Export diagnostics** and **Open logs folder** are in the same place; see [Troubleshooting](TROUBLESHOOTING.md).
 
 ## Coming from YTM Desktop
 

@@ -230,7 +230,7 @@ export function registerDiagnostics(context: AppContext): void {
       title: "Reset all data",
       message: "Reset all Spotlight Desktop data?",
       detail:
-        "This signs you out, restores every setting to its default and deletes the listening history stored on this computer. " +
+        "This signs you out, restores every setting to its default and deletes the listening history, cached lyrics and local performance data stored on this computer. " +
         "Spotlight Desktop restarts afterwards. Your Spotify account is not changed.",
       buttons: ["Cancel", "Reset all data"],
       defaultId: 0,
@@ -241,7 +241,10 @@ export function registerDiagnostics(context: AppContext): void {
     if (answer.response !== 1) return false;
     try {
       store.clear();
-      await fs.rm(path.join(app.getPath("userData"), "history"), { recursive: true, force: true });
+      const userData = app.getPath("userData");
+      await fs.rm(path.join(userData, "history"), { recursive: true, force: true });
+      // Cached lyrics (song titles) and local performance numbers are listening data too.
+      for (const file of ["lyrics-cache.json", "local-performance.json"]) await fs.rm(path.join(userData, file), { force: true });
       log.info("All data was reset by the user");
       app.relaunch();
       app.exit(0);

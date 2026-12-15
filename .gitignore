@@ -110,3 +110,6 @@ out/
 
 # UI screenshot harness output (tests/ui-shots.cjs)
 .ui-shots/
+
+# Morning report (local only)
+MORNING-REPORT.md

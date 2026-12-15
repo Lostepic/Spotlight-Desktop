@@ -14,6 +14,9 @@ export const savedState = shallowRef<Record<string, boolean>>({});
 export const libraryAvailable = ref<boolean | null>(null);
 
 const pending = new Set<string>();
+/** After a failed check (offline, rate limited, signed out) wait a little, then try again instead of giving up for good. */
+const RETRY_MS = 15_000;
+let retryAfter = 0;
 
 export const isSavable = (uri: string): boolean => SAVABLE.test(uri);
 
@@ -26,7 +29,7 @@ function remember(updates: Record<string, boolean>): void {
 
 /** Looks up the saved state of URIs not known yet. Safe to call often. */
 export async function ensureSaved(uris: readonly string[]): Promise<void> {
-  if (libraryAvailable.value === false) return;
+  if (Date.now() < retryAfter) return;
   const wanted = [...new Set(uris)].filter(uri => isSavable(uri) && !(uri in savedState.value) && !pending.has(uri));
   for (let start = 0; start < wanted.length; start += BATCH) {
     const batch = wanted.slice(start, start + BATCH);
@@ -35,8 +38,10 @@ export async function ensureSaved(uris: readonly string[]): Promise<void> {
       const answer = await window.spotlight.playback.libraryContains(batch);
       if (!answer || answer.length !== batch.length) {
         if (libraryAvailable.value === null) libraryAvailable.value = false;
-        continue;
+        retryAfter = Date.now() + RETRY_MS;
+        break;
       }
+      retryAfter = 0;
       libraryAvailable.value = true;
       remember(Object.fromEntries(batch.map((uri, index) => [uri, answer[index] === true])));
     } finally {

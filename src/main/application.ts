@@ -214,7 +214,10 @@ if (!gotTheLock) {
   app.exit(0);
 } else {
   app.on("second-instance", (_, commandLine) => {
-    if (mainWindow) {
+    const requests = linkRequestsFromArgv(commandLine);
+    // Jump list tasks (spotlight://control/...) control playback in the background; only other launches show the window.
+    const backgroundOnly = requests.length > 0 && requests.every(request => request.type === "control");
+    if (mainWindow && !backgroundOnly) {
       mainWindow.show();
       if (mainWindow.isMinimized()) {
         mainWindow.restore();
@@ -222,7 +225,7 @@ if (!gotTheLock) {
       mainWindow.focus();
     }
 
-    queueLinks(linkRequestsFromArgv(commandLine));
+    queueLinks(requests);
   });
 }
 
@@ -1276,7 +1279,7 @@ function scheduleTrayUpdate(state: PlayerSnapshot): void {
   if (trayUpdateTimer) return;
   trayUpdateTimer = setTimeout(() => {
     trayUpdateTimer = null;
-    updateTray(state);
+    updateTray(playerStateStore.getState() ?? state);
   }, 250);
 }
 

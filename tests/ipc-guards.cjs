@@ -1,5 +1,6 @@
-// IPC guard table: every ipcMain channel the app registers (settings, playback, connect, integrations, history, lyrics,
-// engine, playlists, sleep timer, diagnostics) is exercised with a fake ipcMain and a fake AppContext.
+// IPC guard table: the ipcMain channels of ten modules (settings, playback, connect, integrations, history, lyrics,
+// engine, playlists, sleep timer, diagnostics) are exercised with a fake ipcMain and a fake AppContext. Channels registered
+// in application.ts, small-display and the companion server are not loaded here (see tests/links.cjs and the built test).
 //   1. From a sender of the wrong kind a handler must do nothing and return an inert value.
 //   2. From an allowed sender, malformed payloads (including __proto__ and Object.prototype names) must not throw,
 //      write settings, run playback commands or pollute Object.prototype.

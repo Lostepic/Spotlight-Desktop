@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 — 2026-12-16: reliability, library and accessibility
+## 0.4.0 — 2026-12-15: reliability, library and accessibility
 
 ### Playback reliability
 

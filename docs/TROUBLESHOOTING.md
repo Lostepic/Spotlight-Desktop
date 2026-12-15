@@ -44,7 +44,7 @@ The built-in player streams what Spotify gives its web player: up to about 256 k
 
 ### Stream Deck or companion cannot connect (port 9873)
 
-- Turn on **Companion server** in **Settings → Stream Deck & OBS**, and **Pair a Stream Deck or companion** before you pair. The server only listens on `127.0.0.1`, port **9873** (YTM Desktop used 9863; change the port in a plugin written for it).
+- Turn on **Companion server** in **Settings → Stream Deck & OBS**, then use **Pair a Stream Deck or companion** and enter the code shown there. The server only listens on `127.0.0.1`, port **9873** (YTM Desktop used 9863; change the port in a plugin written for it).
 - If Spotlight could not open the port, another program probably uses it. Check with `netstat -ano | findstr 9873` in a terminal, close that program, and restart Spotlight.
 - A plugin that shows "Pair again" lost its pairing. Remove it in **Settings → Stream Deck & OBS** and pair again. Pairing requests are rate limited (about 20 per second); if a plugin retries in a tight loop, wait a few seconds.
 - Match the four-digit code in the approval window with the one in the plugin before you choose **Allow**.
@@ -69,7 +69,7 @@ Lyrics are off until you turn them on (**Settings → Lyrics & stats**), because
 
 ### Start over (reset)
 
-- **Settings → About → Reset all data** signs you out, restores every setting to its default and deletes the listening history on this computer, then restarts Spotlight. It asks for confirmation first and cannot be undone.
+- **Settings → About → Reset all data** signs you out, restores every setting to its default and deletes the listening history, cached lyrics and local performance data on this computer, then restarts Spotlight. It asks for confirmation first and cannot be undone.
 - To forget only the Spotify sign-in, use **Disconnect** in **Settings → Spotify account**. To remove Spotlight from your Spotify account entirely, remove access at <https://www.spotify.com/account/apps/>.
 - Uninstalling: see [Updates, uninstalling and reset](USER-GUIDE.md#updates-uninstalling-and-reset).
 

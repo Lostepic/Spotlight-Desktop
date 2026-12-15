@@ -77,7 +77,7 @@ watch(
 watch(
   () => [memory.connectStatus?.issue, memory.connectStatus?.message] as const,
   ([issue, message]) => {
-    if (message && (issue === "forbidden" || issue === "rateLimited" || issue === "quotaExceeded")) notify(message, "error");
+    if (message && (!issue || issue === "forbidden" || issue === "rateLimited" || issue === "quotaExceeded")) notify(message, "error");
   }
 );
 watch(snapshot, value => noteSaved(value?.track?.uri, value?.track?.liked));
