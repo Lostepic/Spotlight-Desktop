@@ -65,7 +65,8 @@ export default class IPCClient extends EventEmitter {
     this.socket.connect(ipcPath);
   }
 
-  public send(data: unknown, op = OPCode.FRAME) {
+  /** Returns false when the socket is not writable (the frame is dropped). */
+  public send(data: unknown, op = OPCode.FRAME): boolean {
     const json = JSON.stringify(data);
     const length = Buffer.byteLength(json);
     const buffer = Buffer.alloc(8 + length);
@@ -75,7 +76,9 @@ export default class IPCClient extends EventEmitter {
 
     if (this.socket.writable && !this.socket.destroyed) {
       this.socket.write(buffer);
+      return true;
     }
+    return false;
   }
 
   public close() {

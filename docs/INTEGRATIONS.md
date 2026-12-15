@@ -5,7 +5,7 @@ Every integration reads the provider-neutral `PlayerSnapshot` from `src/main/pla
 | Integration | Setting(s) | Web mode | Connect mode |
 | --- | --- | --- | --- |
 | Companion server (Stream Deck) | `integrations.companionServerEnabled` | yes | yes |
-| Discord Rich Presence | `integrations.discordPresenceEnabled`, `discordShowPlaybackButton`, `discordActivityDisplay`, `discordClientId` | yes | yes |
+| Discord Rich Presence | `integrations.discordPresenceEnabled`, `discordShowPlaybackButton`, `discordActivityDisplay`, `discordShowPaused`, `discordClientId` | yes | yes |
 | ListenBrainz | `integrations.listenBrainzEnabled` + token | yes | yes |
 | Last.fm | `integrations.lastFmEnabled` + API account + sign-in | yes | yes (see the double-scrobble note) |
 | Now-playing export (OBS) | `integrations.nowPlayingExportEnabled` | yes | yes |
@@ -19,25 +19,61 @@ Local REST + Socket.IO API on `127.0.0.1:9873` with pairing. See [COMPANION-API.
 
 ## Discord Rich Presence
 
-The integration shows a **Listening** activity, like Spotify's own presence:
+Code: `src/main/integrations/discord-presence/` (`index.ts` lifecycle and status, `activity.ts` payload, `throttle.ts` rate limit, `minimal-discord-client/` the IPC client). It behaves the same in web and Connect mode because it only reads the provider-neutral `PlayerSnapshot`.
 
-- track title (links to the track on open.spotify.com)
-- artists
-- album art: the Spotify image URL, or the `spotlight-logo` asset when the URL is too long
-- album name (links to the album)
-- start and end timestamps while playing, so Discord draws a progress bar
-- a play or pause badge
-- an optional **Listen on Spotify** button
+### Activity
 
-When paused, the timestamps are removed. After 30 seconds of pause, the activity is cleared. `discordActivityDisplay` picks what the member list shows: 0 is the application name, 1 the artist (default) and 2 the track.
+A **Listening** activity (`type: 2`), like Spotify's own presence:
 
-**Application id.** Discord shows activities under a Discord *application*, and the application's name is what appears in "Listening to …". Spotlight Desktop cannot use YouTube Music Desktop's application, so:
+| Field | Value |
+| --- | --- |
+| `details` | track or episode title, linked (`details_url`) to `https://open.spotify.com/track/<id>` (or `/episode/`) |
+| `state` | artists; for episodes the show name. `Paused · <artists>` while paused (only with `discordShowPaused`) |
+| `status_display_type` | `discordActivityDisplay`: 0 the application name, 1 the state = artists (default), 2 the details = title. This is what the member list shows after "Listening to" |
+| `assets.large_image` | the album art's https URL itself (Discord accepts external image URLs up to 256 characters), else the `spotlight` asset |
+| `assets.large_text` / `large_url` | album (or show) name / the album on open.spotify.com |
+| `assets.small_image` | the `spotlight` asset as a badge on the artwork ("Spotlight Desktop" or "Paused"); omitted when the large image is already the logo |
+| `timestamps` | `start`/`end` in Unix ms while playing, so Discord draws a progress bar. Progress is interpolated from `progressUpdatedAt`. A jump of more than 2 s (a seek) moves the bar; smaller sampling jitter does not resend anything. Omitted while paused |
+| `buttons` | **Open in Spotify** (`discordShowPlaybackButton`), only when the provider knows the real track or episode id. Web mode may not (Spotify's new markup only links the album), in which case there is no button and no `details_url` |
 
-1. The id built into the app is `DISCORD_CLIENT_ID` in `src/main/integrations/discord-presence/client-id.ts`. It is empty until a "Spotlight Desktop" application is registered at <https://discord.com/developers/applications>. Upload the Rich Presence art assets `spotlight-logo`, `play-border` and `pause-border` to that application.
-2. Users can override the built-in id with the setting `integrations.discordClientId` (17–20 digits, validated in `mergeSettings`). For example, they can register their own application called "Spotify" so Discord reads "Listening to Spotify". Changing the setting reconnects straight away.
-3. When both are empty, the integration stays idle and logs `Discord presence has no application id configured`.
+Text fields are whitespace-collapsed, truncated to 128 characters with "…" (never splitting a surrogate pair), and 1-character strings are padded to Discord's 2-character minimum.
 
-The presence connects over Discord's local IPC pipe (`minimal-discord-client`). It retries with backoff (5 s doubling to 60 s) for as long as the setting is on. `discordPresenceConnectionFailed` in the memory store reports a failed connection.
+**Pause and stop.** With `discordShowPaused` off (default), pausing clears the activity. With it on, the activity stays, marked "Paused", without timestamps. Stopping (no track) always clears it. Buffering keeps the progress bar.
+
+**Rate limit.** Discord accepts 5 activity updates per 20 seconds. `ActivityThrottle` waits 750 ms to merge bursts, then sends only the newest payload, never more than 5 per sliding 20-second window, and skips payloads identical to the last one sent. A pause that is undone within the merge window sends nothing.
+
+### Connection
+
+`minimal-discord-client` connects to Discord's local IPC endpoint: `\\?\pipe\discord-ipc-0` to `-9` on Windows; on Linux and macOS `discord-ipc-N` in `$XDG_RUNTIME_DIR`, `$TMPDIR`, `$TMP`, `$TEMP` and `/tmp`, plus the Flatpak (`app/com.discordapp.Discord`, Canary, PTB, Vesktop) and Snap (`snap.discord`) subdirectories when present. It sends handshake v1 (`{ v: 1, client_id }`) and only counts as connected after Discord's `READY` dispatch. PINGs are answered with PONG. Closing the pipe removes the activity on Discord's side.
+
+| Status (`DiscordPresenceStatus`) | Meaning | Retry |
+| --- | --- | --- |
+| `disabled` | integration off | none |
+| `no-client-id` | neither the setting nor `DISCORD_CLIENT_ID` is set | none |
+| `connecting` | first attempt | |
+| `connected` | `READY` received | |
+| `not-running` | no Discord answered, or Discord quit | 5 s, doubling to 60 s, for as long as the setting is on |
+| `invalid-client-id` | Discord closed the handshake with code 4000 "Invalid Client ID" | every 5 minutes |
+
+The memory-store flag `discordPresenceConnectionFailed` is true for `not-running` and `invalid-client-id`.
+
+**IPC** (`src/main/ipc/integrations-ipc.ts`, settings window only): `discord:getStatus` (invoke, returns the status), `discord:testPresence` (invoke, returns `DiscordTestResult`: shows a sample activity for 10 seconds, then the real one; while the integration is off it uses a short-lived connection with `integrations.discordClientId` or the built-in id), `discord:retry` (send, reconnect now), and `discord:statusChanged` (main to settings, pushed on every change). Types and status texts are in `src/shared/integrations/discord.ts`.
+
+### Discord application
+
+Discord shows activities under a Discord *application*. Its name is what "Listening to …" shows when `discordActivityDisplay` is 0. Spotlight Desktop cannot use YouTube Music Desktop's application.
+
+To create it (maintainers for the built-in id, or any user for their own):
+
+1. At <https://discord.com/developers/applications> choose **New Application** and name it **Spotlight Desktop**.
+2. Under **Rich Presence → Art Assets**, upload `config/icons/spotlight-1024.png` and name the asset `spotlight` (Discord needs at least 512 × 512; asset names are lower case). It may take a few minutes before Discord serves a new asset. No other assets are needed: album art is sent as a URL.
+3. Copy the **Application ID** from **General Information**. It is public, not a secret.
+4. Put it in **one** of these places:
+   - built-in: `DISCORD_CLIENT_ID` in `src/main/integrations/discord-presence/client-id.ts`, for every user of the build;
+   - per user: **Settings → Integrations → Discord application ID (optional)**, stored as `integrations.discordClientId` (17–20 digits, validated in `mergeSettings`). It overrides the built-in id, and changing it reconnects straight away.
+5. Turn on **Discord rich presence** and press **Test presence**.
+
+`tests/discord.cjs` runs a fake Discord server on a real named pipe (a Unix socket elsewhere) and checks the handshake, payload shape, PING/PONG, throttling, seek handling, clearing on pause and stop, paused presence, reconnecting after Discord restarts, invalid ids and the test action. Against the real Discord client, a handshake with an unknown id was confirmed to close with code 4000 "Invalid Client ID".
 
 ## Scrobbling
 

@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayPlayer, type SmallDisplayCommand } from "~shared/small-display";
 import { RepeatMode } from "~shared/playback";
 import { formatTime as time, useLiveProgress } from "./player-clock";
+import SleepTimerChip from "./SleepTimerChip.vue";
 
 const props = defineProps<{
   player: SmallDisplayPlayer;
@@ -14,6 +15,7 @@ const emit = defineEmits<{
   command: [command: SmallDisplayCommand, value?: number | string];
   browse: [];
   queue: [];
+  lyrics: [];
   desktop: [];
   fullscreen: [];
   screen: [];
@@ -60,6 +62,9 @@ function changeVolume() {
         </button>
         <button aria-label="Up Next" title="Up Next" @click="emit('queue')">
           <span class="material-symbols-outlined" aria-hidden="true">queue_music</span><span class="queue-label">Up Next</span>
+        </button>
+        <button aria-label="Lyrics" title="Lyrics" @click="emit('lyrics')">
+          <span class="material-symbols-outlined" aria-hidden="true">lyrics</span>
         </button>
         <button
           :aria-label="fullscreen ? 'Leave fullscreen' : 'Enter fullscreen'"
@@ -145,6 +150,7 @@ function changeVolume() {
       <button v-if="player.provider === 'connect'" aria-label="Choose playback device" title="Choose playback device" @click="emit('devices')">
         <span class="material-symbols-outlined" aria-hidden="true">devices</span>
       </button>
+      <SleepTimerChip large />
       <div class="volume-control">
         <button :aria-label="player.muted ? 'Unmute' : 'Mute'" @click="emit('command', player.muted ? 'unmute' : 'mute')">
           <span class="material-symbols-outlined" aria-hidden="true">{{ player.muted || volume === 0 ? "volume_off" : "volume_up" }}</span>
@@ -176,6 +182,12 @@ function changeVolume() {
 @media (min-width: 720px) {
   .queue-label {
     display: inline;
+  }
+}
+/* With the Lyrics button the header needs the Browse label's room below 720 px. */
+@media (max-width: 719px) {
+  .browse > span:last-child {
+    display: none;
   }
 }
 .small-player {
@@ -521,6 +533,10 @@ input[type="range"]:disabled {
 @media (max-width: 420px) {
   .display-header {
     justify-content: flex-end;
+  }
+  /* Room for the sleep timer button: the slider itself shows the level. */
+  .volume-control output {
+    display: none;
   }
   .display-label {
     display: none;

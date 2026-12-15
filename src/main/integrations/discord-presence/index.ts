@@ -1,260 +1,257 @@
+import log from "electron-log";
 import playerStateStore from "../../player-state-store";
-import { Artwork, PlaybackState, PlayerSnapshot, Track } from "../../../shared/playback";
-import { spotifyWebLink } from "../../music-access";
+import { PlayerSnapshot } from "../../../shared/playback";
 import IIntegration from "../integration";
 import MemoryStore from "../../memory-store";
 import { MemoryStoreSchema } from "~shared/store/schema";
-import DiscordClient from "./minimal-discord-client";
-import log from "electron-log";
-import { DiscordActivityType } from "./minimal-discord-client/types";
-
+import DiscordClient, { DISCORD_INVALID_CLIENT_ID, DiscordCloseReason, DiscordRpcError } from "./minimal-discord-client";
+import { DiscordActivity, DiscordActivityStatusDisplayType } from "./minimal-discord-client/types";
 import { DISCORD_CLIENT_ID } from "./client-id";
-import { isDiscordApplicationId } from "../../../shared/integrations/discord";
+import { DiscordPresenceStatus, DiscordTestResult, isDiscordApplicationId } from "../../../shared/integrations/discord";
+import { buildActivity, PresenceOptions, stabilizeTimestamps, testActivity } from "./activity";
+import { ActivityThrottle } from "./throttle";
 
-function getHighestResThumbnail(thumbnails: Artwork[]): string {
-  if (thumbnails.length === 0) return "";
+const RETRY_MIN_MS = 5_000;
+const RETRY_MAX_MS = 60_000;
+/** Discord refused the application id: it will not start working by itself, so retry rarely. */
+const RETRY_INVALID_ID_MS = 5 * 60_000;
+export const TEST_PRESENCE_MS = 10_000;
+const CLEARED = "null";
 
-  return thumbnails.reduce(
-    (accumulator, current) => (current.height * current.width <= accumulator.height * accumulator.width ? accumulator : current),
-    thumbnails[0]
-  ).url;
+type StatusListener = (status: DiscordPresenceStatus) => void;
+const statusListeners = new Set<StatusListener>();
+let activeInstance: DiscordPresence | null = null;
+
+/** The instance application.ts created, for the IPC handlers in src/main/ipc/integrations-ipc.ts. */
+export function getDiscordPresence(): DiscordPresence | null {
+  return activeInstance;
 }
 
-function getSmallImageKey(state: PlaybackState) {
-  // Developer Note:
-  // You can add "-invert" to the end of the image key to invert (Black with White Border)
-  switch (state) {
-    case PlaybackState.Playing: {
-      return "play-border";
-    }
-    default: {
-      return "pause-border";
-    }
-  }
+/** Subscribe to status changes of the Discord presence. Returns an unsubscribe function. */
+export function onDiscordPresenceStatus(listener: StatusListener): () => void {
+  statusListeners.add(listener);
+  return () => statusListeners.delete(listener);
 }
 
-function getSmallImageText(state: PlaybackState) {
-  switch (state) {
-    case PlaybackState.Playing: {
-      return "Playing";
-    }
-    default: {
-      return "Paused";
-    }
-  }
+function displayType(value: unknown): DiscordActivityStatusDisplayType {
+  return value === 0 || value === 1 || value === 2 ? value : DiscordActivityStatusDisplayType.State;
 }
 
-function stringLimit(str: string, limit: number, minimum: number) {
-  if (str.length > limit) {
-    return str.substring(0, limit - 3).trim() + "...";
-  }
-  if (str.length < minimum) {
-    return str.padEnd(minimum, "​"); // There's a zero width space here
-  }
-  return str;
+/** The user's override (integrations.discordClientId) if valid, else the id built into the app. */
+export function resolveDiscordClientId(override: unknown): string {
+  const value = typeof override === "string" ? override.trim() : "";
+  return isDiscordApplicationId(value) ? value : DISCORD_CLIENT_ID;
 }
 
 export default class DiscordPresence implements IIntegration {
-  private memoryStore: MemoryStore<MemoryStoreSchema>;
-
-  private discordClient: DiscordClient = null;
+  private memoryStore: MemoryStore<MemoryStoreSchema> | null = null;
+  private client: DiscordClient | null = null;
   private enabled = false;
-  private ready = false;
-  private showPlaybackButton = true;
-  private activityDisplay = 1;
-  private activityCleared = true;
-  private activityDebounceTimeout: NodeJS.Timeout | null = null;
-  private pauseTimeout: string | number | NodeJS.Timeout = null;
-  private connectionRetryTimeout: NodeJS.Timeout | null = null;
-  private stateCallback: (event: PlayerSnapshot) => void = null;
-
-  private playbackState: PlaybackState | null = null;
-  private track: Track | null = null;
-  /** Seconds. */
-  private progress: number | null = null;
-
-  private connectionRetries: number = 0;
+  private status: DiscordPresenceStatus = "disabled";
+  private options: PresenceOptions = { showButton: true, displayType: DiscordActivityStatusDisplayType.State, showPaused: false };
   private clientIdOverride = "";
+  private retries = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private snapshot: PlayerSnapshot | null = null;
+  private lastActivity: DiscordActivity | null = null;
+  private testTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly throttle = new ActivityThrottle<DiscordActivity | null>(activity => this.send(activity), CLEARED);
+  private readonly stateCallback = (snapshot: PlayerSnapshot) => this.playerStateChanged(snapshot);
+  private listening = false;
 
-  /** The user's override (integrations.discordClientId) if valid, else the id built into the app. */
+  constructor() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    activeInstance = this;
+  }
+
   private get clientId(): string {
-    return isDiscordApplicationId(this.clientIdOverride) ? this.clientIdOverride : DISCORD_CLIENT_ID;
+    return resolveDiscordClientId(this.clientIdOverride);
   }
 
-  private UpdateActivity() {
-    if (this.activityDebounceTimeout) return;
-    this.activityDebounceTimeout = setTimeout(() => {
-      this.activityDebounceTimeout = null;
-      if (!this.enabled || !this.ready || !this.discordClient) {
-        return;
+  public getStatus(): DiscordPresenceStatus {
+    return this.status;
+  }
+
+  private setStatus(status: DiscordPresenceStatus): void {
+    if (this.status === status) return;
+    this.status = status;
+    this.memoryStore?.set("discordPresenceConnectionFailed", status === "not-running" || status === "invalid-client-id");
+    for (const listener of statusListeners) {
+      try {
+        listener(status);
+      } catch (error) {
+        log.warn("Discord status listener failed", error);
       }
-      if (!this.track) {
-        this.clearActivity();
-        return;
-      }
-      const { title, artists, album, uri, artwork, artworkUrl, durationMs } = this.track;
-      const thumbnail = getHighestResThumbnail(artwork ?? []) || artworkUrl || "";
-      const playing = this.playbackState === PlaybackState.Playing;
-      const albumLink = this.track.albumId ? spotifyWebLink(`spotify:album:${this.track.albumId}`) : null;
-      this.discordClient.setActivity({
-        type: DiscordActivityType.Listening,
-        status_display_type: this.activityDisplay,
-        details: stringLimit(title ?? "", 128, 2),
-        details_url: spotifyWebLink(uri) ?? undefined,
-        state: stringLimit(artists?.join(", ") ?? "", 128, 2),
-        timestamps: {
-          start: playing ? Date.now() - this.progress * 1000 : undefined,
-          end: playing ? Date.now() + (durationMs / 1000 - this.progress) * 1000 : undefined
-        },
-        assets: {
-          large_image: thumbnail && thumbnail.length <= 256 ? thumbnail : "spotlight-logo",
-          large_text: album ? stringLimit(album, 128, 2) : undefined,
-          large_url: albumLink ?? undefined,
-          small_image: getSmallImageKey(this.playbackState),
-          small_text: getSmallImageText(this.playbackState)
-        },
-        instance: false,
-        buttons:
-          this.showPlaybackButton && spotifyWebLink(uri)
-            ? [
-                {
-                  label: "Listen on Spotify",
-                  url: spotifyWebLink(uri)
-                }
-              ]
-            : []
-      });
-      this.activityCleared = false;
-    }, 1000);
-  }
-
-  private clearActivity(): void {
-    if (!this.ready || !this.discordClient || this.activityCleared) return;
-    this.discordClient.clearActivity();
-    this.activityCleared = true;
-  }
-
-  private playerStateChanged(state: PlayerSnapshot) {
-    if (!this.ready) return;
-
-    const { track, progressMs, state: playbackState } = state;
-    if (!track) {
-      this.track = null;
-      this.clearActivity();
-      return;
-    }
-    const oldState = this.playbackState ?? null;
-    const oldUri = this.track?.uri ?? null;
-    const oldProgress = this.progress ?? null;
-    const metadataChanged = this.track?.title !== track.title || this.track?.artworkUrl !== track.artworkUrl;
-    this.playbackState = playbackState;
-    this.track = track;
-    this.progress = Math.floor(progressMs / 1000);
-    if (
-      metadataChanged ||
-      oldState !== this.playbackState ||
-      oldUri !== track.uri ||
-      Math.abs(this.progress - oldProgress) > 1 ||
-      oldProgress > this.progress
-    ) {
-      this.UpdateActivity();
-    }
-
-    if (playbackState === PlaybackState.Playing) {
-      clearTimeout(this.pauseTimeout);
-      this.pauseTimeout = null;
-    } else if (oldState !== playbackState || oldUri !== track.uri) {
-      clearTimeout(this.pauseTimeout);
-      this.pauseTimeout = setTimeout(() => {
-        this.clearActivity();
-        this.pauseTimeout = null;
-      }, 30 * 1000);
     }
   }
 
-  public provide(memoryStore: MemoryStore<MemoryStoreSchema>, showPlaybackButton = true, activityDisplay = 1, clientIdOverride = ""): void {
+  /**
+   * @param showButton integrations.discordShowPlaybackButton
+   * @param activityDisplay integrations.discordActivityDisplay (0 app name, 1 artists, 2 title)
+   * @param clientIdOverride integrations.discordClientId
+   * @param showPaused integrations.discordShowPaused
+   */
+  public provide(memoryStore: MemoryStore<MemoryStoreSchema>, showButton = true, activityDisplay = 1, clientIdOverride = "", showPaused = false): void {
     this.memoryStore = memoryStore;
     const previousClientId = this.clientId;
     this.clientIdOverride = typeof clientIdOverride === "string" ? clientIdOverride.trim() : "";
+    this.options = { showButton: showButton !== false, displayType: displayType(activityDisplay), showPaused: showPaused === true };
     if (this.enabled && this.clientId !== previousClientId) {
       // Activities belong to one application. Reconnect as the new one.
       log.info("Discord application id changed, reconnecting");
       this.disable();
       this.enable();
+      return;
     }
-    const display = [0, 1, 2].includes(activityDisplay) ? activityDisplay : 1;
-    if (this.showPlaybackButton !== showPlaybackButton || this.activityDisplay !== display) {
-      this.showPlaybackButton = showPlaybackButton;
-      this.activityDisplay = display;
-      if (this.ready && !this.activityCleared) this.UpdateActivity();
-    }
-  }
-
-  private retryDiscordConnection() {
-    if (!this.enabled || this.connectionRetryTimeout) return;
-    this.connectionRetries = Math.min(this.connectionRetries + 1, 5);
-    const delay = Math.min(5_000 * 2 ** (this.connectionRetries - 1), 60_000);
-    this.memoryStore.set("discordPresenceConnectionFailed", true);
-    this.connectionRetryTimeout = setTimeout(() => {
-      this.connectionRetryTimeout = null;
-      if (!this.enabled || !this.discordClient) return;
-      this.discordClient.connect().catch(() => this.retryDiscordConnection());
-    }, delay);
-    this.connectionRetryTimeout.unref();
+    this.refresh();
   }
 
   public enable(): void {
     this.enabled = true;
-    if (this.discordClient) return;
-    const clientId = this.clientId;
-    if (!clientId) {
+    if (!this.listening) {
+      playerStateStore.addEventListener(this.stateCallback);
+      this.listening = true;
+    }
+    this.snapshot = playerStateStore.getState();
+    if (this.client) return;
+    if (!this.clientId) {
       log.info("Discord presence has no application id configured");
+      this.setStatus("no-client-id");
       return;
     }
-    this.discordClient = new DiscordClient(clientId);
-
-    this.discordClient.on("connect", () => {
-      if (!this.enabled) return;
-      clearTimeout(this.connectionRetryTimeout);
-      this.connectionRetryTimeout = null;
-      this.ready = true;
-      this.connectionRetries = 0;
-      this.track = null;
-      this.playbackState = null;
-      this.activityCleared = true;
-      this.memoryStore.set("discordPresenceConnectionFailed", false);
-      this.playerStateChanged(playerStateStore.getState());
-    });
-    this.discordClient.on("close", () => {
-      log.info("Discord connection closed");
-      this.ready = false;
-      this.retryDiscordConnection();
-    });
-    this.discordClient.connect().catch(() => this.retryDiscordConnection());
-    this.stateCallback = event => {
-      this.playerStateChanged(event);
-    };
-
-    playerStateStore.addEventListener(this.stateCallback);
+    this.client = this.createClient(this.clientId);
+    this.setStatus("connecting");
+    this.connect();
   }
 
   public disable(): void {
     this.enabled = false;
-    this.connectionRetries = 0;
-    this.memoryStore.set("discordPresenceConnectionFailed", false);
-
-    clearTimeout(this.activityDebounceTimeout);
-    clearTimeout(this.pauseTimeout);
-    clearTimeout(this.connectionRetryTimeout);
-    this.activityDebounceTimeout = this.pauseTimeout = this.connectionRetryTimeout = null;
-
-    if (this.stateCallback) {
+    this.retries = 0;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.testTimer) clearTimeout(this.testTimer);
+    this.retryTimer = this.testTimer = null;
+    this.throttle.cancel();
+    this.lastActivity = null;
+    if (this.listening) {
       playerStateStore.removeEventListener(this.stateCallback);
+      this.listening = false;
+    }
+    // Closing the pipe removes the activity on Discord's side.
+    this.client?.destroy();
+    this.client = null;
+    this.setStatus("disabled");
+  }
+
+  private createClient(clientId: string): DiscordClient {
+    const client = new DiscordClient(clientId);
+    client.on("ready", () => {
+      if (client !== this.client) return;
+      log.info("Discord presence connected");
+      this.retries = 0;
+      this.setStatus("connected");
+      // A new connection shows nothing until we send an activity.
+      this.throttle.reset();
+      this.lastActivity = null;
+      this.snapshot = playerStateStore.getState();
+      this.refresh();
+    });
+    client.on("close", (reason: DiscordCloseReason | null) => {
+      if (client !== this.client) return;
+      log.info("Discord connection closed", reason?.code ?? "");
+      this.throttle.cancel();
+      this.scheduleRetry(reason?.code === DISCORD_INVALID_CLIENT_ID);
+    });
+    client.on("activityError", (reason: DiscordCloseReason) => {
+      log.warn("Discord rejected the activity", reason.code, reason.message);
+    });
+    return client;
+  }
+
+  private connect(): void {
+    const client = this.client;
+    if (!client) return;
+    client.connect().catch(error => {
+      if (client !== this.client || !this.enabled) return;
+      const invalid = error instanceof DiscordRpcError && error.code === DISCORD_INVALID_CLIENT_ID;
+      if (invalid) log.warn("Discord rejected the application id", this.clientId);
+      this.scheduleRetry(invalid);
+    });
+  }
+
+  private scheduleRetry(invalidClientId: boolean): void {
+    if (!this.enabled || this.retryTimer) return;
+    this.setStatus(invalidClientId ? "invalid-client-id" : "not-running");
+    const delay = invalidClientId ? RETRY_INVALID_ID_MS : Math.min(RETRY_MIN_MS * 2 ** this.retries, RETRY_MAX_MS);
+    this.retries = Math.min(this.retries + 1, 10);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.connect();
+    }, delay);
+    (this.retryTimer as { unref?: () => void }).unref?.();
+  }
+
+  /** Reconnect now (the settings window's Retry button), without waiting for the backoff. */
+  public retryNow(): void {
+    if (!this.enabled || !this.client || this.client.isReady) return;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    this.retries = 0;
+    this.setStatus("connecting");
+    this.connect();
+  }
+
+  private playerStateChanged(snapshot: PlayerSnapshot): void {
+    this.snapshot = snapshot;
+    this.refresh();
+  }
+
+  private refresh(): void {
+    if (!this.enabled || !this.client?.isReady || this.testTimer) return;
+    const activity = stabilizeTimestamps(this.lastActivity, buildActivity(this.snapshot, this.options, Date.now()));
+    this.lastActivity = activity;
+    this.throttle.push(activity, activity ? JSON.stringify(activity) : CLEARED);
+  }
+
+  private send(activity: DiscordActivity | null): boolean {
+    const client = this.client;
+    if (!client?.isReady) return false;
+    return activity ? client.setActivity(activity) : client.clearActivity();
+  }
+
+  /**
+   * Show a sample activity for 10 seconds, then the real one again. Works while the integration is
+   * off too, with a short-lived connection.
+   */
+  public async testPresence(clientIdOverride: string = this.clientIdOverride): Promise<DiscordTestResult> {
+    if (this.enabled) {
+      if (!this.client) return { ok: false, status: this.status };
+      if (!this.client.isReady) return { ok: false, status: this.status === "connecting" ? "not-running" : this.status };
+      if (this.testTimer) clearTimeout(this.testTimer);
+      const sample = testActivity(Date.now(), TEST_PRESENCE_MS);
+      this.throttle.push(sample, JSON.stringify(sample));
+      this.testTimer = setTimeout(() => {
+        this.testTimer = null;
+        this.lastActivity = null;
+        this.refresh();
+      }, TEST_PRESENCE_MS);
+      return { ok: true };
     }
 
-    if (!this.discordClient) return;
-    this.ready = false;
-    this.discordClient.destroy();
-    this.discordClient = null;
+    const clientId = resolveDiscordClientId(clientIdOverride);
+    if (!clientId) return { ok: false, status: "no-client-id" };
+    const client = new DiscordClient(clientId);
+    client.on("close", () => client.destroy());
+    try {
+      await client.connect();
+    } catch (error) {
+      client.destroy();
+      return { ok: false, status: error instanceof DiscordRpcError && error.code === DISCORD_INVALID_CLIENT_ID ? "invalid-client-id" : "not-running" };
+    }
+    client.setActivity(testActivity(Date.now(), TEST_PRESENCE_MS));
+    setTimeout(() => {
+      client.clearActivity();
+      client.destroy();
+    }, TEST_PRESENCE_MS);
+    return { ok: true };
   }
 }

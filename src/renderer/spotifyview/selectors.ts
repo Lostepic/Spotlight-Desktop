@@ -11,23 +11,33 @@
 export const selectors = {
   // Player bar ------------------------------------------------------------------------------
   nowPlayingBar: ['[data-testid="now-playing-bar"]', "footer[data-testurl]", "footer"],
-  nowPlayingWidget: ['[data-testid="now-playing-widget"]', '[data-testid="now-playing-bar"] [aria-label^="Now playing"]'],
+  // "now-playing-widget-v2" since late 2026; the prefix selector also matches the older "now-playing-widget".
+  nowPlayingWidget: [
+    '[data-testid="now-playing-widget-v2"]',
+    '[data-testid="now-playing-widget"]',
+    '[data-testid="now-playing-bar"] [role="region"][aria-label]'
+  ],
+  // The title link points at the album (/album/<id>), older markup used ?highlight=spotify:track:<id>
+  // or /track/<id>. The track URI itself comes from track-identity.ts.
   trackTitleLink: [
-    '[data-testid="now-playing-widget"] [data-testid="context-item-link"]',
-    '[data-testid="now-playing-widget"] a[href*="highlight=spotify"]',
-    '[data-testid="now-playing-widget"] a[href^="/track/"]',
-    '[data-testid="now-playing-widget"] a[href^="/episode/"]',
-    '[data-testid="now-playing-widget"] a[href^="/album/"]'
+    '[data-testid^="now-playing-widget"] [data-testid="context-item-link"]',
+    '[data-testid^="now-playing-widget"] a[href*="highlight=spotify"]',
+    '[data-testid^="now-playing-widget"] a[href^="/track/"]',
+    '[data-testid^="now-playing-widget"] a[href^="/episode/"]',
+    '[data-testid^="now-playing-widget"] a[href^="/album/"]'
   ],
   trackArtistLinks: [
-    '[data-testid="now-playing-widget"] [data-testid="context-item-info-artist"]',
-    '[data-testid="now-playing-widget"] a[href^="/artist/"]',
-    '[data-testid="now-playing-widget"] a[href^="/show/"]'
+    '[data-testid="now-playing-widget-v2-byline"] a[href^="/artist/"]',
+    '[data-testid="now-playing-widget-v2-byline"] a[href^="/show/"]',
+    '[data-testid^="now-playing-widget"] [data-testid="context-item-info-artist"]',
+    '[data-testid^="now-playing-widget"] a[href^="/artist/"]',
+    '[data-testid^="now-playing-widget"] a[href^="/show/"]'
   ],
-  trackArtwork: ['[data-testid="now-playing-widget"] img[data-testid="cover-art-image"]', '[data-testid="now-playing-widget"] img'],
+  trackArtwork: ['[data-testid^="now-playing-widget"] img[data-testid="cover-art-image"]', '[data-testid^="now-playing-widget"] img'],
+  // v2 has no testid on the like button; it is the widget's only button with aria-checked.
   likeButton: [
-    '[data-testid="now-playing-widget"] button[data-testid="add-button"]',
-    '[data-testid="now-playing-widget"] button[aria-checked]',
+    '[data-testid^="now-playing-widget"] button[data-testid="add-button"]',
+    '[data-testid^="now-playing-widget"] button[aria-checked]',
     '[data-testid="now-playing-bar"] button[data-testid="add-button"]'
   ],
   playPauseButton: [
@@ -37,7 +47,13 @@ export const selectors = {
   ],
   nextButton: ['[data-testid="control-button-skip-forward"]', '[data-testid="now-playing-bar"] button[aria-label="Next"]'],
   previousButton: ['[data-testid="control-button-skip-back"]', '[data-testid="now-playing-bar"] button[aria-label="Previous"]'],
-  shuffleButton: ['[data-testid="control-button-shuffle"]', '[data-testid="now-playing-bar"] button[aria-label*="huffle"]'],
+  // The shuffle button has no testid ("Enable Shuffle for <context>"); structurally it is the button
+  // right before Previous in general-controls, which also works with localized labels.
+  shuffleButton: [
+    '[data-testid="control-button-shuffle"]',
+    '[data-testid="now-playing-bar"] button[aria-label*="huffle"]',
+    '[data-testid="general-controls"] button:not([data-testid]):has(+ [data-testid="control-button-skip-back"])'
+  ],
   repeatButton: ['[data-testid="control-button-repeat"]', '[data-testid="now-playing-bar"] button[aria-label*="epeat"]'],
   position: ['[data-testid="playback-position"]'],
   duration: ['[data-testid="playback-duration"]'],
@@ -51,6 +67,8 @@ export const selectors = {
   volumeSlider: ['[data-testid="volume-bar"] [data-testid="progress-bar"]', '[data-testid="volume-bar"] [data-testid="progress-bar-background"]'],
   muteButton: ['[data-testid="volume-bar-toggle-mute-button"]', '[data-testid="volume-bar"] button'],
   queueButton: ['[data-testid="control-button-queue"]', 'button[aria-label="Queue"]'],
+  // "Playing on <device>" shown when the web player is remote-controlling another Spotify Connect device.
+  remoteDeviceBanner: ['[data-testid="now-playing-bar"] button[data-encore-id="textLink"] span[aria-live]'],
 
   // Queue panel / page -------------------------------------------------------------------------
   queueContainer: [
@@ -102,7 +120,8 @@ const optional = new Set<SelectorName>([
   "volumeInput",
   "volumeSlider",
   "position",
-  "duration"
+  "duration",
+  "remoteDeviceBanner"
 ]);
 
 /**
@@ -127,6 +146,7 @@ export const SELECTOR_SET_NAMES = Object.keys(selectors) as SelectorName[];
 
 type MissReporter = (name: SelectorName) => void;
 let reportMiss: MissReporter = () => undefined;
+let missGate: (name: SelectorName) => boolean = () => true;
 const lastMiss = new Map<SelectorName, number>();
 const MISS_REPORT_INTERVAL = 60_000;
 
@@ -135,12 +155,25 @@ export function setMissReporter(reporter: MissReporter): void {
   reportMiss = reporter;
 }
 
+/**
+ * Install a check that decides whether a miss is worth reporting right now. The preload only lets
+ * misses through once the player bar has rendered, so page loads do not produce false alarms.
+ */
+export function setMissGate(gate: (name: SelectorName) => boolean): void {
+  missGate = gate;
+}
+
 function missed(name: SelectorName, report: boolean): void {
   if (report && !optional.has(name)) reportMissing(name);
 }
 
 /** Reports a selector set that should have matched (also for optional sets). Rate-limited per name. */
 export function reportMissing(name: SelectorName): void {
+  try {
+    if (!missGate(name)) return;
+  } catch {
+    return;
+  }
   const now = Date.now();
   if (now - (lastMiss.get(name) ?? 0) < MISS_REPORT_INTERVAL) return;
   lastMiss.set(name, now);

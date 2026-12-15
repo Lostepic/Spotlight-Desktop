@@ -1,0 +1,231 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "cloud.aaran.spotlight",
+  "Name": "Spotlight",
+  "Version": "0.1.0.0",
+  "Author": "AaranCloud",
+  "Description": "Control Spotlight Desktop from your Stream Deck: play, pause, skip, like, shuffle, repeat, volume, live album art and a Stream Deck + dial. Talks to Spotlight's local companion server on this computer only.",
+  "Category": "Spotlight",
+  "CategoryIcon": "imgs/plugin/category",
+  "Icon": "imgs/plugin/marketplace",
+  "CodePath": "bin/plugin.js",
+  "PropertyInspectorPath": "ui/spotlight.html",
+  "DefaultWindowSize": [
+    500,
+    650
+  ],
+  "Nodejs": {
+    "Version": "24"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    },
+    {
+      "Platform": "mac",
+      "MinimumVersion": "13"
+    }
+  ],
+  "SDKVersion": 3,
+  "Software": {
+    "MinimumVersion": "7.1"
+  },
+  "Actions": [
+    {
+      "UUID": "cloud.aaran.spotlight.playpause",
+      "Name": "Play / Pause",
+      "Icon": "imgs/actions/playPause",
+      "Tooltip": "Plays or pauses. Shows the album art.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/playPause-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.next",
+      "Name": "Next",
+      "Icon": "imgs/actions/next",
+      "Tooltip": "Skips to the next track.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/next-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.previous",
+      "Name": "Previous",
+      "Icon": "imgs/actions/previous",
+      "Tooltip": "Goes back to the previous track.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/previous-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.like",
+      "Name": "Like",
+      "Icon": "imgs/actions/like",
+      "Tooltip": "Saves the current track to Liked Songs, or removes it. Shows whether it is liked.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/like-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.shuffle",
+      "Name": "Shuffle",
+      "Icon": "imgs/actions/shuffle",
+      "Tooltip": "Turns shuffle on or off.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/shuffle-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.repeat",
+      "Name": "Repeat",
+      "Icon": "imgs/actions/repeat",
+      "Tooltip": "Cycles repeat: off, all, one track.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/repeat-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.volumeup",
+      "Name": "Volume Up",
+      "Icon": "imgs/actions/volumeUp",
+      "Tooltip": "Raises the volume.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/volumeUp-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.volumedown",
+      "Name": "Volume Down",
+      "Icon": "imgs/actions/volumeDown",
+      "Tooltip": "Lowers the volume.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/volumeDown-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.mute",
+      "Name": "Mute",
+      "Icon": "imgs/actions/mute",
+      "Tooltip": "Mutes or unmutes.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/mute-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.nowplaying",
+      "Name": "Now Playing",
+      "Icon": "imgs/actions/nowPlaying",
+      "Tooltip": "Album art with the scrolling title. Press to play or pause.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/nowPlaying-key",
+          "ShowTitle": false
+        }
+      ],
+      "SupportedInMultiActions": true,
+      "UserTitleEnabled": false
+    },
+    {
+      "UUID": "cloud.aaran.spotlight.dial",
+      "Name": "Now Playing Dial",
+      "Icon": "imgs/actions/dial",
+      "Tooltip": "Rotate for volume, press and rotate to seek, press or tap to play or pause, long-touch for the next track.",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "imgs/actions/dial-key"
+        }
+      ],
+      "Encoder": {
+        "layout": "layouts/now-playing.json",
+        "Icon": "imgs/actions/dial",
+        "TriggerDescription": {
+          "Rotate": "Volume (press and rotate: seek)",
+          "Push": "Play / Pause",
+          "Touch": "Play / Pause",
+          "LongTouch": "Next track"
+        }
+      },
+      "UserTitleEnabled": false
+    }
+  ]
+}

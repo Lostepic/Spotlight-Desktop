@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.test-build/
+cloud.aaran.spotlight.sdPlugin/bin/
+cloud.aaran.spotlight.sdPlugin/logs/

@@ -24,6 +24,9 @@ export const SPOTIFY_SCOPES = [
   "user-library-read",
   "user-library-modify",
   "playlist-read-private",
+  // Add the current song to one of your playlists (POST /playlists/{id}/items). Sessions signed in before 0.2.0 must sign in again.
+  "playlist-modify-private",
+  "playlist-modify-public",
   "user-read-recently-played",
   "user-top-read"
 ] as const;

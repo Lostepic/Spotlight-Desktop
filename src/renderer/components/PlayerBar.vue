@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { RepeatMode } from "~shared/playback";
 import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayCommand, type SmallDisplayPlayer } from "~shared/small-display";
+import SleepTimerChip from "./SleepTimerChip.vue";
 import { formatTime, useLiveProgress } from "./player-clock";
 
 // Desktop player bar (Connect mode main window) and, with `compact`, the always-on-top mini-player.
@@ -113,6 +114,7 @@ function wheelVolume(event: WheelEvent) {
           <button class="icon" aria-label="Leave mini-player" title="Leave mini-player" @click="emit('expand')">
             <span class="material-symbols-outlined" aria-hidden="true">open_in_full</span>
           </button>
+          <SleepTimerChip :idle-button="false" />
         </template>
       </div>
       <div class="seek">
@@ -143,6 +145,7 @@ function wheelVolume(event: WheelEvent) {
           ><small>{{ badge.hint }}</small></span
         >
       </button>
+      <SleepTimerChip />
       <button class="icon" aria-label="Up Next" :aria-pressed="queueOpen" @click="emit('queue')">
         <span class="material-symbols-outlined" aria-hidden="true">queue_music</span>
       </button>

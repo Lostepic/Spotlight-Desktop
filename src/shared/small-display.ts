@@ -37,6 +37,8 @@ export type SmallDisplayPresentation = {
   compact: boolean;
   /** Tint the accent colours from the current album artwork. */
   artworkTint: boolean;
+  /** ambient.idleMinutes: show the idle clock after this many minutes without playback (0 = off). Absent = default. */
+  ambientIdleMinutes?: number;
 };
 export type SmallDisplayBrowsePage = BrowsePage;
 // The desktop shell reserves these same CSS pixels around the player view.

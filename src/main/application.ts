@@ -22,6 +22,7 @@ import {
 import Conf from "conf";
 import log from "electron-log";
 import path from "path";
+import { setMaxListeners } from "events";
 import { installedWindowsApp } from "./windows-install";
 import { createUpdater } from "./updates";
 import { externalPlayerLink, isPlayerPage, PLAYER_HOME_URL, playerNavigation, playerViewSettings, redactDiagnosticURLs, spotifyWebLink } from "./music-access";
@@ -48,6 +49,11 @@ import { registerPlaybackIpc } from "./ipc/playback-ipc";
 import { registerSettingsIpc } from "./ipc/settings-ipc";
 import { registerIntegrationsIpc } from "./ipc/integrations-ipc";
 import { registerConnectIpc } from "./ipc/connect-ipc";
+import { registerLyricsIpc } from "./lyrics";
+import { getHistoryService, registerHistoryIpc } from "./history";
+import { getSleepTimer, registerSleepTimerIpc } from "./sleep-timer";
+import { registerPlaylistToolsIpc } from "./playlist-tools";
+import { isPaletteShortcut } from "../shared/palette";
 
 // Set by Forge's Vite plugin during development.
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
@@ -194,6 +200,14 @@ let lastUrl = "";
 let playerViewLoadTimeout: NodeJS.Timeout | null = null;
 let playerViewBoundsUpdateScheduled = false;
 let playerViewAttached = false;
+/** Full-window overlays (command palette, ambient mode) open in the main window; the player view is hidden while > 0. */
+let mainOverlayCount = 0;
+/**
+ * Web desktop layout reported by the main window: the left navigation rail and an optional right-hand panel
+ * (lyrics) are drawn by the main renderer, so the player view is inset by them. `hidden` while a Spotlight
+ * panel (Stats, Lyrics full view) replaces the web player.
+ */
+let webLayout = { left: 0, right: 0, hidden: false };
 
 // Single Instances Lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -339,6 +353,7 @@ const defaultSettings: StoreSchema = {
     discordShowPlaybackButton: true,
     discordActivityDisplay: 1,
     discordClientId: "",
+    discordShowPaused: false,
     nowPlayingExportEnabled: false,
     listenBrainzEnabled: false,
     listenBrainzToken: null,
@@ -351,6 +366,18 @@ const defaultSettings: StoreSchema = {
     pluginManagerEnabled: false,
     pluginPermissionGrants: {},
     localTelemetryEnabled: false
+  },
+  lyrics: {
+    enabled: true
+  },
+  history: {
+    enabled: true
+  },
+  sleepTimer: {
+    fadeSeconds: 30
+  },
+  ambient: {
+    idleMinutes: 10
   },
   shortcuts: {
     playPause: "",
@@ -393,6 +420,10 @@ const store = new Conf<StoreSchema>({
     log.info(`Performing store migration from ${context.fromVersion} to ${context.toVersion}`);
   }
 });
+// Every feature area subscribes with store.onDidChange (one EventTarget "change" listener each); more than
+// Node's default of 10 is expected, not a leak.
+const storeEvents = (store as unknown as { events?: EventTarget }).events;
+if (storeEvents) setMaxListeners(32, storeEvents);
 lastUrl = store.get("state").lastUrl;
 
 //#region   Application context + playback
@@ -514,7 +545,8 @@ store.onDidAnyChange(async (newState, oldState) => {
       memoryStore,
       newState.integrations.discordShowPlaybackButton ?? true,
       newState.integrations.discordActivityDisplay ?? 1,
-      newState.integrations.discordClientId ?? ""
+      newState.integrations.discordClientId ?? "",
+      newState.integrations.discordShowPaused ?? false
     );
   }
   if (newState.integrations.discordPresenceEnabled && !oldState.integrations.discordPresenceEnabled) {
@@ -918,6 +950,16 @@ const createPlayerView = (): void => {
     }
   });
   playerView.webContents.on("before-input-event", handleMainWindowInput);
+  // Ctrl/Cmd+K opens Spotlight's command palette instead of the web player's own search shortcut
+  // (the palette offers "Search for …", which runs that search in the player).
+  playerView.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isAutoRepeat) return;
+    if (!isPaletteShortcut({ key: input.key, ctrlKey: input.control, metaKey: input.meta, shiftKey: input.shift, altKey: input.alt }, isDarwin)) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    event.preventDefault();
+    mainWindow.webContents.focus();
+    mainWindow.webContents.send("palette:open");
+  });
   playerView.webContents.on("render-process-gone", (_event, details) => {
     if (view !== playerView || applicationQuitting || !mainWindow || mainWindow.isDestroyed()) return;
     log.warn("Player renderer stopped", details.reason, details.exitCode);
@@ -1058,13 +1100,16 @@ function updatePlayerViewBounds(): void {
   const small = store.get("appearance.smallDisplayMode") === true;
   // The compact mini-player is drawn by the main window renderer; the web player keeps playing hidden.
   const compact = !small && store.get("appearance.compactMode") === true;
-  playerView.setVisible(!compact && (!small || smallDisplay.isBrowsing));
+  const desktop = !compact && !small;
+  playerView.setVisible(!compact && (!small || smallDisplay.isBrowsing) && mainOverlayCount === 0 && !(desktop && webLayout.hidden));
   const browsing = small && smallDisplay.isBrowsing;
   const titleBarHeight = (mainWindow.isFullScreen() ? 0 : 36) + (browsing ? SMALL_DISPLAY_SEARCH_HEIGHT : 0);
+  const left = desktop ? Math.min(webLayout.left, Math.floor(width / 3)) : 0;
+  const right = desktop ? Math.min(webLayout.right, Math.floor(width / 2)) : 0;
   playerView.setBounds({
-    x: 0,
+    x: left,
     y: titleBarHeight,
-    width,
+    width: Math.max(0, width - left - right),
     height: Math.max(0, height - titleBarHeight - (browsing ? SMALL_DISPLAY_TABS_HEIGHT : 0))
   });
 }
@@ -1288,6 +1333,10 @@ const createMainWindow = (): void => {
   mainWindow.once("ready-to-show", presentMainWindow);
   mainWindow.webContents.on("did-finish-load", () => {
     clearTimeout(startupTimeout);
+    // A reloaded renderer starts without overlays or Spotlight panels.
+    mainOverlayCount = 0;
+    webLayout = { left: 0, right: 0, hidden: false };
+    schedulePlayerViewBoundsUpdate();
     smallDisplay.sendPresentation();
     smallDisplay.publishState(true);
     presentMainWindow();
@@ -1380,9 +1429,31 @@ function registerPlayerViewIpc(): void {
 
     if (context === "main") {
       if (playerView.webContents.isFocused()) mainWindow.webContents.focus();
-    } else if (!(store.get("appearance.smallDisplayMode") && !smallDisplay.isBrowsing)) {
+    } else if (!(store.get("appearance.smallDisplayMode") && !smallDisplay.isBrowsing) && mainOverlayCount === 0 && !webLayout.hidden) {
       if (mainWindow.webContents.isFocused()) playerView.webContents.focus();
     }
+  });
+
+  // Command palette / ambient mode: hide the native player view while a full-window overlay is open,
+  // otherwise it is drawn above the overlay. Both overlays can be open at once, hence a count.
+  ipcMain.on("palette:setOverlay", (event, open: unknown) => {
+    if (!senderIs(event, "main") || typeof open !== "boolean") return;
+    const before = mainOverlayCount;
+    mainOverlayCount = Math.max(0, Math.min(8, mainOverlayCount + (open ? 1 : -1)));
+    if (before === mainOverlayCount) return;
+    schedulePlayerViewBoundsUpdate();
+    if (mainOverlayCount === 0 && !webLayout.hidden && playerView && !playerView.webContents.isDestroyed() && mainWindow?.isFocused()) {
+      setImmediate(() => playerView?.webContents.focus());
+    }
+  });
+
+  // Web desktop layout: insets for the navigation rail / lyrics side panel, or hide the view behind a Spotlight panel.
+  ipcMain.on("mainWindow:setWebLayout", (event, layout: unknown) => {
+    if (!senderIs(event, "main") || !layout || typeof layout !== "object") return;
+    const { left, right, hidden } = layout as Record<string, unknown>;
+    const inset = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 800 ? value : 0);
+    webLayout = { left: inset(left), right: inset(right), hidden: hidden === true };
+    schedulePlayerViewBoundsUpdate();
   });
 
   ipcMain.on("playerView:navigateDefault", event => {
@@ -1513,6 +1584,10 @@ app.on("ready", async () => {
   registerPlaybackIpc(appContext);
   registerConnectIpc(appContext);
   registerIntegrationsIpc(appContext);
+  registerLyricsIpc(appContext);
+  registerHistoryIpc(appContext);
+  registerSleepTimerIpc(appContext);
+  registerPlaylistToolsIpc(appContext);
   smallDisplay.register();
   log.info("Setup IPC handlers");
 
@@ -1569,7 +1644,8 @@ app.on("ready", async () => {
       memoryStore,
       store.get("integrations.discordShowPlaybackButton") ?? true,
       store.get("integrations.discordActivityDisplay") ?? 1,
-      store.get("integrations.discordClientId") ?? ""
+      store.get("integrations.discordClientId") ?? "",
+      store.get("integrations.discordShowPaused") ?? false
     );
     discordPresence.enable();
     log.info("Integration enabled: Discord presence");
@@ -1582,6 +1658,13 @@ app.on("before-quit", () => {
   log.info("Application quitting\n\n");
   applicationQuitting = true;
   saveState();
+  // Write the play in progress to the listening history and stop a running sleep timer (restores the volume).
+  try {
+    getHistoryService()?.flushSync();
+  } catch (error) {
+    log.warn("Listening history could not be saved", error);
+  }
+  getSleepTimer()?.dispose();
   void playback.stop().catch(error => log.warn("Playback provider failed to stop", error));
 });
 

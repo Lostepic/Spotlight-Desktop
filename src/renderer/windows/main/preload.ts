@@ -6,7 +6,10 @@ import { WindowsEventArguments } from "~shared/types";
 import { MemoryStoreSchema } from "~shared/store/schema";
 import MemoryStore from "../../store-ipc/memory-store";
 import type { SmallDisplayPlayer, SmallDisplayPresentation, SmallDisplayCommand, SmallDisplayQueue, SmallDisplayBrowsePage } from "~shared/small-display";
-import type { BrowsePage, BrowseResult, PlaybackDevice, PlayerCommand, PlayerSnapshot } from "~shared/playback";
+import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlaybackProviderId, PlayerCommand, PlayerSnapshot } from "~shared/playback";
+import type { LyricsState } from "~shared/lyrics";
+import { createHistoryBridge } from "~shared/history";
+import type { PlaylistToolsResult, SleepTimerRequest, SleepTimerStatus } from "~shared/palette";
 
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
@@ -24,8 +27,37 @@ const api = {
     onState: (callback: (value: PlayerSnapshot) => void) => subscribe("playback:state", callback),
     search: (query: string): Promise<BrowseResult> => ipcRenderer.invoke("playback:search", query),
     browse: (page: BrowsePage): Promise<BrowseResult> => ipcRenderer.invoke("playback:browse", page),
-    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices")
+    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices"),
+    /** Switch between the built-in web player and Connect mode (command palette). */
+    setMode: (mode: PlaybackProviderId) => ipcRenderer.send("playback:setMode", mode)
   },
+  /** Synced lyrics from LRCLIB (src/main/lyrics). Seeking reuses playback.execute({ type: "seekTo" }). */
+  lyrics: {
+    get: (): Promise<LyricsState | null> => ipcRenderer.invoke("lyrics:get"),
+    refresh: () => ipcRenderer.send("lyrics:refresh"),
+    onUpdate: (callback: (value: LyricsState) => void) => subscribe("lyrics:update", callback)
+  },
+  /** Local listening history and stats (src/main/history). */
+  history: createHistoryBridge(ipcRenderer),
+  /** Sleep timer (src/main/sleep-timer.ts). */
+  sleepTimer: {
+    start: (request: SleepTimerRequest) => ipcRenderer.send("sleepTimer:start", request),
+    cancel: () => ipcRenderer.send("sleepTimer:cancel"),
+    getStatus: (): Promise<SleepTimerStatus> => ipcRenderer.invoke("sleepTimer:getStatus"),
+    onStatus: (callback: (value: SleepTimerStatus) => void) => subscribe("sleepTimer:status", callback)
+  },
+  /** Add the current song to one of your playlists (src/main/playlist-tools.ts, needs a Connect sign-in). */
+  playlists: {
+    listWritable: (): Promise<PlaylistToolsResult<MediaItem[]>> => ipcRenderer.invoke("playlists:listWritable"),
+    addCurrent: (playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>> => ipcRenderer.invoke("playlists:addCurrent", playlistUri)
+  },
+  /** Command palette plumbing: Ctrl/Cmd+K from the player view, and hiding the player view under overlays. */
+  palette: {
+    onOpen: (callback: () => void) => subscribe("palette:open", () => callback()),
+    setOverlay: (open: boolean) => ipcRenderer.send("palette:setOverlay", open)
+  },
+  /** Web desktop layout: insets of the player view (navigation rail, lyrics side panel) or hide it behind a Spotlight panel. */
+  setWebLayout: (layout: { left: number; right: number; hidden: boolean }) => ipcRenderer.send("mainWindow:setWebLayout", layout),
   smallDisplay: {
     sandboxed: process.sandboxed === true,
     getPresentation: (): Promise<SmallDisplayPresentation> => ipcRenderer.invoke("smallDisplay:getPresentation"),
@@ -49,7 +81,8 @@ const api = {
   /** Main-window appearance (handled in src/main/small-display.ts). */
   appearance: {
     chooseTheme: () => ipcRenderer.send("appearance:chooseTheme"),
-    setCompact: (compact: boolean) => ipcRenderer.send("appearance:setCompact", compact)
+    setCompact: (compact: boolean) => ipcRenderer.send("appearance:setCompact", compact),
+    setTheme: (themeId: number) => ipcRenderer.send("appearance:setTheme", themeId)
   },
   minimizeWindow: () => ipcRenderer.send("mainWindow:minimize"),
   maximizeWindow: () => ipcRenderer.send("mainWindow:maximize"),

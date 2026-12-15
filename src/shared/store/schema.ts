@@ -69,6 +69,8 @@ export type StoreSchema = {
     discordActivityDisplay: number;
     /** Discord application id override (digits). Empty uses DISCORD_CLIENT_ID from the build. */
     discordClientId: string;
+    /** Keep the Discord activity (marked Paused) while playback is paused instead of clearing it. */
+    discordShowPaused: boolean;
     nowPlayingExportEnabled: boolean;
     listenBrainzEnabled: boolean;
     listenBrainzToken: string | null;
@@ -85,6 +87,22 @@ export type StoreSchema = {
     pluginManagerEnabled: boolean;
     pluginPermissionGrants: Record<string, string[]>;
     localTelemetryEnabled: boolean;
+  };
+  lyrics: {
+    /** Look up synced lyrics on lrclib.net for the current song (title, artist, album and length are sent). */
+    enabled: boolean;
+  };
+  history: {
+    /** Record plays locally (userData/history) for listening stats. */
+    enabled: boolean;
+  };
+  sleepTimer: {
+    /** Fade the volume out over this many seconds before the sleep timer pauses (0-120). */
+    fadeSeconds: number;
+  };
+  ambient: {
+    /** Small Display: show the idle clock after this many minutes without playback (0 = off, max 240). */
+    idleMinutes: number;
   };
   shortcuts: {
     playPause: string;
@@ -134,7 +152,7 @@ export type AudioOutputList = {
 };
 
 /** What the settings window may read. Secrets are replaced by has* flags. */
-export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts"> & {
+export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts" | "lyrics" | "history" | "sleepTimer" | "ambient"> & {
   connect: Omit<StoreSchema["connect"], "refreshToken"> & { hasRefreshToken: boolean };
   integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken" | "lastFmSessionKey" | "lastFmApiSecret"> & {
     hasListenBrainzToken: boolean;

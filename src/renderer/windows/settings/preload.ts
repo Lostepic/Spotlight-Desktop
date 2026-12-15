@@ -7,6 +7,8 @@ import type { AudioOutputList, ConnectStatus, HelpLinkId, MemoryStoreSchema, Set
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
 import type { LastFmSignInResult } from "~shared/integrations/lastfm";
 import type { PlaybackDevice } from "~shared/playback";
+import type { DiscordPresenceStatus, DiscordTestResult } from "~shared/integrations/discord";
+import { createHistoryBridge } from "~shared/history";
 import { WindowsEventArguments } from "~shared/types";
 import MemoryStore from "../../store-ipc/memory-store";
 
@@ -42,6 +44,19 @@ const api = {
     cancelSignIn: () => ipcRenderer.send("lastFm:cancelSignIn"),
     signOut: (): Promise<boolean> => ipcRenderer.invoke("lastFm:signOut")
   },
+  /** Discord Rich Presence status and test (src/main/ipc/integrations-ipc.ts). */
+  discord: {
+    getStatus: (): Promise<DiscordPresenceStatus> => ipcRenderer.invoke("discord:getStatus"),
+    testPresence: (): Promise<DiscordTestResult> => ipcRenderer.invoke("discord:testPresence"),
+    retry: () => ipcRenderer.send("discord:retry"),
+    onStatusChanged: (callback: (status: DiscordPresenceStatus) => void) => {
+      const listener = (_event: unknown, status: DiscordPresenceStatus) => callback(status);
+      ipcRenderer.on("discord:statusChanged", listener);
+      return () => ipcRenderer.removeListener("discord:statusChanged", listener);
+    }
+  },
+  /** Listening history: summary, export and clear (src/main/history). */
+  history: createHistoryBridge(ipcRenderer),
   /** Spotify account for Connect mode (src/main/ipc/connect-ipc.ts). */
   connect: {
     getStatus: (): Promise<ConnectStatus | null> => ipcRenderer.invoke("connect:getStatus"),

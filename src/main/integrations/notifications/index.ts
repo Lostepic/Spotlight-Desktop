@@ -22,6 +22,11 @@ function trackBody(track: Track): string {
   return track.album && track.kind !== "episode" ? `${artists}\n${track.album}` : artists;
 }
 
+/** Title + artists: the web player may publish the URI after the title (or not at all), which must not notify twice. */
+function trackKey(track: Track): string {
+  return `${track.title}\u0000${track.artists?.join(",") ?? ""}`;
+}
+
 export default class NowPlayingNotifications implements IIntegration {
   private isEnabled = false;
   private lastUri: string | null = null;
@@ -30,7 +35,7 @@ export default class NowPlayingNotifications implements IIntegration {
 
   private display(track: Track, image: Buffer | null) {
     // A late artwork download must not announce a track that is no longer playing.
-    if (!this.isEnabled || this.lastUri !== track.uri || !Notification.isSupported()) return;
+    if (!this.isEnabled || this.lastUri !== trackKey(track) || !Notification.isSupported()) return;
     const options: NotificationConstructorOptions = {
       title: track.title,
       body: trackBody(track),
@@ -57,8 +62,8 @@ export default class NowPlayingNotifications implements IIntegration {
     if (!this.isEnabled) return;
 
     const track = state.track;
-    if (!track?.uri || !track.title || state.state !== PlaybackState.Playing || this.lastUri === track.uri) return;
-    this.lastUri = track.uri;
+    if (!track?.title || state.state !== PlaybackState.Playing || this.lastUri === trackKey(track)) return;
+    this.lastUri = trackKey(track);
 
     const artwork = notificationArtwork(track);
     if (!artwork) {

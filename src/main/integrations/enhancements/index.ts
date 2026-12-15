@@ -20,7 +20,18 @@ type ScrobbleType = "playing_now" | "single";
 
 /** Spotify serves podcast episodes too. Scrobblers only take music, as Spotify's own Last.fm link does. */
 function scrobblable(track: Track | null): track is Track {
-  return !!track?.uri && !!track.title && !!track.artists?.length && track.kind !== "episode";
+  return !!track?.title && !!track.artists?.length && track.kind !== "episode" && !track.uri?.startsWith("spotify:episode:");
+}
+
+/**
+ * Identity of a play for the listening session. The built-in web player can publish a track's URI a
+ * moment after its title (or not at all when Spotify's markup changes), so plays are keyed by title and
+ * artists rather than by URI; a late URI must not start a new play.
+ */
+function sessionView(state: PlayerSnapshot): PlayerSnapshot {
+  const track = state.track;
+  if (!track?.title) return { ...state, track: null };
+  return { ...state, track: { ...track, uri: `meta:${track.title.trim().toLowerCase()}|${(track.artists ?? []).join(",").toLowerCase()}` } };
 }
 
 /** Now-playing export (OBS), ListenBrainz and Last.fm scrobbling, and local telemetry. Works with both playback providers. */
@@ -81,7 +92,7 @@ export default class Enhancements {
     const track = state.track;
     const uri = track?.uri ?? "";
     const progress = currentProgressMs(state) / 1000;
-    this.listeningSession.update(state);
+    this.listeningSession.update(sessionView(state));
     if (this.listenSequence !== this.listeningSession.sequence) {
       this.listenSequence = this.listeningSession.sequence;
       this.listenSubmitted = false;

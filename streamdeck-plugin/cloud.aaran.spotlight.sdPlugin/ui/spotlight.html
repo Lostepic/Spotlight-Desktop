@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src ws://127.0.0.1:* ws://localhost:*"
+    />
+    <title>Spotlight</title>
+    <link rel="stylesheet" href="spotlight.css" />
+  </head>
+  <body>
+    <section class="group">
+      <div class="row">
+        <span class="label">Status</span>
+        <span class="value"><span id="dot" class="dot"></span><span id="status">Waiting for the plugin...</span></span>
+      </div>
+      <div class="row" id="now-row" hidden>
+        <span class="label">Playing</span>
+        <span class="value small" id="now"></span>
+      </div>
+      <div id="code-box" class="code-box" hidden>
+        <div class="small">Approve this code in Spotlight:</div>
+        <div id="code" class="code"></div>
+      </div>
+      <p id="message" class="message" hidden></p>
+      <div class="row">
+        <span class="label"></span>
+        <span class="value buttons">
+          <button id="pair" type="button">Pair</button>
+          <button id="retry" type="button">Retry</button>
+          <button id="forget" type="button" class="secondary">Forget</button>
+        </span>
+      </div>
+      <p class="hint small">
+        Pairing: in Spotlight open Settings &gt; Integrations, turn on the companion server and
+        <em>Pair a Stream Deck or companion</em>, then press Pair here and approve the code.
+      </p>
+    </section>
+
+    <section class="group">
+      <div class="row">
+        <label class="label" for="host">Host</label>
+        <input class="value" id="host" type="text" value="127.0.0.1" spellcheck="false" />
+      </div>
+      <div class="row">
+        <label class="label" for="port">Port</label>
+        <input class="value" id="port" type="number" min="1" max="65535" value="9873" />
+      </div>
+      <div class="row">
+        <span class="label"></span>
+        <span class="value buttons"><button id="save" type="button">Save connection</button></span>
+      </div>
+      <p class="hint small">Spotlight only listens on this computer, so only 127.0.0.1, localhost and [::1] are accepted.</p>
+    </section>
+
+    <section class="group" id="volume-settings" hidden>
+      <div class="row">
+        <label class="label" for="step">Volume step</label>
+        <input class="value" id="step" type="number" min="1" max="25" placeholder="App default" />
+      </div>
+    </section>
+
+    <section class="group" id="dial-settings" hidden>
+      <div class="row">
+        <label class="label" for="volumeStep">Volume / tick</label>
+        <input class="value" id="volumeStep" type="number" min="1" max="10" placeholder="2" />
+      </div>
+      <div class="row">
+        <label class="label" for="seekStep">Seek / tick (s)</label>
+        <input class="value" id="seekStep" type="number" min="1" max="30" placeholder="5" />
+      </div>
+    </section>
+
+    <script src="spotlight.js"></script>
+  </body>
+</html>

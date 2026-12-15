@@ -14,11 +14,15 @@ import SmallDisplayQueue from "./SmallDisplayQueue.vue";
 import MediaResults from "./MediaResults.vue";
 import PlayerBar from "./PlayerBar.vue";
 import DevicePicker from "./DevicePicker.vue";
+import LyricsPanel from "./LyricsPanel.vue";
+import Stats from "./Stats.vue";
 
 // Main window in Connect mode: there is no web player view, so this is a native Now Playing,
-// Up Next, Home, Search and Library screen built from the Small Display components at desktop scale.
+// Up Next, Home, Search and Library screen built from the Small Display components at desktop scale,
+// plus Spotlight's own Lyrics (LRCLIB) and listening Stats views.
 
-type View = "now" | "queue" | "search" | BrowsePage;
+type ConnectView = "now" | "lyrics" | "queue" | "search" | "stats" | BrowsePage;
+type View = ConnectView;
 
 const props = defineProps<{ player: PlayerModel; state: PlayerSnapshot | null; status: ConnectStatus | undefined }>();
 const emit = defineEmits<{ command: [command: SmallDisplayCommand, value?: number | string] }>();
@@ -38,9 +42,15 @@ const signedIn = computed(() => props.status?.state === "signedIn");
 const badge = computed(() => deviceBadge(props.player));
 const queue = computed<QueuePage>(() => (props.state ? smallDisplayQueue(props.state, queuePageStart.value) : { items: [], start: 0, hasMore: false }));
 const navigation: { view: View; label: string; icon: string }[] = [
+  { view: "now", label: "Now Playing", icon: "graphic_eq" },
+  { view: "lyrics", label: "Lyrics", icon: "lyrics" },
+  { view: "queue", label: "Up Next", icon: "queue_music" }
+];
+const browseNavigation: { view: View; label: string; icon: string }[] = [
   { view: "home", label: "Home", icon: "home" },
   { view: "search", label: "Search", icon: "search" },
-  { view: "library", label: "Your Library", icon: "library_music" }
+  { view: "library", label: "Your Library", icon: "library_music" },
+  { view: "stats", label: "Your Stats", icon: "insights" }
 ];
 const activeResult = computed(() => {
   if (view.value === "search") return results.value.search ?? null;
@@ -129,6 +139,8 @@ watch(
     if (ready && !before && view.value === "home" && !results.value.home?.sections.length) view.value = "now";
   }
 );
+defineExpose({ open });
+
 onMounted(() => {
   void load("home");
   window.addEventListener("keydown", keydown);
@@ -147,11 +159,8 @@ onBeforeUnmount(() => {
           <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
         </button>
         <hr />
-        <button :aria-current="view === 'now' ? 'page' : undefined" @click="open('now')">
-          <span class="material-symbols-outlined" aria-hidden="true">graphic_eq</span>Now Playing
-        </button>
-        <button :aria-current="view === 'queue' ? 'page' : undefined" @click="open('queue')">
-          <span class="material-symbols-outlined" aria-hidden="true">queue_music</span>Up Next
+        <button v-for="item in browseNavigation" :key="item.view" :aria-current="view === item.view ? 'page' : undefined" @click="open(item.view)">
+          <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
         </button>
       </nav>
       <button class="device-card" :aria-label="`Playback device: ${badge.label}. Choose device`" :disabled="!signedIn" @click="devicesOpen = true">
@@ -164,7 +173,10 @@ onBeforeUnmount(() => {
     </aside>
 
     <main class="content">
-      <section v-if="!signedIn" class="setup fill" aria-labelledby="connect-setup-title">
+      <div v-if="view === 'stats'" class="stats-scroll fill">
+        <Stats />
+      </div>
+      <section v-else-if="!signedIn" class="setup fill" aria-labelledby="connect-setup-title">
         <div class="setup-card">
           <span class="material-symbols-outlined setup-icon" aria-hidden="true">{{ status?.state === "signingIn" ? "hourglass_top" : "cast_connected" }}</span>
           <h1 id="connect-setup-title">{{ status?.state === "signingIn" ? "Waiting for Spotify…" : "Control Spotify from here" }}</h1>
@@ -197,7 +209,16 @@ onBeforeUnmount(() => {
           <button @click="devicesOpen = true">Choose device</button>
         </div>
 
-        <SmallDisplayPlayer v-if="view === 'now'" class="fill" embedded :player="player" :fullscreen="false" @command="forward" @devices="devicesOpen = true" />
+        <LyricsPanel v-if="view === 'lyrics'" class="fill" />
+        <SmallDisplayPlayer
+          v-else-if="view === 'now'"
+          class="fill"
+          embedded
+          :player="player"
+          :fullscreen="false"
+          @command="forward"
+          @devices="devicesOpen = true"
+        />
         <SmallDisplayQueue
           v-else-if="view === 'queue'"
           class="fill"
@@ -363,6 +384,9 @@ hr {
 .fill {
   flex: 1;
   min-height: 0;
+}
+.stats-scroll {
+  overflow: auto;
 }
 .browse {
   display: flex;

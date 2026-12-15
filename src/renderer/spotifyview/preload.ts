@@ -13,7 +13,9 @@
 //
 // State flow: MutationObserver on the player bar + Media Session / hook events -> throttled read
 // (at most 4 Hz) -> only changed fields are sent on "playerView:snapshot". A 1 Hz heartbeat
-// re-attaches observers, checks progress drift and the environment (Widevine / sign-in / Free).
+// re-attaches observers, polls the media element (stall detection), checks progress drift and the
+// environment (Widevine / sign-in / Free). The track URI is resolved by track-identity.ts; a new
+// track is held back for up to 1.5 s while its URI is looked up.
 // Channel overview: see ./protocol.ts.
 
 import { ipcRenderer } from "electron";
@@ -25,8 +27,9 @@ import { checkWidevine, readStatus } from "./environment";
 import { currentPath, isAllowedPath, navigateInPage } from "./navigation";
 import { hideNotice, showNotice } from "./overlay";
 import { readQueue, readVisibleQueue } from "./queue";
-import { find, setMissReporter } from "./selectors";
+import { find, setMissGate, setMissReporter, type SelectorName } from "./selectors";
 import { readSnapshot } from "./state";
+import { nowPlayingKey, TrackIdentity } from "./track-identity";
 import type { ViewAudioOutput, TrustedShortcut, ViewRequest, ViewStatus } from "./protocol";
 
 const playerPage = window === window.top && location.protocol === "https:" && location.hostname === "open.spotify.com";
@@ -43,8 +46,6 @@ function startPlayerBridge(): void {
   const PROGRESS_DRIFT_MS = 1500;
   const PROGRESS_REFRESH_MS = 10_000;
 
-  setMissReporter(name => ipcRenderer.send("playerView:selectorMiss", name));
-
   let readTimer: ReturnType<typeof setTimeout> | null = null;
   let forceProgress = true;
   let lastSent: Record<string, string> = {};
@@ -54,6 +55,24 @@ function startPlayerBridge(): void {
   let status: ViewStatus = { widevine: "unknown", unsupported: false, signedOut: false, free: null };
   let observedBar: Element | null = null;
   let outputDeviceId: string | null = null;
+  let mediaPoll: Promise<unknown> | null = null;
+
+  const MISS_GRACE_MS = 30_000;
+  /** Selector sets inside the now-playing widget: only expected while something is loaded. */
+  const widgetSelectors = new Set<SelectorName>(["nowPlayingWidget", "trackTitleLink", "trackArtistLinks", "trackArtwork", "likeButton"]);
+  let loadedAt = Date.now();
+
+  setMissReporter(name => ipcRenderer.send("playerView:selectorMiss", name));
+  // Report misses only once the player bar has rendered its controls (or, if the bar never shows
+  // up while signed in, after a grace period), so page loads do not raise false alarms.
+  setMissGate(name => {
+    if (status.signedOut) return false;
+    const bar = find("nowPlayingBar", document, false);
+    const rendered = !!bar?.querySelector("button") && !!bar.querySelector('input[type="range"]');
+    if (!rendered) return Date.now() - loadedAt > MISS_GRACE_MS;
+    if (widgetSelectors.has(name)) return !!navigator.mediaSession?.metadata?.title;
+    return true;
+  });
 
   const bridge = new PageBridge(
     () => {
@@ -63,6 +82,11 @@ function startPlayerBridge(): void {
     () => scheduleRead()
   );
   void bridge.install().then(() => applyOutputDevice(outputDeviceId));
+  const identity = new TrackIdentity(
+    () => bridge.nowPlaying(),
+    () => scheduleRead(),
+    () => bridge.installed
+  );
 
   function scheduleRead(): void {
     if (readTimer) return;
@@ -84,12 +108,28 @@ function startPlayerBridge(): void {
   }
 
   function read(): void {
-    const snapshot = readSnapshot(bridge, status.free);
-    const uri = snapshot.track?.uri || null;
+    const key = nowPlayingKey();
+    const resolved = identity.resolve(key);
+    const snapshot = readSnapshot(bridge, status.free, resolved.uri);
+    let visible = readVisibleQueue(snapshot.track?.uri || null);
+    // Fallback: the open Queue panel's "Now playing" row links the track itself.
+    const track = snapshot.track;
+    const first = visible?.items[visible.currentIndex];
+    if (track && !track.uri && first && first.title === track.title) {
+      identity.provide(key, first.uri);
+      track.id = first.id;
+      track.uri = first.uri;
+      track.kind = first.uri.startsWith("spotify:episode:") ? "episode" : "track";
+      visible = readVisibleQueue(track.uri);
+    }
+    // Hold a new URI-less track back briefly while its URI is looked up (one change, not two).
+    const hold = !!track && !track.uri && resolved.pending;
+    if (hold) delete snapshot.track;
+
+    const uri = hold ? lastTrackUri : snapshot.track?.uri || null;
     const trackChanged = uri !== lastTrackUri;
     lastTrackUri = uri;
 
-    const visible = readVisibleQueue(uri);
     if (visible) lastQueue = visible;
     else if (trackChanged) lastQueue = queueAfterTrackChange(uri);
     snapshot.queue = lastQueue;
@@ -154,10 +194,20 @@ function startPlayerBridge(): void {
     }
   }
 
+  /** The hook reports media events only; poll currentTime while playing so stalls can be detected. */
+  function pollMedia(): void {
+    if (mediaPoll || !bridge.installed || !bridge.media || bridge.media.paused || bridge.media.ended) return;
+    mediaPoll = bridge.readMedia().finally(() => {
+      mediaPoll = null;
+      scheduleRead();
+    });
+  }
+
   function heartbeat(): void {
     try {
       observeBar();
       updateStatus();
+      pollMedia();
       scheduleRead();
     } catch {
       // Keep the heartbeat alive.
@@ -165,6 +215,7 @@ function startPlayerBridge(): void {
   }
 
   window.addEventListener("DOMContentLoaded", () => {
+    loadedAt = Date.now();
     installFocusTrap();
     void checkWidevine().then(updateStatus);
     heartbeat();
@@ -179,7 +230,8 @@ function startPlayerBridge(): void {
     refresh: () => {
       forceProgress = true;
       scheduleRead();
-    }
+    },
+    currentUri: () => lastTrackUri ?? ""
   };
 
   let commandChain: Promise<void> = Promise.resolve();

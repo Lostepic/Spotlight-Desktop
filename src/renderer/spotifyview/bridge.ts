@@ -60,6 +60,8 @@ export class PageBridge {
   private ready = false;
   public position: PagePosition | null = null;
   public media: PageMediaState | null = null;
+  /** Date.now() when `media` was last received from the hook. */
+  public mediaReceivedAt = 0;
 
   constructor(
     private readonly onPosition: () => void,
@@ -81,6 +83,7 @@ export class PageBridge {
       const media = sanitizeMediaState(value);
       if (!media) return;
       this.media = media;
+      this.mediaReceivedAt = Date.now();
       this.onMedia();
     });
     document.addEventListener(`${this.token}:result`, event => {
@@ -107,6 +110,11 @@ export class PageBridge {
     }
   }
 
+  /** Raw now-playing lookup; validated by track-identity.ts. */
+  public nowPlaying(): Promise<{ ok: boolean; result: unknown }> {
+    return this.request("nowPlaying", {}, 1500);
+  }
+
   public get installed(): boolean {
     return this.ready;
   }
@@ -125,10 +133,14 @@ export class PageBridge {
     });
   }
 
+  /** Asks the hook for the tracked media element's current state (null when none was played yet). */
   public async readMedia(): Promise<PageMediaState | null> {
     const { ok, result } = await this.request("media");
     const media = ok ? sanitizeMediaState(result) : null;
-    if (media) this.media = media;
+    if (media) {
+      this.media = media;
+      this.mediaReceivedAt = Date.now();
+    }
     return media;
   }
 }

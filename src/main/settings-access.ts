@@ -1,7 +1,18 @@
 import type { SettingsSnapshot, StoreSchema } from "../shared/store/schema";
 
 // Keep credentials, playback history and internal state out of both IPC reads and change events.
-export function settingsSnapshot({ general, appearance, playback, shortcuts, connect, integrations }: Readonly<StoreSchema>): SettingsSnapshot {
+export function settingsSnapshot({
+  general,
+  appearance,
+  playback,
+  shortcuts,
+  connect,
+  integrations,
+  lyrics,
+  history,
+  sleepTimer,
+  ambient
+}: Readonly<StoreSchema>): SettingsSnapshot {
   const { listenBrainzToken, lastFmSessionKey, lastFmApiSecret, ...visible } = integrations;
   delete visible.companionServerAuthTokens;
   const { refreshToken, ...visibleConnect } = connect;
@@ -10,6 +21,11 @@ export function settingsSnapshot({ general, appearance, playback, shortcuts, con
     appearance,
     playback,
     shortcuts,
+    // Feature sections added in 0.2.0. Older stores (and tests) may not have them yet.
+    lyrics: { enabled: lyrics?.enabled !== false },
+    history: { enabled: history?.enabled !== false },
+    sleepTimer: { fadeSeconds: typeof sleepTimer?.fadeSeconds === "number" ? sleepTimer.fadeSeconds : 30 },
+    ambient: { idleMinutes: typeof ambient?.idleMinutes === "number" ? ambient.idleMinutes : 10 },
     connect: { ...visibleConnect, hasRefreshToken: !!refreshToken },
     integrations: { ...visible, hasListenBrainzToken: !!listenBrainzToken, hasLastFmSession: !!lastFmSessionKey, hasLastFmApiSecret: !!lastFmApiSecret }
   };
@@ -56,7 +72,9 @@ export const integerRanges: Readonly<Record<string, readonly [number, number]>> 
   "appearance.trayIconStyle": [0, 2],
   "appearance.themePreset": [0, 3],
   "integrations.discordActivityDisplay": [0, 2],
-  "shortcuts.volumeDelta": [1, 20]
+  "shortcuts.volumeDelta": [1, 20],
+  "sleepTimer.fadeSeconds": [0, 120],
+  "ambient.idleMinutes": [0, 240]
 };
 
 /** Longest accepted string for ordinary string settings (accelerators and similar). */

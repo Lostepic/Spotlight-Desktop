@@ -10,6 +10,7 @@ import {
   SPOTIFY_ID_PATTERN,
   type Artwork,
   type BrowsePage,
+  type PlaybackDevice,
   type BrowseResult,
   type PlayerCommand,
   type PlayerSnapshot,
@@ -434,6 +435,21 @@ export function sanitizeQueue(value: unknown): Queue | null {
   return { items, currentIndex };
 }
 
+const LOCAL_DEVICE: PlaybackDevice = { id: "web-player", name: "Built-in web player", type: "Computer", active: true };
+
+/**
+ * The web player is the local device, unless it shows "Playing on <device>" (it is then remote
+ * controlling another Spotify Connect device). Only the remote device's display name comes from the
+ * view; ids and types are fixed here.
+ */
+export function sanitizeDevice(value: unknown): PlaybackDevice {
+  if (isRecord(value) && value.id === "web-player-remote") {
+    const name = cleanText(value.name, 100);
+    if (name) return { id: "web-player-remote", name, type: "Computer", active: true };
+  }
+  return { ...LOCAL_DEVICE };
+}
+
 /** Validates a partial snapshot from the view. Unknown or invalid fields are dropped. */
 export function sanitizeSnapshot(input: unknown): Partial<PlayerSnapshot> | null {
   if (!isRecord(input)) return null;
@@ -448,8 +464,7 @@ export function sanitizeSnapshot(input: unknown): Partial<PlayerSnapshot> | null
   if (typeof input.repeat === "string" && repeatModes.has(input.repeat)) snapshot.repeat = input.repeat as RepeatMode;
   if ("queue" in input) snapshot.queue = input.queue === null ? null : sanitizeQueue(input.queue);
   if (typeof input.audioQuality === "string") snapshot.audioQuality = cleanText(input.audioQuality, 100);
-  // The web player is always the local device; the view's own device field is not trusted.
-  if ("device" in input) snapshot.device = { id: "web-player", name: "Built-in web player", type: "Computer", active: true };
+  if ("device" in input) snapshot.device = sanitizeDevice(input.device);
   return Object.keys(snapshot).length ? snapshot : null;
 }
 //#endregion

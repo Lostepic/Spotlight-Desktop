@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useMemoryState } from "../../memory-state";
 import KeybindInput from "../../components/KeybindInput.vue";
 import AppSetting from "../../components/AppSetting.vue";
 import { ThemePreset, TrayIconStyle, type AudioOutputDevice, type HelpLinkId } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
 import type { PlaybackDevice } from "~shared/playback";
+import { DISCORD_PRESENCE_STATUS_TEXT, type DiscordPresenceStatus } from "~shared/integrations/discord";
+import type { HistorySummary } from "~shared/history";
 import logo from "~assets/icons/spotlight.png";
 
 declare const SPOTLIGHT_GIT_COMMIT_HASH: string;
@@ -31,15 +33,20 @@ const updateProgress = computed(() => {
   return state === "checking" || state === "downloading" || state === "restarting" ? busyUpdates[state] : "";
 });
 
-const [appVersion, general, appearance, playback, connect, integrations, shortcuts] = await Promise.all([
-  window.spotlight.getAppVersion(),
-  store.get("general"),
-  store.get("appearance"),
-  store.get("playback"),
-  store.get("connect"),
-  store.get("integrations"),
-  store.get("shortcuts")
-]);
+const [appVersion, general, appearance, playback, connect, integrations, shortcuts, lyricsSettings, historySettings, sleepTimerSettings, ambientSettings] =
+  await Promise.all([
+    window.spotlight.getAppVersion(),
+    store.get("general"),
+    store.get("appearance"),
+    store.get("playback"),
+    store.get("connect"),
+    store.get("integrations"),
+    store.get("shortcuts"),
+    store.get("lyrics"),
+    store.get("history"),
+    store.get("sleepTimer"),
+    store.get("ambient")
+  ]);
 
 enum Tab {
   General = 1,
@@ -49,6 +56,7 @@ enum Tab {
   Audio = 5,
   Integrations = 6,
   Shortcuts = 7,
+  Features = 8,
   About = 99
 }
 
@@ -58,6 +66,7 @@ const tabs: Array<{ id: Tab; label: string; icon: string }> = [
   { id: Tab.Playback, label: "Playback", icon: "music_note" },
   { id: Tab.Connect, label: "Spotify Connect", icon: "cast" },
   { id: Tab.Audio, label: "Audio", icon: "speaker" },
+  { id: Tab.Features, label: "Lyrics & stats", icon: "auto_awesome" },
   { id: Tab.Integrations, label: "Integrations", icon: "wifi_tethering" },
   { id: Tab.Shortcuts, label: "Shortcuts", icon: "keyboard" }
 ];
@@ -74,6 +83,7 @@ const tabMeta: Record<Tab, { title: string; description: string }> = {
   [Tab.Audio]: { title: "Audio", description: "Output device, lossless and system-wide EQ." },
   [Tab.Integrations]: { title: "Integrations", description: "Stream Deck, Discord, scrobbling, OBS and notifications." },
   [Tab.Shortcuts]: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." },
+  [Tab.Features]: { title: "Lyrics & stats", description: "Synced lyrics, listening history, sleep timer and ambient mode." },
   [Tab.About]: { title: "About", description: "Version details and application updates." }
 };
 const requiresRestart = ref(false);
@@ -134,6 +144,12 @@ const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled)
 const discordShowPlaybackButton = ref<boolean>(integrations.discordShowPlaybackButton ?? true);
 const discordActivityDisplay = ref<number>(integrations.discordActivityDisplay ?? 1);
 const discordClientId = ref<string>(integrations.discordClientId ?? "");
+const discordShowPaused = ref<boolean>(integrations.discordShowPaused ?? false);
+const discordStatus = ref<DiscordPresenceStatus>(discordPresenceEnabled.value ? "connecting" : "disabled");
+const discordStatusText = computed(() => DISCORD_PRESENCE_STATUS_TEXT[discordStatus.value] ?? "");
+const discordNeedsId = computed(() => discordStatus.value === "no-client-id" || discordStatus.value === "invalid-client-id");
+const discordTestBusy = ref(false);
+const discordTestMessage = ref("");
 const discordClientIdValid = computed(() => /^(?:\d{17,20})?$/.test(discordClientId.value.trim()));
 const connectMediaKeysEnabled = ref<boolean>(integrations.connectMediaKeysEnabled ?? false);
 const nowPlayingExportEnabled = ref<boolean>(integrations.nowPlayingExportEnabled ?? false);
@@ -155,6 +171,14 @@ const pluginManagerEnabled = ref<boolean>(integrations.pluginManagerEnabled ?? f
 const localTelemetryEnabled = ref<boolean>(integrations.localTelemetryEnabled ?? false);
 const plugins = ref<Array<{ id: string; name: string; permissions: string[] }>>([]);
 const pluginPermissionGrants = ref<Record<string, string[]>>(integrations.pluginPermissionGrants ?? {});
+
+const lyricsEnabled = ref<boolean>(lyricsSettings?.enabled !== false);
+const historyEnabled = ref<boolean>(historySettings?.enabled !== false);
+const sleepTimerFadeSeconds = ref<number>(sleepTimerSettings?.fadeSeconds ?? 30);
+const ambientIdleMinutes = ref<number>(ambientSettings?.idleMinutes ?? 10);
+const historySummary = ref<HistorySummary | null>(null);
+const historyMessage = ref("");
+const paletteShortcut = window.spotlight.isDarwin ? "⌘K" : "Ctrl+K";
 
 const shortcutPlayPause = ref<string>(shortcuts.playPause);
 const shortcutNext = ref<string>(shortcuts.next);
@@ -206,6 +230,7 @@ store.onDidAnyChange(newState => {
   discordShowPlaybackButton.value = newState.integrations.discordShowPlaybackButton ?? true;
   discordActivityDisplay.value = newState.integrations.discordActivityDisplay ?? 1;
   discordClientId.value = newState.integrations.discordClientId ?? "";
+  discordShowPaused.value = newState.integrations.discordShowPaused ?? false;
   connectMediaKeysEnabled.value = newState.integrations.connectMediaKeysEnabled ?? false;
   nowPlayingExportEnabled.value = newState.integrations.nowPlayingExportEnabled ?? false;
   listenBrainzEnabled.value = newState.integrations.listenBrainzEnabled ?? false;
@@ -220,6 +245,11 @@ store.onDidAnyChange(newState => {
   pluginManagerEnabled.value = newState.integrations.pluginManagerEnabled ?? false;
   localTelemetryEnabled.value = newState.integrations.localTelemetryEnabled ?? false;
   pluginPermissionGrants.value = newState.integrations.pluginPermissionGrants ?? {};
+
+  lyricsEnabled.value = newState.lyrics?.enabled !== false;
+  historyEnabled.value = newState.history?.enabled !== false;
+  sleepTimerFadeSeconds.value = newState.sleepTimer?.fadeSeconds ?? 30;
+  ambientIdleMinutes.value = newState.ambient?.idleMinutes ?? 10;
 
   shortcutPlayPause.value = newState.shortcuts.playPause;
   shortcutNext.value = newState.shortcuts.next;
@@ -276,6 +306,7 @@ async function settingsChanged() {
       discordPresenceEnabled: discordPresenceEnabled.value,
       discordShowPlaybackButton: discordShowPlaybackButton.value,
       discordActivityDisplay: discordActivityDisplay.value,
+      discordShowPaused: discordShowPaused.value,
       ...(discordClientIdValid.value ? { discordClientId: discordClientId.value.trim() } : {}),
       connectMediaKeysEnabled: connectMediaKeysEnabled.value,
       nowPlayingExportEnabled: nowPlayingExportEnabled.value,
@@ -284,6 +315,10 @@ async function settingsChanged() {
       pluginManagerEnabled: pluginManagerEnabled.value,
       localTelemetryEnabled: localTelemetryEnabled.value
     },
+    lyrics: { enabled: lyricsEnabled.value },
+    history: { enabled: historyEnabled.value },
+    sleepTimer: { fadeSeconds: Math.round(sleepTimerFadeSeconds.value) },
+    ambient: { idleMinutes: Math.round(ambientIdleMinutes.value) },
     shortcuts: {
       playPause: shortcutPlayPause.value,
       next: shortcutNext.value,
@@ -586,12 +621,80 @@ async function settingChangedFile(event: Event) {
   target.value = null;
 }
 
-async function restartDiscordPresence() {
-  discordPresenceEnabled.value = false;
-  await settingsChanged();
-  discordPresenceEnabled.value = true;
-  await settingsChanged();
+//#region Discord
+const discord = window.spotlight.discord;
+const removeDiscordStatus = discord.onStatusChanged(status => (discordStatus.value = status));
+void discord
+  .getStatus()
+  .then(status => status && (discordStatus.value = status))
+  .catch((): void => undefined);
+let discordTestTimer: ReturnType<typeof setTimeout> | undefined;
+function retryDiscordPresence() {
+  discord.retry();
 }
+async function testDiscordPresence() {
+  if (discordTestBusy.value) return;
+  discordTestBusy.value = true;
+  discordTestMessage.value = "Sending a sample to Discord…";
+  // Discord allows only a few updates per 20 s, so keep the button disabled while the sample shows.
+  discordTestTimer = setTimeout(() => {
+    discordTestBusy.value = false;
+    discordTestMessage.value = "";
+  }, 10_000);
+  try {
+    const result = await discord.testPresence();
+    discordTestMessage.value = "status" in result ? DISCORD_PRESENCE_STATUS_TEXT[result.status] : "Sample shown on your Discord profile for 10 seconds.";
+  } catch {
+    discordTestMessage.value = "The test could not be sent.";
+  }
+}
+//#endregion
+
+//#region Listening history
+const history = window.spotlight.history;
+async function refreshHistorySummary() {
+  try {
+    historySummary.value = await history.getSummary();
+  } catch {
+    historySummary.value = null;
+  }
+}
+const removeHistoryChanged = history.onChanged(() => {
+  if (showTab(Tab.Features)) void refreshHistorySummary();
+});
+const historySummaryText = computed(() => {
+  const summary = historySummary.value;
+  if (!summary || !summary.plays) return "No plays recorded yet. A song counts after 30 seconds of listening.";
+  const since = summary.firstPlayedAt ? new Date(summary.firstPlayedAt).toLocaleDateString() : "";
+  const size = summary.bytes >= 1024 * 1024 ? `${(summary.bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(summary.bytes / 1024))} KB`;
+  return `${summary.plays.toLocaleString()} plays${since ? ` since ${since}` : ""}, ${size} on this computer.`;
+});
+async function exportHistory(format: "csv" | "json") {
+  historyMessage.value = "";
+  try {
+    if (await history.exportHistory(format)) historyMessage.value = `Exported as ${format.toUpperCase()}.`;
+  } catch {
+    historyMessage.value = "Export failed.";
+  }
+}
+async function clearHistory() {
+  historyMessage.value = "";
+  try {
+    if (await history.clear()) {
+      historyMessage.value = "Listening history cleared.";
+      await refreshHistorySummary();
+    }
+  } catch {
+    historyMessage.value = "Could not clear the history.";
+  }
+}
+//#endregion
+
+onBeforeUnmount(() => {
+  removeDiscordStatus();
+  removeHistoryChanged();
+  if (discordTestTimer) clearTimeout(discordTestTimer);
+});
 
 async function deleteCompanionAuthToken(id: string) {
   try {
@@ -636,6 +739,7 @@ async function refreshTabData(tab: Tab | "all") {
   const tasks: Promise<unknown>[] = [];
   if (tab === Tab.Connect || tab === "all") tasks.push(loadRedirectUri(), refreshDevices());
   if (tab === Tab.Audio || tab === "all") tasks.push(refreshAudioOutputs());
+  if (tab === Tab.Features || tab === "all") tasks.push(refreshHistorySummary());
   if (tab === Tab.Integrations || tab === "all") {
     tasks.push(refreshCompanions());
     tasks.push(refreshPlugins());
@@ -1149,7 +1253,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             type="checkbox"
             indented
             name="Show Discord playback button"
-            description="Include a Listen on Spotify button in your Discord activity."
+            description="Include an Open in Spotify button in your Discord activity."
             @change="settingsChanged"
           />
           <AppSetting
@@ -1183,9 +1287,29 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             </div>
             <p v-if="!discordClientIdValid" class="field-error" role="alert">A Discord application ID is 17 to 20 digits.</p>
           </AppSetting>
-          <div v-if="discordPresenceEnabled && memory.discordPresenceConnectionFailed" class="setting indented">
-            <p class="discord-failure">Discord is unavailable. Reconnecting automatically.</p>
-            <button @click="restartDiscordPresence">Retry</button>
+          <AppSetting
+            v-if="discordPresenceEnabled"
+            v-model="discordShowPaused"
+            type="checkbox"
+            indented
+            name="Keep presence while paused"
+            description="Show the song as Paused instead of clearing your Discord activity when you pause."
+            @change="settingsChanged"
+          />
+          <div v-if="discordPresenceEnabled" class="setting indented discord-status" role="status">
+            <p class="discord-failure">
+              <span class="status-dot" :class="discordStatus"></span>{{ discordStatusText }}
+              <template v-if="discordNeedsId">
+                · <a href="#" @click.prevent="openHelp('discordDeveloperPortal')">Create one in the Discord Developer Portal</a></template
+              >
+            </p>
+            <button v-if="discordStatus === 'not-running' || discordStatus === 'invalid-client-id'" @click="retryDiscordPresence">Retry</button>
+          </div>
+          <div class="setting indented discord-status">
+            <p class="discord-failure">
+              {{ discordTestMessage || "Show a sample activity on your Discord profile for 10 seconds (works while the integration is off)." }}
+            </p>
+            <button :disabled="discordTestBusy" @click="testDiscordPresence">Test presence</button>
           </div>
           <AppSetting
             v-model="listenBrainzEnabled"
@@ -1310,6 +1434,56 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Optionally store aggregate startup, buffering, and playback counters on this device. Nothing is transmitted."
             @change="settingsChanged"
           />
+        </div>
+
+        <!-- Lyrics & stats -->
+        <div v-if="showTab(Tab.Features)" class="settings-section features-tab">
+          <AppSetting
+            v-model="lyricsEnabled"
+            type="checkbox"
+            name="Show synced lyrics (from LRCLIB)"
+            description="Sends the song title, artist, album and length to lrclib.net to find lyrics. Lyrics are cached on this computer."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="historyEnabled"
+            type="checkbox"
+            name="Record plays on this computer for listening stats"
+            description="Powers Your Stats and the Wrapped card. Nothing leaves this computer."
+            @change="settingsChanged"
+          />
+          <AppSetting type="custom" flex-column indented name="Listening history" :description="historySummaryText">
+            <div class="field-row">
+              <button type="button" @click="exportHistory('csv')"><span class="material-symbols-outlined">download</span>Export CSV</button>
+              <button type="button" @click="exportHistory('json')"><span class="material-symbols-outlined">data_object</span>Export JSON</button>
+              <button type="button" @click="clearHistory"><span class="material-symbols-outlined">delete</span>Clear history…</button>
+            </div>
+            <p v-if="historyMessage" class="muted" role="status">{{ historyMessage }}</p>
+          </AppSetting>
+          <AppSetting
+            v-model="sleepTimerFadeSeconds"
+            type="range"
+            min="0"
+            max="120"
+            step="5"
+            name="Sleep timer fade-out (seconds)"
+            description="The volume fades out over this time before the sleep timer pauses. 0 pauses straight away."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="ambientIdleMinutes"
+            type="range"
+            min="0"
+            max="120"
+            step="5"
+            name="Small Display clock after (minutes)"
+            description="Show a clock with the last artwork when nothing has played for this long. 0 turns it off."
+            @change="settingsChanged"
+          />
+          <p class="muted">
+            Press <kbd>{{ paletteShortcut }}</kbd> in the main window for the command palette: playback commands, search, sleep timer, themes and "Add to
+            playlist".
+          </p>
         </div>
 
         <!-- Shortcuts -->
@@ -2151,6 +2325,25 @@ button:disabled {
   padding: 4px;
 }
 
+.discord-status .status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: #8e8994;
+}
+.discord-status .status-dot.connected {
+  background: #5fd38d;
+}
+.discord-status .status-dot.connecting {
+  background: #f2c14e;
+}
+.discord-status .status-dot.not-running,
+.discord-status .status-dot.invalid-client-id,
+.discord-status .status-dot.no-client-id {
+  background: #ff7a86;
+}
 .discord-failure {
   margin: 0;
   color: #969696;

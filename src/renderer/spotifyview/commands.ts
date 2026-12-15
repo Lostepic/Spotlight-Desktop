@@ -13,7 +13,7 @@ import { click, clickSelector, doubleClick, pressAtFraction, setRangeFraction, s
 import { currentPath, navigateInPage, pathForUri } from "./navigation";
 import { playQueueIndex } from "./queue";
 import { find, findAll, reportMissing } from "./selectors";
-import { readLiked, readPlaybackState, readProgress, readRepeat, readShuffle, readTrack, readVolume } from "./state";
+import { readLiked, readPlaybackState, readProgress, readRepeat, readShuffle, readVolume } from "./state";
 import type { TrustedShortcut } from "./protocol";
 
 export type CommandHost = {
@@ -24,6 +24,8 @@ export type CommandHost = {
   loadPath(path: string, resume: PlayerCommand | null): void;
   /** Re-read state soon. */
   refresh(): void;
+  /** URI of the track in the player bar ("" when unknown). The title link points at the album, so this comes from track-identity.ts. */
+  currentUri(): string;
 };
 
 const SETTLE_MS = 400;
@@ -102,8 +104,8 @@ async function toggleLike(host: CommandHost): Promise<void> {
 }
 
 async function playUri(host: CommandHost, command: Extract<PlayerCommand, { type: "playUri" }>): Promise<void> {
-  const current = readTrack(null);
-  if (current?.uri && current.uri === command.uri) {
+  const current = host.currentUri();
+  if (current && current === command.uri) {
     await playPause(host, "play");
     return;
   }
@@ -206,7 +208,7 @@ export async function executeCommand(host: CommandHost, command: PlayerCommand):
       case "toggleLike":
         return await toggleLike(host);
       case "playQueueIndex":
-        await playQueueIndex(command.index, command.uri, readTrack(null)?.uri || null);
+        await playQueueIndex(command.index, command.uri, host.currentUri() || null);
         return;
       case "playUri":
         return await playUri(host, command);

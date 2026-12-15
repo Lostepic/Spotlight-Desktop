@@ -80,6 +80,7 @@ if (!process.versions.electron) {
   ipcMain.handle("smallDisplay:getPresentation", () => presentation);
   ipcMain.handle("smallDisplay:getState", () => player);
   ipcMain.handle("playback:getState", () => null);
+  ipcMain.handle("sleepTimer:getStatus", () => null);
   ipcMain.on("memoryStore:subscribe", event => event.reply("memoryStore:stateChanged", { updateState: "disabled" }));
   ipcMain.on("smallDisplay:command", (_event, ...args) => commands.push(args));
   ipcMain.on("smallDisplay:browsePage", (_event, page) => browsePages.push(page));

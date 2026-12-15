@@ -8,6 +8,8 @@
 //    play() is called, so the preload can read their state and apply setSinkId (output device).
 //    Nothing here writes playback position, volume or mute: those go through the player's own
 //    controls, which the player disables during ads.
+//  - The now-playing track URI, read (never written) from the React props of the player bar's
+//    now-playing widget, because the widget's links only point at the album.
 //
 // Messages are exchanged as CustomEvents on document whose detail is a JSON string (primitives
 // cross worlds reliably; objects do not). The page can see and forge these events: the preload and
@@ -133,6 +135,57 @@
     // ignore
   }
 
+  // Now-playing track URI -----------------------------------------------------------------------
+  // The player bar's title link points at the album, so the track URI is not in the DOM. React keeps
+  // each element's current props on the DOM node (a "__reactProps$<random>" expando, visible only in
+  // this world); the now-playing widget's props carry the track URI for its children. Read-only: the
+  // props object is never modified and nothing is called.
+  //
+  // React refreshes that expando only when the element's own attributes change, so descendants can
+  // hold props from an earlier track. The widget root's aria-label ("Now playing: <title> by ...")
+  // changes with every track, so its props are only trusted when their aria-label equals the DOM's.
+  const NOW_PLAYING_URI = /^spotify:(?:track|episode):[A-Za-z0-9]{22}$/;
+  const WIDGET_SELECTOR = '[data-testid="now-playing-widget-v2"], [data-testid="now-playing-widget"]';
+
+  function nowPlayingKey(widget) {
+    const link = widget.querySelector('[data-testid="context-item-link"]');
+    return `${widget.getAttribute("aria-label") || ""}\n${(link && link.getAttribute("href")) || ""}`;
+  }
+
+  function reactProps(element) {
+    for (const key of Object.keys(element)) {
+      if (key.startsWith("__reactProps$")) return element[key];
+    }
+    return null;
+  }
+
+  function readNowPlaying() {
+    const widget = document.querySelector(WIDGET_SELECTOR);
+    if (!widget) return null;
+    const key = nowPlayingKey(widget);
+    const props = reactProps(widget);
+    if (!props || typeof props !== "object" || props["aria-label"] !== widget.getAttribute("aria-label")) return { key, uris: [] };
+    // Bounded breadth-first walk over props.children (React elements and arrays of them).
+    const uris = [];
+    const queue = [[props, 0]];
+    let budget = 300;
+    while (queue.length && budget-- > 0) {
+      const [value, depth] = queue.shift();
+      if (!value || typeof value !== "object" || value instanceof Node) continue;
+      if (Array.isArray(value)) {
+        for (const item of value.slice(0, 20)) queue.push([item, depth + 1]);
+        continue;
+      }
+      const uri = value.uri;
+      if (typeof uri === "string" && NOW_PLAYING_URI.test(uri)) uris.push(uri);
+      if (depth >= 6) continue;
+      // React elements keep their props under .props; props objects keep children under .children.
+      if (value.props && typeof value.props === "object") queue.push([value.props, depth + 1]);
+      if (value.children && typeof value.children === "object") queue.push([value.children, depth + 1]);
+    }
+    return { key, uris: uris.slice(0, 20) };
+  }
+
   document.addEventListener(`${token}:command`, event => {
     let command;
     try {
@@ -148,6 +201,11 @@
         case "media":
           reply(!!element, mediaState(element));
           return;
+        case "nowPlaying": {
+          const result = readNowPlaying();
+          reply(!!result, result);
+          return;
+        }
         case "sink": {
           if (command.sinkId !== null && (typeof command.sinkId !== "string" || command.sinkId.length > 512)) return reply(false);
           // "" is the user agent default; null means "leave unchanged / default".

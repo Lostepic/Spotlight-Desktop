@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "spotlight-now-playing",
+  "items": [
+    {
+      "key": "art",
+      "type": "pixmap",
+      "rect": [8, 10, 60, 60]
+    },
+    {
+      "key": "track",
+      "type": "text",
+      "rect": [76, 10, 118, 22],
+      "font": {
+        "size": 16,
+        "weight": 600
+      },
+      "alignment": "left",
+      "text-overflow": "ellipsis"
+    },
+    {
+      "key": "artist",
+      "type": "text",
+      "rect": [76, 34, 118, 18],
+      "font": {
+        "size": 13,
+        "weight": 400
+      },
+      "alignment": "left",
+      "color": "#c8c8d2",
+      "text-overflow": "ellipsis"
+    },
+    {
+      "key": "time",
+      "type": "text",
+      "rect": [76, 54, 118, 16],
+      "font": {
+        "size": 12,
+        "weight": 500
+      },
+      "alignment": "left",
+      "color": "#a0a0ae",
+      "text-overflow": "ellipsis"
+    },
+    {
+      "key": "progress",
+      "type": "bar",
+      "rect": [8, 80, 184, 10],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "range": {
+        "min": 0,
+        "max": 100
+      },
+      "bar_bg_c": "#2a2a38",
+      "bar_fill_c": "#ff4f8b"
+    }
+  ]
+}

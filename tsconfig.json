@@ -15,5 +15,6 @@
       "~shared/*": ["./src/shared/*"],
       "~assets/*": ["./src/assets/*"]
     }
-  }
+  },
+  "exclude": ["node_modules", "bower_components", "jspm_packages", "dist", "streamdeck-plugin"]
 }

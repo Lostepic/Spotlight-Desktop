@@ -4,6 +4,8 @@ import type { AppContext } from "../app-context";
 import { LASTFM_CREDENTIAL_PATTERN, LastFmSignInResult } from "../../shared/integrations/lastfm";
 import { LastFmSignIn } from "../integrations/lastfm/auth";
 import { writeLastFmCredentials, writeLastFmSession } from "../integrations/lastfm/credentials";
+import { getDiscordPresence, onDiscordPresenceStatus } from "../integrations/discord-presence";
+import type { DiscordPresenceStatus, DiscordTestResult } from "../../shared/integrations/discord";
 
 // OWNER: integrations agent. Credential channels for scrobblers, called by the settings window only.
 // Secrets go in, never out: the settings window only sees hasListenBrainzToken, hasLastFmApiSecret,
@@ -16,6 +18,13 @@ import { writeLastFmCredentials, writeLastFmSession } from "../integrations/last
 //                             (up to 5 minutes) until the user approves access.
 //   lastFm:cancelSignIn       send ()
 //   lastFm:signOut            invoke () => boolean
+//
+// Discord Rich Presence (OWNER: Discord agent), settings window only:
+//   discord:getStatus         invoke () => DiscordPresenceStatus
+//   discord:testPresence      invoke () => DiscordTestResult. Shows a sample activity for 10 seconds, also while
+//                             the integration is off (using integrations.discordClientId or the built-in id).
+//   discord:retry             send (). Reconnect now instead of waiting for the backoff.
+//   discord:statusChanged     main -> settings window (status: DiscordPresenceStatus)
 
 export function registerIntegrationsIpc(context: AppContext): void {
   const { store, memoryStore } = context;
@@ -77,5 +86,38 @@ export function registerIntegrationsIpc(context: AppContext): void {
       log.warn("Could not sign out of Last.fm");
       return false;
     }
+  });
+
+  registerDiscordIpc(context);
+}
+
+function registerDiscordIpc(context: AppContext): void {
+  const { store } = context;
+  let testRunning: Promise<DiscordTestResult> | null = null;
+
+  ipcMain.handle("discord:getStatus", (event): DiscordPresenceStatus => {
+    if (!context.senderIs(event, "settings")) return "disabled";
+    return getDiscordPresence()?.getStatus() ?? "disabled";
+  });
+
+  ipcMain.handle("discord:testPresence", async (event): Promise<DiscordTestResult> => {
+    if (!context.senderIs(event, "settings")) return { ok: false, status: "disabled" };
+    const presence = getDiscordPresence();
+    if (!presence) return { ok: false, status: "disabled" };
+    // One handshake at a time, however often the button is clicked.
+    testRunning ??= presence.testPresence(store.get("integrations.discordClientId") ?? "").finally(() => {
+      testRunning = null;
+    });
+    return testRunning;
+  });
+
+  ipcMain.on("discord:retry", event => {
+    if (!context.senderIs(event, "settings")) return;
+    getDiscordPresence()?.retryNow();
+  });
+
+  onDiscordPresenceStatus(status => {
+    const settings = context.getSettingsWindow();
+    if (settings && !settings.isDestroyed() && !settings.webContents.isDestroyed()) settings.webContents.send("discord:statusChanged", status);
   });
 }

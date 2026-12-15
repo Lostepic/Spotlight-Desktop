@@ -12,6 +12,7 @@ import {
   validSmallDisplayCommand
 } from "../shared/small-display";
 import { THEMES } from "../shared/themes";
+import { normalizeIdleMinutes } from "../shared/palette";
 
 // OWNER: ui agent. Small Display (Echo Show 5 / spacedesk touch layout) main-process side, plus the
 // main-window appearance channels (theme menu, compact mini-player toggle).
@@ -19,6 +20,7 @@ import { THEMES } from "../shared/themes";
 //   smallDisplay:*            see docs/ARCHITECTURE.md
 //   appearance:chooseTheme    send  ()                 main window: native theme menu (presets + artwork tint)
 //   appearance:setCompact     send  (compact: boolean) main window: enter/leave the compact mini-player
+//   appearance:setTheme       send  (themeId: number)  main window: pick a theme preset (command palette)
 
 // The pure conversions live in src/shared/small-display.ts so the renderer can reuse them.
 export { smallDisplayQueue, smallDisplaySnapshot };
@@ -47,7 +49,8 @@ export class SmallDisplayController {
       browsing: this.browsing,
       theme: appearance.themePreset ?? 0,
       compact: appearance.compactMode === true && appearance.smallDisplayMode !== true,
-      artworkTint: appearance.artworkTint !== false
+      artworkTint: appearance.artworkTint !== false,
+      ambientIdleMinutes: normalizeIdleMinutes(this.context.store.get("ambient")?.idleMinutes)
     };
   }
 
@@ -100,6 +103,10 @@ export class SmallDisplayController {
       }
       this.sendPresentation();
       this.publishState(true);
+    });
+
+    store.onDidChange("ambient", (current, previous) => {
+      if (current?.idleMinutes !== previous?.idleMinutes) this.sendPresentation();
     });
 
     playerStateStore.addEventListener(state => {
@@ -219,6 +226,11 @@ export class SmallDisplayController {
           click: () => update({ artworkTint: store.get("appearance.artworkTint") === false })
         }
       ]).popup({ window: mainWindow });
+    });
+    ipcMain.on("appearance:setTheme", (event, id: unknown) => {
+      if (!this.context.senderIs(event, "main") || !THEMES.some(theme => theme.id === id)) return;
+      const appearance = store.get("appearance");
+      if (appearance.themePreset !== id) store.set("appearance", { ...appearance, themePreset: id as number });
     });
     ipcMain.on("appearance:setCompact", (event, compact) => {
       if (!this.context.senderIs(event, "main") || typeof compact !== "boolean") return;
