@@ -3,6 +3,8 @@ import { DiscordActivity, DiscordActivityStatusDisplayType, DiscordActivityType 
 
 /** Rich Presence asset uploaded to the Discord application (see docs/INTEGRATIONS.md). */
 export const DISCORD_LOGO_ASSET = "spotlight";
+/** Small badge shown on the artwork while paused (when "keep while paused" is on). */
+export const DISCORD_PAUSED_ASSET = "pause";
 /** Discord's limit for details, state and image texts. */
 export const DISCORD_TEXT_MAX = 128;
 /** Discord's limit for image keys and external image URLs. */
@@ -89,8 +91,13 @@ export function buildActivity(snapshot: PlayerSnapshot | null, options: Presence
       large_image: image,
       large_text: discordText(track.album),
       large_url: episode ? link : (albumLink(track) ?? link),
-      // The app logo as a badge on the artwork, since the member list may not show the app name.
-      ...(image === DISCORD_LOGO_ASSET ? {} : { small_image: DISCORD_LOGO_ASSET, small_text: playing ? "Spotlight Desktop" : "Paused" })
+      // The app logo as a badge on the artwork, since the member list may not show the app name;
+      // a pause badge instead while paused.
+      ...(playing
+        ? image === DISCORD_LOGO_ASSET
+          ? {}
+          : { small_image: DISCORD_LOGO_ASSET, small_text: "Spotlight Desktop" }
+        : { small_image: DISCORD_PAUSED_ASSET, small_text: "Paused" })
     },
     instance: false
   };
