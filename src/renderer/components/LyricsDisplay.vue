@@ -50,7 +50,9 @@ function step(direction: number) {
   height: 100%;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
+  gap: 4px;
   overflow: hidden;
   padding: 6px 10px 0;
   background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 60%, var(--bg)) 0%, var(--bg) 70%);
@@ -69,10 +71,13 @@ header,
 .lyrics-display > :deep(.lyrics-view) {
   position: relative;
 }
+/* The header is its own grid row, so lyric lines never scroll underneath it. */
 header {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  z-index: var(--z-raised, 1);
 }
 .heading {
   flex: 1;
@@ -95,8 +100,11 @@ h1 {
   text-overflow: ellipsis;
 }
 button {
+  flex: none;
   min-width: 48px;
   min-height: 48px;
+  padding: 0;
+  font: inherit;
   display: grid;
   place-items: center;
   border: 1px solid var(--border);
@@ -105,8 +113,33 @@ button {
   color: var(--text);
   cursor: pointer;
 }
+button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 button:disabled {
   opacity: 0.4;
   cursor: default;
+}
+@media (max-width: 420px) {
+  .lyrics-display {
+    padding: 4px 8px 0;
+  }
+  header {
+    gap: 6px;
+  }
+  button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  h1 {
+    font-size: 17px;
+  }
+  .heading p {
+    font-size: 13px;
+  }
 }
 </style>

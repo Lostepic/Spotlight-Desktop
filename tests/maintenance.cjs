@@ -58,7 +58,14 @@ function state(progress, overrides = {}) {
 
 (async () => {
   const { externalPlayerLink, redactDiagnosticURLs, spotifyWebLink } = await load("music-access.ts");
-  for (const url of ["http://open.spotify.com/", "https://open.spotify.com:444/", "https://user@open.spotify.com/", "https://open.spotify.com.invalid/", "file:///example", "invalid"]) {
+  for (const url of [
+    "http://open.spotify.com/",
+    "https://open.spotify.com:444/",
+    "https://user@open.spotify.com/",
+    "https://open.spotify.com.invalid/",
+    "file:///example",
+    "invalid"
+  ]) {
     assert.equal(externalPlayerLink(url), null);
   }
   assert.equal(externalPlayerLink("https://www.spotify.com/redirect"), null);
@@ -74,9 +81,18 @@ function state(progress, overrides = {}) {
   assert.ok(diagnostic.endsWith("at main:11"));
   const { settingsSnapshot, mergeSettings, individualSettings, validateIndividualSetting } = await load("settings-access.ts");
   const current = {
-    state: { lastTrackUri: "private" }, general: {}, appearance: {}, playback: { mode: "web", audioOutputDeviceId: "private" }, shortcuts: {},
+    state: { lastTrackUri: "private" },
+    general: {},
+    appearance: {},
+    playback: { mode: "web", audioOutputDeviceId: "private" },
+    shortcuts: {},
     connect: { clientId: "abc", refreshToken: "private-refresh", preferredDeviceId: null },
-    integrations: { companionServerEnabled: true, companionServerAuthTokens: "private-list", listenBrainzToken: "private-token", lastFmSessionKey: "private-session" }
+    integrations: {
+      companionServerEnabled: true,
+      companionServerAuthTokens: "private-list",
+      listenBrainzToken: "private-token",
+      lastFmSessionKey: "private-session"
+    }
   };
   const visible = settingsSnapshot(current);
   assert.ok(!JSON.stringify(visible).includes("private"));
@@ -118,29 +134,16 @@ function state(progress, overrides = {}) {
   });
   assert.deepEqual({ ...rangeChange.appearance }, { zoom: 100, themePreset: 2, artworkTint: false });
   assert.deepEqual({ ...rangeChange.shortcuts }, { volumeDelta: 10, playPause: "" });
-  const { sanitizeAudioOutputs, sinkIdFor } = await load("audio-output.ts");
-  const outputs = sanitizeAudioOutputs([
-    { deviceId: "default", label: "Default" },
-    { deviceId: "a".repeat(64), label: "  Speakers   (Realtek) " },
-    { deviceId: "a".repeat(64), label: "duplicate" },
-    { deviceId: "bad id!", label: "x" },
-    { deviceId: "communications", label: "" },
-    null
-  ]);
-  assert.deepEqual(JSON.parse(JSON.stringify(outputs)), [
-    { deviceId: "a".repeat(64), label: "Speakers (Realtek)" },
-    { deviceId: "communications", label: "Communications device" }
-  ]);
-  assert.equal(sinkIdFor(null), "");
-  assert.equal(sinkIdFor("x\"y"), "");
-  assert.equal(sinkIdFor("b".repeat(64)), "b".repeat(64));
-  console.log("PASS: Settings ranges are enforced and audio outputs from the engine are sanitised");
+  console.log("PASS: Settings ranges are enforced");
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
   console.log("PASS: external links and diagnostic redaction");
 
   const deadlines = new Map();
   const clock = {
-    setTimeout: (fn, delay) => { deadlines.set(fn, delay); return fn; },
+    setTimeout: (fn, delay) => {
+      deadlines.set(fn, delay);
+      return fn;
+    },
     clearTimeout: fn => deadlines.delete(fn)
   };
   const { default: MemoryStore, expirePairing } = await load("memory-store/index.ts", undefined, clock);
@@ -165,12 +168,20 @@ function state(progress, overrides = {}) {
 
   const { createUpdater } = await load("updates.ts", undefined, clock);
   const updater = new (require("node:events").EventEmitter)();
-  let checks = 0, restarts = 0, installed = true;
+  let checks = 0,
+    restarts = 0,
+    installed = true;
   const events = [];
   updater.setFeedURL = opts => assert.equal(opts.url, "https://example.org/feed");
   updater.checkForUpdates = () => checks++;
   updater.quitAndInstall = () => restarts++;
-  const update = createUpdater(updater, "https://example.org/feed", () => installed, true, state => events.push(state));
+  const update = createUpdater(
+    updater,
+    "https://example.org/feed",
+    () => installed,
+    true,
+    state => events.push(state)
+  );
   update.check();
   update.check();
   assert.equal(checks, 0);
@@ -206,7 +217,9 @@ function state(progress, overrides = {}) {
   installed = true;
   update.check();
   updater.emit("update-downloaded");
-  updater.quitAndInstall = () => { throw new Error("Cannot restart"); };
+  updater.quitAndInstall = () => {
+    throw new Error("Cannot restart");
+  };
   update.restart();
   assert.equal(events.at(-1), "error");
   updater.quitAndInstall = () => restarts++;
@@ -242,9 +255,20 @@ function state(progress, overrides = {}) {
   const { parsePlayerCommand, isSpotifyUri } = await load("../shared/playback.ts");
   assert.deepEqual({ ...parsePlayerCommand({ type: "seekTo", positionMs: 1500.7 }) }, { type: "seekTo", positionMs: 1500 });
   assert.deepEqual({ ...parsePlayerCommand({ type: "next", extra: "dropped" }) }, { type: "next" });
-  for (const bad of [null, [], "next", { type: "seekTo", positionMs: -1 }, { type: "setVolume", volume: 101 }, { type: "setRepeat", repeat: "all" },
-    { type: "playUri", uri: "https://open.spotify.com/track/x" }, { type: "playUri", uri: "spotify:track:short" }, { type: "transferToDevice", deviceId: "a b" },
-    { type: "playQueueIndex", index: 1.5 }, { type: "volumeUp", step: 0 }, { type: "unknown" }]) {
+  for (const bad of [
+    null,
+    [],
+    "next",
+    { type: "seekTo", positionMs: -1 },
+    { type: "setVolume", volume: 101 },
+    { type: "setRepeat", repeat: "all" },
+    { type: "playUri", uri: "https://open.spotify.com/track/x" },
+    { type: "playUri", uri: "spotify:track:short" },
+    { type: "transferToDevice", deviceId: "a b" },
+    { type: "playQueueIndex", index: 1.5 },
+    { type: "volumeUp", step: 0 },
+    { type: "unknown" }
+  ]) {
     assert.equal(parsePlayerCommand(bad), null, JSON.stringify(bad));
   }
   assert.equal(parsePlayerCommand({ type: "setRepeat", repeat: "context" }).repeat, "context");
@@ -258,10 +282,20 @@ function state(progress, overrides = {}) {
     const { EventEmitter } = require("node:events");
     const log = [];
     class FakeProvider extends EventEmitter {
-      constructor(id) { super(); this.id = id; }
-      async start() { log.push(`start:${this.id}`); this.emit("snapshot", { volume: 30 }); }
-      async stop() { log.push(`stop:${this.id}`); }
-      async execute(command) { log.push(`${this.id}:${command.type}:${command.volume ?? command.repeat ?? ""}`); }
+      constructor(id) {
+        super();
+        this.id = id;
+      }
+      async start() {
+        log.push(`start:${this.id}`);
+        this.emit("snapshot", { volume: 30 });
+      }
+      async stop() {
+        log.push(`stop:${this.id}`);
+      }
+      async execute(command) {
+        log.push(`${this.id}:${command.type}:${command.volume ?? command.repeat ?? ""}`);
+      }
     }
     const settings = { "shortcuts.volumeDelta": 5 };
     let created = 0;
@@ -273,7 +307,10 @@ function state(progress, overrides = {}) {
     await manager.execute({ type: "cycleRepeat" });
     await manager.execute({ type: "next" });
     let hooked = 0;
-    manager.beforeProviderStop(async provider => { hooked++; await provider.execute({ type: "setVolume", volume: 50 }); });
+    manager.beforeProviderStop(async provider => {
+      hooked++;
+      await provider.execute({ type: "setVolume", volume: 50 });
+    });
     await manager.stop();
     assert.equal(hooked, 1);
     assert.deepEqual(log, ["start:connect", "connect:setVolume:35", "connect:setRepeat:context", "connect:next:", "connect:setVolume:50", "stop:connect"]);
@@ -425,11 +462,21 @@ function state(progress, overrides = {}) {
       await write("ignored.txt", { ...manifest, id: "text" });
       await fs.mkdir(path.join(directory, "folder.json"));
       for (const [i, change] of [
-        { id: "duplicate" }, { id: "duplicate" }, { id: "__proto__" }, { id: "constructor" },
-        { id: "toString" }, { id: "prototype" }, { id: "../invalid" }, { id: 42 },
-        { id: "empty", name: " " }, { id: "control", name: "a\nb" }, { id: "invalid", name: {} },
-        { id: "unknown", permissions: ["player.read", "unknown"] }, { id: "nonstring", permissions: [true] }
-      ].entries()) await write(`reject-${i}.json`, { ...manifest, ...change });
+        { id: "duplicate" },
+        { id: "duplicate" },
+        { id: "__proto__" },
+        { id: "constructor" },
+        { id: "toString" },
+        { id: "prototype" },
+        { id: "../invalid" },
+        { id: 42 },
+        { id: "empty", name: " " },
+        { id: "control", name: "a\nb" },
+        { id: "invalid", name: {} },
+        { id: "unknown", permissions: ["player.read", "unknown"] },
+        { id: "nonstring", permissions: [true] }
+      ].entries())
+        await write(`reject-${i}.json`, { ...manifest, ...change });
       const outside = path.join(fixture, "outside.json");
       await fs.writeFile(outside, JSON.stringify({ ...manifest, id: "outside" }));
       assert.equal((await listPluginManifests(outside)).length, 0, "A blocked directory must not fail Settings");
@@ -454,7 +501,10 @@ function state(progress, overrides = {}) {
   {
     // Exercise the Windows fallback even on hosts without permission to create symlinks.
     const info = { isFile: () => true, dev: 1n, ino: 2n, size: 3n };
-    let entry = info, opens = 0, closes = 0, bytes = 0;
+    let entry = info,
+      opens = 0,
+      closes = 0,
+      bytes = 0;
     const descriptor = {
       stat: async () => info,
       read: async (buffer, offset, length) => {
@@ -463,15 +513,24 @@ function state(progress, overrides = {}) {
         bytes++;
         return { bytesRead: 1 };
       },
-      close: async () => { closes++; }
+      close: async () => {
+        closes++;
+      }
     };
     const { readLocalText } = await load("local-text.ts", undefined, {
       require: name => {
         if (name === "node:fs") return { constants: { O_RDONLY: 0 } };
-        if (name === "node:fs/promises") return {
-          open: async () => { opens++; return descriptor; },
-          lstat: async () => { assert.equal(opens, closes + 1); return entry; }
-        };
+        if (name === "node:fs/promises")
+          return {
+            open: async () => {
+              opens++;
+              return descriptor;
+            },
+            lstat: async () => {
+              assert.equal(opens, closes + 1);
+              return entry;
+            }
+          };
         return require(name);
       }
     });
@@ -494,10 +553,16 @@ function state(progress, overrides = {}) {
     const source = ts.createSourceFile("application.ts", text, ts.ScriptTarget.Latest);
     const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "registerShortcuts");
     const shortcuts = { playPause: "A", next: "A", previous: "invalid", shuffle: "reserved" };
-    const callbacks = new Map(), failures = new Map(), sent = [];
+    const callbacks = new Map(),
+      failures = new Map(),
+      sent = [];
     const context = {
-      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} },
-      sendMainWindowNavigation: direction => sent.push(direction), runCommand: command => sent.push(command.type), mediaKeys: { sync() {} },
+      store: { get: () => shortcuts },
+      memoryStore: failures,
+      log: { info() {} },
+      sendMainWindowNavigation: direction => sent.push(direction),
+      runCommand: command => sent.push(command.type),
+      mediaKeys: { sync() {} },
       globalShortcut: {
         unregisterAll: () => callbacks.clear(),
         register(key, callback) {
@@ -510,14 +575,23 @@ function state(progress, overrides = {}) {
     };
     const register = vm.runInNewContext(ts.transpile(fn.getText(source), { target: ts.ScriptTarget.ES2022 }) + "\nregisterShortcuts", context);
     register();
-    assert.deepEqual([...failures].filter(([, failed]) => failed).map(([key]) => key), [
-      "shortcutsNextRegisterFailed", "shortcutsPreviousRegisterFailed", "shortcutsShuffleRegisterFailed"
-    ]);
+    assert.deepEqual(
+      [...failures].filter(([, failed]) => failed).map(([key]) => key),
+      ["shortcutsNextRegisterFailed", "shortcutsPreviousRegisterFailed", "shortcutsShuffleRegisterFailed"]
+    );
     callbacks.get("A")();
     assert.deepEqual(sent, ["playPause"]);
     Object.assign(shortcuts, {
-      playPause: "", next: "N", previous: "P", toggleLike: "U", repeat: "R",
-      volumeUp: "I", volumeDown: "J", shuffle: "S", navigateBack: "B", navigateForward: "F"
+      playPause: "",
+      next: "N",
+      previous: "P",
+      toggleLike: "U",
+      repeat: "R",
+      volumeUp: "I",
+      volumeDown: "J",
+      shuffle: "S",
+      navigateBack: "B",
+      navigateForward: "F"
     });
     register();
     assert.ok(!callbacks.has("A") && ![...failures.values()].some(Boolean));

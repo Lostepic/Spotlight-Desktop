@@ -11,9 +11,8 @@
 //   engine:event      send    engine -> main  (event: EngineEvent)      validated with parseEngineEvent in main
 //   engine:command    push    main -> engine  (command: EngineCommand)  sent by EngineHost.command()
 //
-// Audio output selection does not go through these channels: the SDK plays inside its own https://sdk.scdn.co
-// iframe, which the engine page cannot reach (cross-origin), so main enumerates outputs and calls setSinkId in that
-// frame directly (src/main/engine/output.ts).
+// There is no in-app output device selection: the SDK's own https://sdk.scdn.co iframe is never scripted or given
+// extra permissions. Users pick the speaker for Spotlight Desktop in the operating system's volume mixer.
 //
 // Hard rules: the engine only plays what the SDK plays. No stream capture, no Web Audio processing of the SDK's
 // output, no ad blocking or skipping, no DRM circumvention.

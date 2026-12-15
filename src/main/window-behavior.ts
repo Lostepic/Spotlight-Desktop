@@ -41,8 +41,9 @@ export function settingsWindowPlacement(parent: Rectangle, workArea: Rectangle) 
 
   return {
     ...visibleWindowBounds(target, [workArea], { width: 1, height: 1 }),
-    minWidth: Math.min(520, width),
-    minHeight: Math.min(320, height)
+    // Room for the settings navigation beside a readable form (tests/ui-shots/scenarios.cjs "settings-min").
+    minWidth: Math.min(640, width),
+    minHeight: Math.min(480, height)
   };
 }
 

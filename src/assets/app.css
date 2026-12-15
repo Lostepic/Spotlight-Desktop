@@ -1,8 +1,147 @@
+/*
+ * Spotlight Desktop layout system. Shared by every window (main, Settings, companion authorization).
+ * Colours live in themes.css (per theme, [data-theme] on <html>); this file holds everything that is the same in
+ * every theme. Full guide with examples: docs/UI.md.
+ *
+ * Spacing      --space-0 ... --space-10    0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 56 px (a 4 px grid)
+ *              --gutter                   page padding, grows with the window (16 -> 40 px)
+ * Type         --text-xs ... --text-display clamp()-based, scales gently with the viewport width
+ *              --leading-tight / --leading-normal, --weight-regular/medium/semibold/bold
+ * Radii        --radius-xs ... --radius-xl, --radius-pill
+ * Shadows      --shadow-sm / --shadow-md / --shadow-lg (popovers, sheets, dialogs)
+ * Motion       --duration-fast/normal/slow, --ease-standard/--ease-emphasized/--ease-exit.
+ *              Under prefers-reduced-motion the durations collapse to ~0, so use the variables and motion
+ *              respects the setting automatically.
+ * Hit targets  --hit-min (32 px, desktop), --hit-touch (44 px, Small Display; never below 40)
+ * Chrome sizes --titlebar-height 36, --player-bar-height 88, --sidebar-width (clamped 200-264)
+ *
+ * Z-index layers: never write a raw z-index number, pick a layer. Everything that floats over the page
+ * (menus, popovers, palette, dialogs, toasts) is teleported to <body> by the components in
+ * src/renderer/components/ui/, so these layers compare globally and nothing gets trapped in a stacking context.
+ *   --z-base        0     normal flow
+ *   --z-raised      1     an element lifted above its siblings (hover cards, focus)
+ *   --z-sticky      10    sticky headers inside a scroll area
+ *   --z-titlebar    20    window title bar
+ *   --z-player-bar  30    the player bar / bottom navigation
+ *   --z-overlay     40    full-window views over the app (Ambient, Small Display lyrics, idle clock)
+ *   --z-dropdown    100   menus anchored to a control (sleep timer, overflow menus)
+ *   --z-popover     110   popovers and pickers (Play on)
+ *   --z-palette     200   command palette
+ *   --z-modal       300   modal dialogs and sheets (+ their scrim)
+ *   --z-toast       400   toasts and status messages, above everything
+ *
+ * App shell: .app-shell is a grid of titlebar / sidebar + main / player bar. Only .app-main scrolls (one scroll
+ * container per view). Sticky things inside it use --z-sticky; the player bar is a grid row, not a fixed overlay,
+ * so content never slides underneath it. If a bar does float over content (translucent, blurred), give the scroll
+ * area matching padding with --scroll-pad-top / --scroll-pad-bottom (see .scroll-area).
+ */
 @import "./themes.css";
 
 @font-face {
   font-family: "Work Sans";
   src: url("./fonts/WorkSans-VariableFont_wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: block;
+}
+
+:root {
+  /* Spacing (4 px grid). */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 20px;
+  --space-7: 24px;
+  --space-8: 32px;
+  --space-9: 40px;
+  --space-10: 56px;
+  --gutter: clamp(16px, 2.4vw, 40px);
+
+  /* Type scale: min at ~720 px wide, max at ~2560 px wide. */
+  --font-sans: "Work Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --text-xs: clamp(11px, 0.62rem + 0.12vw, 12px);
+  --text-sm: clamp(12px, 0.7rem + 0.14vw, 13.5px);
+  --text-md: clamp(13.5px, 0.78rem + 0.16vw, 15px);
+  --text-lg: clamp(15px, 0.86rem + 0.25vw, 18px);
+  --text-xl: clamp(18px, 0.95rem + 0.5vw, 24px);
+  --text-2xl: clamp(22px, 1rem + 0.9vw, 32px);
+  --text-display: clamp(28px, 1.1rem + 1.8vw, 56px);
+  --leading-tight: 1.2;
+  --leading-normal: 1.45;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* Radii. */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+
+  /* Shadows: tuned for dark themes, still subtle on Daylight. */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.25);
+  --shadow-md: 0 6px 18px rgb(0 0 0 / 0.28), 0 1px 3px rgb(0 0 0 / 0.2);
+  --shadow-lg: 0 18px 48px rgb(0 0 0 / 0.42), 0 2px 8px rgb(0 0 0 / 0.24);
+
+  /* Motion. */
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --duration-slow: 320ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.3, 0, 0, 1.15);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+
+  /* Hit targets. */
+  --hit-min: 32px;
+  --hit-touch: 44px;
+
+  /* Chrome sizes. */
+  --titlebar-height: 36px;
+  --player-bar-height: 88px;
+  --sidebar-width: clamp(200px, 16vw, 264px);
+  --content-max: 1680px;
+
+  /* Focus ring. */
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+
+  /* Layers (see the table above). */
+  --z-base: 0;
+  --z-raised: 1;
+  --z-sticky: 10;
+  --z-titlebar: 20;
+  --z-player-bar: 30;
+  --z-overlay: 40;
+  --z-dropdown: 100;
+  --z-popover: 110;
+  --z-palette: 200;
+  --z-modal: 300;
+  --z-toast: 400;
+
+  /* Overlay colours derived from the theme. */
+  --scrim: color-mix(in srgb, var(--bg-sunken) 62%, transparent);
+  --surface-overlay: color-mix(in srgb, var(--bg-elevated) 96%, var(--text) 4%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 1ms;
+    --duration-normal: 1ms;
+    --duration-slow: 1ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 html,
@@ -11,7 +150,7 @@ body,
   margin: 0;
   height: 100%;
   color: var(--text);
-  font-family: "Work Sans", sans-serif;
+  font-family: var(--font-sans);
   overflow: hidden;
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -26,17 +165,417 @@ body,
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
+  color: inherit;
+}
+
+img,
+video,
+canvas {
+  max-width: 100%;
+}
+
+/* Long words and URLs wrap instead of pushing their box wider (break-word keeps min-content sizing unchanged). */
+p,
+h1,
+h2,
+h3,
+h4,
+li,
+dd,
+dt,
+label,
+code {
+  overflow-wrap: break-word;
 }
 
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
 [tabindex]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+::selection {
+  background: var(--accent-line);
+}
+
+/*
+ * Thin, theme-aware scrollbars everywhere, without the Windows arrow buttons. These use the ::-webkit-scrollbar
+ * pseudo-elements on purpose: Chromium draws arrow buttons for the standard scrollbar-width: thin on Windows. A
+ * component can still hide its scrollbar with scrollbar-width: none (the standard property wins over these).
+ */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--border-strong) padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  border-width: 2px;
+  background: var(--text-muted, var(--border-strong)) padding-box;
+}
+::-webkit-scrollbar-button,
+::-webkit-scrollbar-corner {
+  display: none;
+  background: transparent;
+}
+
+.material-symbols-outlined {
+  /* Icons never stretch their row or wrap. */
+  flex: none;
+  line-height: 1;
+  user-select: none;
+}
 .material-symbols-outlined.filled {
   font-variation-settings: "FILL" 1;
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * App shell: titlebar / (sidebar | main) / player bar. Only .app-main scrolls.
+ *
+ *   <div class="app-shell">
+ *     <TitleBar class="app-titlebar" />
+ *     <nav class="app-sidebar">...</nav>
+ *     <main class="app-main scroll-area">...</main>
+ *     <PlayerBar class="app-player" />
+ *   </div>
+ * ------------------------------------------------------------------------------------------------ */
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "titlebar titlebar"
+    "sidebar main"
+    "player player";
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.app-shell.no-sidebar {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "titlebar" "main" "player";
+}
+.app-titlebar {
+  grid-area: titlebar;
+  z-index: var(--z-titlebar);
+}
+.app-sidebar {
+  grid-area: sidebar;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.app-main {
+  grid-area: main;
+  min-width: 0;
+  min-height: 0;
+}
+.app-player {
+  grid-area: player;
+  z-index: var(--z-player-bar);
+}
+
+/* One scroller per view. Sticky chrome inside it sets --scroll-pad-top/bottom so the first and last items stay
+ * clear of it; scroll-padding keeps keyboard focus and scrollIntoView clear too. */
+.scroll-area {
+  --scroll-pad-top: 0px;
+  --scroll-pad-bottom: var(--space-7);
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: var(--scroll-pad-top);
+  padding-bottom: var(--scroll-pad-bottom);
+  scroll-padding-top: calc(var(--scroll-pad-top) + var(--space-3));
+  scroll-padding-bottom: calc(var(--scroll-pad-bottom) + var(--space-3));
+}
+.scroll-area.horizontal {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+/* A header that stays at the top of its scroll area. Opaque by default; .translucent blurs what passes under. */
+.sticky-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--bg);
+}
+.sticky-header.translucent {
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+}
+
+/* Page content: gutters, a readable max width, centred on very wide windows. */
+.page {
+  width: 100%;
+  max-width: var(--content-max);
+  margin-inline: auto;
+  padding: var(--space-7) var(--gutter) var(--space-8);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Utilities
+ * ------------------------------------------------------------------------------------------------ */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--stack-gap, var(--space-4));
+  min-width: 0;
+}
+.cluster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--cluster-gap, var(--space-3));
+  min-width: 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--row-gap, var(--space-3));
+  min-width: 0;
+}
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.no-shrink {
+  flex-shrink: 0;
+}
+/* Auto-filling card grid; set --grid-min to change the column width. */
+.auto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--grid-min, 160px), 100%), 1fr));
+  gap: var(--grid-gap, var(--space-5));
+}
+.truncate {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.line-clamp-2,
+.line-clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.line-clamp-2 {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+.line-clamp-3 {
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+.muted {
+  color: var(--text-muted);
+}
+.faint {
+  color: var(--text-faint);
+}
+
+/* Type helpers. */
+.text-xs {
+  font-size: var(--text-xs);
+}
+.text-sm {
+  font-size: var(--text-sm);
+}
+.text-md {
+  font-size: var(--text-md);
+}
+.text-lg {
+  font-size: var(--text-lg);
+}
+.text-xl {
+  font-size: var(--text-xl);
+  line-height: var(--leading-tight);
+}
+.text-2xl {
+  font-size: var(--text-2xl);
+  line-height: var(--leading-tight);
+}
+.text-display {
+  font-size: var(--text-display);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+
+/* Surfaces. */
+.surface-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.surface-overlay {
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+/* Buttons. Components may keep their own styles; these are the shared defaults. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: var(--hit-min);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+.btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn.danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
+/* Empty, loading and error states: one look everywhere. */
+.state-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 160px;
+  padding: var(--space-8) var(--gutter);
+  color: var(--text-muted);
+  text-align: center;
+}
+.state-panel .material-symbols-outlined {
+  font-size: 40px;
+  color: var(--text-faint);
+}
+.state-panel h2,
+.state-panel h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--text-lg);
+}
+.state-panel p {
+  margin: 0;
+  max-width: 46ch;
+  font-size: var(--text-sm);
+}
+.state-panel.error .material-symbols-outlined {
+  color: var(--danger);
+}
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, var(--surface) 0%, var(--surface-hover) 50%, var(--surface) 100%);
+  background-size: 200% 100%;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+@keyframes skeleton {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+.spin {
+  animation: spin 900ms linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Shared enter/leave transitions for <Transition name="...">. */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--duration-normal) var(--ease-standard);
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+.pop-enter-active {
+  transition:
+    opacity var(--duration-fast) var(--ease-standard),
+    transform var(--duration-normal) var(--ease-emphasized);
+}
+.pop-leave-active {
+  transition:
+    opacity var(--duration-fast) var(--ease-exit),
+    transform var(--duration-fast) var(--ease-exit);
+}
+.pop-enter-from,
+.pop-leave-to {
+  opacity: 0;
+  transform: scale(0.96) translateY(-4px);
+}
+.sheet-enter-active,
+.sheet-leave-active {
+  transition:
+    opacity var(--duration-normal) var(--ease-standard),
+    transform var(--duration-slow) var(--ease-standard);
+}
+.sheet-enter-from,
+.sheet-leave-to {
+  opacity: 0;
+  transform: translateY(24px);
 }

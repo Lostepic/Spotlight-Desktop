@@ -4,7 +4,7 @@ Spotlight Desktop is an independent client for Spotify. It is not affiliated wit
 
 Spotlight is a standalone app: every screen is its own interface, and it plays music itself through its **built-in player**, which uses Spotify's official Web Playback SDK and appears in your Spotify account as the Connect device **Spotlight Desktop**. You can also play on any of your other Spotify Connect devices from **Play on**. Spotify Premium is required.
 
-Settings open from the gear in the title bar (or the tray menu). They have nine tabs: General, Appearance, Spotify account, Playback, Audio, Lyrics & stats, Integrations, Shortcuts and About. The search box at the top searches every tab.
+Settings open from the gear in the title bar (or the tray menu). They have eleven sections in the sidebar: Playback, Appearance, Audio, Shortcuts, Small Display, Discord & scrobbling, Stream Deck & OBS, Lyrics & stats, Spotify account, General and About. The search box at the top of the sidebar (Ctrl+F or /) searches every setting; Enter jumps to it.
 
 ## First-run setup
 
@@ -50,7 +50,7 @@ The built-in player needs three extra permissions (`streaming`, `user-read-email
 
 ### Sound quality and output
 
-- The built-in player streams what Spotify gives its web player: up to about 256 kbps AAC. **Settings → Audio → Output device** chooses where it plays; **System default** follows Windows.
+- The built-in player streams what Spotify gives its web player: up to about 256 kbps AAC. It plays through the system default output. To use a different speaker, open Windows Settings → System → Sound → Volume mixer and choose an output device for Spotlight Desktop.
 - For lossless, choose the official Spotify app under **Play on**, then in the official app open **Settings → Audio quality** and set **Streaming quality** to **Lossless**. Lossless needs a plan that includes it.
 - Spotlight has no in-app equalizer, because Spotify's stream is DRM-protected. A system-wide EQ such as [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) on Windows works with both the built-in player and the official app, because it applies to the Windows output device. **Settings → Audio** has links for both.
 
@@ -80,7 +80,7 @@ The button with the desktop icon returns to the normal layout.
 
 ## Stream Deck and other companions
 
-1. **Settings → Integrations**: turn on **Companion and plugin server**. It listens only on this computer, at `127.0.0.1:9873`.
+1. **Settings → Stream Deck & OBS**: turn on **Companion server**. It listens only on this computer, at `127.0.0.1:9873`.
 2. Turn on **Pair a Stream Deck or companion**.
 3. In your Stream Deck plugin, set the host to `127.0.0.1` and the port to `9873`, then start authorization. Plugins written for YTM Desktop work once their port is changed from 9863 to 9873.
 4. Spotlight shows an approval window with the plugin name and a four-digit code. Check the code matches the plugin and choose **Allow**.
@@ -99,7 +99,7 @@ Keys show "Not paired", "Offline" or "Pair again" when they cannot reach Spotlig
 
 ## Other integrations
 
-All under **Settings → Integrations**. Details are in [INTEGRATIONS.md](INTEGRATIONS.md).
+Discord, ListenBrainz and Last.fm are under **Settings → Discord & scrobbling**; the now-playing export is under **Settings → Stream Deck & OBS**; notifications are under **Settings → General**. Details are in [INTEGRATIONS.md](INTEGRATIONS.md).
 
 - **Discord Rich Presence**: see [Discord](#discord) below.
 - **ListenBrainz**: paste your user token from listenbrainz.org.
@@ -133,7 +133,7 @@ Turn on **Discord rich presence** and your Discord profile shows **Listening to 
 1. Open <https://discord.com/developers/applications>, sign in, and choose **New Application**. Name it **Spotlight Desktop** (Discord shows this name in "Listening to ..." when the headline is set to the app name).
 2. Optional but recommended: on **Rich Presence → Art Assets**, upload the Spotlight icon (`config/icons/spotlight-1024.png` in the source, or any square PNG of at least 512 × 512) and name the asset `spotlight`. It is shown when a track has no album art, and as the small badge on the album art.
 3. On **General Information**, copy the **Application ID** (a number of 17 to 20 digits; it is public, not a secret).
-4. In Spotlight, paste it in **Settings → Integrations → Discord application ID (optional)**. Spotlight reconnects straight away.
+4. In Spotlight, paste it in **Settings → Discord & scrobbling → Discord application ID**. Spotlight reconnects straight away.
 
 Discord allows 5 activity updates every 20 seconds, so when you skip through many songs quickly your profile catches up a few seconds later. If nothing shows up, check that **Discord → User Settings → Activity Privacy → Share your detected activities with others** is on.
 

@@ -145,6 +145,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private ensuringDevice: Promise<string | null> | null = null;
   /** ENGINE: when the last player_state_changed from the engine was applied (polls that started earlier are stale). */
   private engineStateAt = 0;
+  /**
+   * The active device according to the latest successful Web API poll (null id = nothing active) and when it was
+   * sampled. The Web API is the source of truth for WHERE playback is; the SDK only knows about its own player.
+   */
+  private polledDevice: { id: string | null; at: number } | null = null;
   private engineDeviceCheckedAt = 0;
   /** ENGINE: consecutive device lists without the engine (engineMissId = the engine device id they were counted for). */
   private engineMisses = 0;
@@ -305,6 +310,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
         this.idleStreak = 0;
         this.account.setIssue(undefined);
       }
+      this.polledDevice = { id: fields.device?.active === false ? null : (fields.device?.id ?? null), at: sampledAt };
       this.apply(fields);
       // Spotify already has something loaded (playing or paused): it resumes that itself.
       if (fields.track) this.pendingRestore = null;
@@ -460,15 +466,22 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   /**
-   * ENGINE: the engine's device id while playback is on the engine (the SDK reports a player state and the last poll,
-   * if any, agrees), otherwise null. Commands then go to the SDK directly.
+   * ENGINE: the engine's device id while the engine is the ACTIVE device, otherwise null. Commands then go to the SDK
+   * directly; in every other case they go to the Web API for the active device.
+   *
+   * The engine counts as active only when (1) the SDK reports a player state, (2) the latest state the provider
+   * applied names the engine as the device (no device known = not active), and (3) no Web API poll sampled after
+   * the engine's last state says another device (or none) is active. An idle engine keeps its last SDK state after
+   * playback moves to e.g. the official app; sending pause/resume to it then did nothing / started its old track.
    */
   private engineActiveId(): string | null {
     const engine = this.context.engine;
     const id = engine?.deviceId;
     if (!engine || !id || !engine.playerState) return null;
-    const device = this.fields?.device;
-    return !device || device.id === id ? id : null;
+    if (this.fields?.device?.id !== id) return null;
+    const polled = this.polledDevice;
+    if (polled && polled.id !== id && polled.at >= this.engineStateAt) return null;
+    return id;
   }
 
   /** ENGINE: runs an SDK call when the engine is the active device. False = not possible, use the Web API. */
@@ -489,8 +502,16 @@ export default class ConnectProvider extends BasePlaybackProvider {
     const engine = this.context.engine;
     const id = engine?.deviceId;
     if (!engine || !id) return;
+    // A paused state from an engine that the Web API says is not the active device is stale (the SDK keeps its last
+    // track after playback moves elsewhere): it must not claim the device. A playing engine is always active.
+    const polled = this.polledDevice;
+    if (state.paused && polled && polled.id && polled.id !== id) {
+      this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+      return;
+    }
     const now = Date.now();
     this.engineStateAt = now;
+    this.polledDevice = { id, at: now };
     const track = state.track ? engineTrackToTrack(state.track, state.durationMs) : null;
     const duration = track?.durationMs || state.durationMs;
     const elapsed = !state.paused && state.timestamp > 0 ? Math.max(0, Math.min(2_000, now - state.timestamp)) : 0;
@@ -1075,6 +1096,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.idleStreak = 0;
     this.errorStreak = 0;
     this.engineStateAt = 0;
+    this.polledDevice = null;
   }
 }
 

@@ -9,6 +9,14 @@ onErrorCaptured(error => {
   settingsError.value = true;
   return false;
 });
+
+// Apply the theme before the settings finish loading so the loading screen already matches (Settings.vue keeps it in sync).
+void window.spotlight.store
+  .get("appearance")
+  .then(appearance => {
+    if (typeof appearance?.themePreset === "number") document.documentElement.dataset.theme = String(appearance.themePreset);
+  })
+  .catch((): void => undefined);
 </script>
 
 <template>
@@ -17,14 +25,14 @@ onErrorCaptured(error => {
     <Suspense v-if="!settingsError">
       <Settings class="settings" />
       <template #fallback>
-        <div class="settings status">
-          <span class="spinner material-symbols-outlined">progress_activity</span>
+        <div class="settings status" role="status">
+          <span class="material-symbols-outlined spin" aria-hidden="true">progress_activity</span>
           <p>Loading settings…</p>
         </div>
       </template>
     </Suspense>
-    <div v-else class="settings status error">
-      <span class="material-symbols-outlined">error</span>
+    <div v-else class="settings status error" role="alert">
+      <span class="material-symbols-outlined" aria-hidden="true">error</span>
       <h2>Settings could not be loaded</h2>
       <p>Close this window and try again.</p>
     </div>
@@ -32,46 +40,42 @@ onErrorCaptured(error => {
 </template>
 
 <style scoped>
-.settings {
-  background: #0d0d13;
-  min-height: 0;
-  overflow: hidden;
-}
-
 .container {
   width: 100%;
   height: 100%;
-  background: #0d0d13;
+  background: var(--bg);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
 }
-
+.titlebar {
+  z-index: var(--z-titlebar);
+}
+.settings {
+  min-height: 0;
+  overflow: hidden;
+}
 .status {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: #aaa6af;
+  gap: var(--space-2);
+  color: var(--text-muted);
 }
-
 .status .material-symbols-outlined {
   font-size: 30px;
-  color: #ff5261;
+  color: var(--accent);
+}
+.status.error .material-symbols-outlined {
+  color: var(--danger);
 }
 .status h2 {
-  margin: 12px 0 0;
-  color: #f6f7fb;
-  font-size: 18px;
+  margin: var(--space-3) 0 0;
+  color: var(--text);
+  font-size: var(--text-lg);
 }
 .status p {
-  margin: 8px 0;
-}
-.spinner {
-  animation: spin 900ms linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+  margin: 0;
 }
 </style>

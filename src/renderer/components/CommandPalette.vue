@@ -15,10 +15,13 @@ import {
   type PartialPowerBridge,
   type SleepTimerStatus
 } from "~shared/palette";
+import UiModal from "./ui/UiModal.vue";
 
 // Command palette (Ctrl+K / Cmd+K): fuzzy search over app and playback commands plus provider
 // search results. Keyboard-first: ↑/↓ choose, Enter runs, Esc closes,
 // Backspace on an empty field leaves the playlist picker. Combobox + listbox semantics.
+// Rendered by the shared UiModal on the palette layer (teleported, scrim, focus restore); the field and the footer
+// stay put and only the result list scrolls.
 
 const props = withDefaults(
   defineProps<{
@@ -278,8 +281,9 @@ function keydown(event: KeyboardEvent) {
       }
       break;
     case "Tab":
-      // Focus stays in the field; Tab moves through the options like the arrow keys.
+      // Focus stays in the field; Tab moves through the options like the arrow keys (not the modal's Tab trap).
       event.preventDefault();
+      event.stopPropagation();
       if (count) active.value = (active.value + (event.shiftKey ? count - 1 : 1)) % count;
       break;
   }
@@ -308,10 +312,18 @@ defineExpose({ openPalette, closePalette });
 </script>
 
 <template>
-  <div v-if="open" class="palette-backdrop" @mousedown.self="closePalette">
-    <section class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+  <UiModal
+    :open="open"
+    layer="palette"
+    size="md"
+    label="Command palette"
+    :closable="false"
+    class="command-palette palette"
+    @update:open="value => !value && closePalette()"
+  >
+    <template #header>
       <div class="field">
-        <button v-if="view === 'playlists'" class="back" aria-label="Back to commands" @click="view = 'commands'">
+        <button v-if="view === 'playlists'" class="back" aria-label="Back to commands" title="Back (Backspace)" @click="view = 'commands'">
           <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
         </button>
         <span v-else class="material-symbols-outlined lead" aria-hidden="true">search</span>
@@ -320,6 +332,7 @@ defineExpose({ openPalette, closePalette });
           v-model="query"
           type="text"
           role="combobox"
+          data-autofocus
           aria-autocomplete="list"
           :aria-expanded="entries.length > 0"
           :aria-controls="listId"
@@ -333,84 +346,60 @@ defineExpose({ openPalette, closePalette });
         />
         <kbd class="shortcut">{{ shortcutLabel }}</kbd>
       </div>
-      <div :id="listId" ref="list" class="options" role="listbox" :aria-label="view === 'playlists' ? 'Playlists' : 'Commands and results'">
-        <template v-for="(entry, index) in entries" :key="entry.id">
-          <div v-if="showsGroup(index)" class="group" role="presentation">{{ entry.group }}</div>
-          <div
-            :id="optionId(index)"
-            class="option"
-            role="option"
-            :aria-selected="index === active"
-            @mousemove="active = index"
-            @mousedown.prevent
-            @click="run(entry)"
-          >
-            <img v-if="entry.artworkUrl" class="art" :src="entry.artworkUrl" alt="" referrerpolicy="no-referrer" draggable="false" />
-            <span v-else class="material-symbols-outlined icon" aria-hidden="true">{{ entry.icon }}</span>
-            <span class="copy">
-              <span class="title">{{ entry.title }}</span>
-              <span v-if="entry.subtitle" class="subtitle">{{ entry.subtitle }}</span>
-            </span>
-            <span v-if="index === active" class="material-symbols-outlined enter" aria-hidden="true">keyboard_return</span>
-          </div>
-        </template>
-        <p v-if="!entries.length && emptyText" class="empty">{{ emptyText }}</p>
+    </template>
+    <div :id="listId" ref="list" class="options" role="listbox" :aria-label="view === 'playlists' ? 'Playlists' : 'Commands and results'">
+      <template v-for="(entry, index) in entries" :key="entry.id">
+        <div v-if="showsGroup(index)" class="group" role="presentation">{{ entry.group }}</div>
+        <div
+          :id="optionId(index)"
+          class="option"
+          role="option"
+          :aria-selected="index === active"
+          @mousemove="active = index"
+          @mousedown.prevent
+          @click="run(entry)"
+        >
+          <img v-if="entry.artworkUrl" class="art" :src="entry.artworkUrl" alt="" referrerpolicy="no-referrer" draggable="false" />
+          <span v-else class="material-symbols-outlined icon" aria-hidden="true">{{ entry.icon }}</span>
+          <span class="copy">
+            <span class="title">{{ entry.title }}</span>
+            <span v-if="entry.subtitle" class="subtitle">{{ entry.subtitle }}</span>
+          </span>
+          <span v-if="index === active" class="material-symbols-outlined enter" aria-hidden="true">keyboard_return</span>
+        </div>
+      </template>
+      <div v-if="!entries.length && emptyText" class="empty">
+        <span class="material-symbols-outlined" :class="{ spin: searching || playlistsLoading }" aria-hidden="true">{{
+          searching || playlistsLoading ? "progress_activity" : "search_off"
+        }}</span>
+        <p>{{ emptyText }}</p>
       </div>
-      <footer>
-        <span class="status" role="status" aria-live="polite">{{ message || (searching ? "Searching…" : "") }}</span>
-        <span class="keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Enter</kbd> run <kbd>Esc</kbd> close</span>
-      </footer>
-    </section>
-  </div>
+    </div>
+    <template #footer>
+      <span class="status" role="status" aria-live="polite">{{ message || (searching ? "Searching…" : "") }}</span>
+      <span class="keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd> choose <kbd>Enter</kbd> run <kbd>Esc</kbd> close</span>
+    </template>
+  </UiModal>
 </template>
 
 <style scoped>
-.palette-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: max(48px, 12vh) 16px 16px;
-  background: color-mix(in srgb, var(--bg) 55%, transparent);
-  backdrop-filter: blur(6px);
-}
-.palette {
-  width: min(620px, 100%);
-  max-height: min(560px, 100%);
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  border-radius: 16px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text);
-  box-shadow: 0 24px 72px #00000085;
-  overflow: hidden;
-  animation: palette-in 140ms ease-out;
-}
-@keyframes palette-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.985);
-  }
-}
 .field {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
 }
 .lead {
   color: var(--text-faint);
-  padding: 0 4px;
+  padding: 0 var(--space-2);
 }
 .back {
+  flex: none;
   width: 36px;
   height: 36px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-muted);
   display: inline-flex;
@@ -431,40 +420,42 @@ input {
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: 16px;
+  font-size: var(--text-lg);
+}
+input:focus-visible {
+  outline: none;
 }
 input::placeholder {
   color: var(--text-faint);
 }
 kbd {
+  flex: none;
   font: inherit;
   font-size: 11px;
   padding: 1px 6px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-muted);
 }
-.options {
-  overflow: auto;
-  padding: 6px;
-  overscroll-behavior: contain;
-}
 .group {
-  padding: 10px 10px 4px;
+  padding: var(--space-4) var(--space-4) var(--space-2);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-faint);
 }
+.group:first-child {
+  padding-top: var(--space-2);
+}
 .option {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--space-4);
   min-height: 44px;
-  padding: 6px 10px;
-  border-radius: 10px;
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 .option[aria-selected="true"] {
@@ -472,6 +463,7 @@ kbd {
   box-shadow: inset 3px 0 0 var(--accent);
 }
 .icon {
+  flex: none;
   width: 32px;
   text-align: center;
   color: var(--text-muted);
@@ -483,7 +475,7 @@ kbd {
 .art {
   width: 32px;
   height: 32px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   object-fit: cover;
   flex: none;
 }
@@ -498,32 +490,35 @@ kbd {
   text-overflow: ellipsis;
 }
 .title {
-  font-size: 14px;
+  font-size: var(--text-md);
 }
 .subtitle {
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--text-muted);
 }
 .enter {
+  flex: none;
   font-size: 16px;
   color: var(--text-faint);
 }
 .empty {
-  margin: 12px 10px;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-8) var(--space-5);
   color: var(--text-muted);
-  font-size: 14px;
+  text-align: center;
 }
-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  font-size: 12px;
+.empty .material-symbols-outlined {
+  font-size: 28px;
   color: var(--text-faint);
 }
+.empty p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
 .status {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -533,7 +528,7 @@ footer {
 .keys {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--space-2);
   flex: none;
 }
 @media (max-width: 520px) {
@@ -542,9 +537,29 @@ footer {
     display: none;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .palette {
-    animation: none;
-  }
+</style>
+
+<style>
+/* UiModal is teleported: size the palette and tighten its sections (not scoped). */
+.command-palette.ui-modal {
+  max-width: 640px;
+  max-height: min(580px, 100%);
+}
+.command-palette .ui-modal-header {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+}
+.command-palette .ui-modal-body {
+  padding: var(--space-3);
+  scroll-padding-block: var(--space-3);
+}
+.command-palette .ui-modal-footer {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  font-size: var(--text-xs);
+  color: var(--text-faint);
 }
 </style>

@@ -186,11 +186,6 @@ onBeforeUnmount(() => {
             <span><strong>Spotify Premium required.</strong> Spotify only allows playback and remote control for Premium accounts.</span>
           </li>
         </ul>
-        <div class="actions">
-          <button type="button" class="primary" @click="go(2)">
-            Get started<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
-          </button>
-        </div>
         <p class="fineprint">Spotlight Desktop is not affiliated with or endorsed by Spotify. Setup takes about two minutes.</p>
       </div>
 
@@ -230,12 +225,6 @@ onBeforeUnmount(() => {
           </li>
         </ol>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <div class="actions">
-          <button type="button" class="ghost" @click="go(1)"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>Back</button>
-          <button type="button" class="primary" @click="go(3)">
-            I have my app<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
-          </button>
-        </div>
       </div>
 
       <!-- Step 3: Client ID and sign-in -->
@@ -244,16 +233,13 @@ onBeforeUnmount(() => {
           <span class="material-symbols-outlined big-icon pulse" aria-hidden="true">open_in_browser</span>
           <h1 id="onboarding-title" ref="heading" tabindex="-1">Approve in your browser</h1>
           <p class="lead">Your browser opened Spotify's sign-in page. Approve access there, then come back to this window.</p>
-          <div class="actions">
-            <button type="button" class="ghost" @click="cancel"><span class="material-symbols-outlined" aria-hidden="true">close</span>Cancel sign-in</button>
-          </div>
         </template>
         <template v-else>
           <h1 id="onboarding-title" ref="heading" tabindex="-1">Connect your account</h1>
           <p class="lead">
             In your developer app open <b>Settings</b>, copy the <b>Client ID</b> and paste it here. No client secret is needed: Spotlight signs in with PKCE.
           </p>
-          <form class="client-form" @submit.prevent="signIn">
+          <form id="onboarding-form" class="client-form" @submit.prevent="signIn">
             <label for="onboarding-client-id">Client ID</label>
             <input
               id="onboarding-client-id"
@@ -271,15 +257,6 @@ onBeforeUnmount(() => {
               {{ clientIdHint || "Your Client ID is not a secret. Spotlight stores your sign-in encrypted on this computer." }}
             </p>
             <p v-if="error || statusError" class="error" role="alert">{{ error || statusError }}</p>
-            <div class="actions">
-              <button type="button" class="ghost" @click="go(2)"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>Back</button>
-              <button v-if="needsSettings" type="button" class="secondary" @click="openSettings">
-                <span class="material-symbols-outlined" aria-hidden="true">settings</span>Open Settings
-              </button>
-              <button type="submit" class="primary" :disabled="busy || !trimmed">
-                <span class="material-symbols-outlined" aria-hidden="true">login</span>{{ busy ? "Opening browser…" : "Sign in with Spotify" }}
-              </button>
-            </div>
           </form>
           <p class="fineprint">
             New developer apps start in development mode. If Spotify refuses the sign-in, add your Spotify account under <b>User Management</b> in the
@@ -287,17 +264,48 @@ onBeforeUnmount(() => {
           </p>
         </template>
       </div>
+
+      <!-- The step's actions stay in a footer under the scrolling step, so they are always visible. -->
+      <footer class="actions">
+        <template v-if="step === 1">
+          <button type="button" class="primary" @click="go(2)">
+            Get started<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+          </button>
+        </template>
+        <template v-else-if="step === 2">
+          <button type="button" class="ghost" @click="go(1)"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>Back</button>
+          <button type="button" class="primary" @click="go(3)">
+            I have my app<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span>
+          </button>
+        </template>
+        <template v-else-if="signingIn">
+          <button type="button" class="ghost" @click="cancel"><span class="material-symbols-outlined" aria-hidden="true">close</span>Cancel sign-in</button>
+        </template>
+        <template v-else>
+          <button type="button" class="ghost" @click="go(2)"><span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>Back</button>
+          <button v-if="needsSettings" type="button" class="secondary" @click="openSettings">
+            <span class="material-symbols-outlined" aria-hidden="true">settings</span>Open Settings
+          </button>
+          <button type="submit" form="onboarding-form" class="primary" :disabled="busy || !trimmed">
+            <span class="material-symbols-outlined" aria-hidden="true">login</span>{{ busy ? "Opening browser…" : "Sign in with Spotify" }}
+          </button>
+        </template>
+      </footer>
     </div>
   </section>
 </template>
 
 <style scoped>
+/* The section never scrolls: the card fits the window (max-height 100%), its progress header and action footer
+   are fixed rows and only the step content between them scrolls on short windows. */
 .onboarding {
   position: relative;
+  height: 100%;
+  min-height: 0;
   display: grid;
   place-items: center;
-  padding: clamp(16px, 4vw, 40px);
-  overflow: auto;
+  padding: clamp(12px, 4vh, 40px) clamp(16px, 4vw, 40px);
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   isolation: isolate;
@@ -313,9 +321,11 @@ onBeforeUnmount(() => {
 }
 .card {
   width: min(640px, 100%);
+  max-height: 100%;
+  min-height: 0;
   display: grid;
-  gap: 22px;
-  padding: clamp(20px, 4vw, 36px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
   border-radius: 24px;
   border: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
@@ -326,7 +336,7 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: clamp(16px, 3.4vh, 32px) clamp(20px, 4vw, 36px) clamp(10px, 2vh, 18px);
   list-style: none;
 }
 .progress li {
@@ -390,10 +400,15 @@ onBeforeUnmount(() => {
   color: var(--text);
 }
 .step {
+  min-height: 0;
   display: grid;
+  align-content: start;
   gap: 14px;
   justify-items: start;
-  animation: rise 0.28s ease-out;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-2) clamp(20px, 4vw, 36px) var(--space-4);
+  animation: rise var(--duration-slow) var(--ease-emphasized);
 }
 @keyframes rise {
   from {
@@ -502,12 +517,12 @@ h1 {
   user-select: all;
 }
 .actions {
-  width: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
-  margin-top: 6px;
+  padding: var(--space-4) clamp(20px, 4vw, 36px) clamp(16px, 3vh, 28px);
+  border-top: 1px solid var(--border);
 }
 button.primary,
 button.secondary,

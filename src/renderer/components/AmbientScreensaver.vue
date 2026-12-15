@@ -51,3 +51,46 @@ onBeforeUnmount(() => {
 <template>
   <AmbientMode v-if="showing" variant="idle" :player="player" :light="light" @close="dismiss" />
 </template>
+
+<style scoped>
+/* Small Display idle clock fitting: AmbientMode sizes the clock by height only, which overflows narrow
+   and portrait panels. Here the clock also scales with the width, the content column can shrink, and
+   the "last played" card stays inside the screen. The selectors include this component's root scope,
+   so they win over AmbientMode's own rules without touching the desktop ambient view. */
+.ambient.idle :deep(.backdrop) {
+  overflow: hidden;
+}
+.ambient.idle :deep(.content) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: clamp(12px, 4cqh, 32px);
+  padding: clamp(16px, 6cqh, 48px) clamp(16px, 6cqw, 64px);
+}
+.ambient.idle :deep(.clock) {
+  max-width: 100%;
+  align-self: auto;
+}
+.ambient.idle :deep(.time) {
+  font-size: clamp(56px, min(24cqh, 30cqw), 240px);
+}
+.ambient.idle :deep(.track) {
+  max-width: min(100%, 640px);
+  gap: clamp(12px, 3cqw, 32px);
+}
+.ambient.idle :deep(.cover) {
+  width: clamp(56px, 16cqh, 180px);
+}
+/* Daylight-style themes: a light veil keeps the dark clock readable. */
+.ambient.idle.light :deep(.veil) {
+  background: #ffffff9e;
+}
+.ambient.idle.light :deep(.time) {
+  text-shadow: none;
+}
+@container (max-height: 300px) {
+  .ambient.idle :deep(.cover) {
+    display: none;
+  }
+}
+</style>

@@ -21,7 +21,7 @@ Play at your desk, shrink it to a mini-player, put a touch-friendly layout on a 
 
 [User guide](docs/USER-GUIDE.md) · [Changelog](docs/CHANGELOG.md) · [Integrations](docs/INTEGRATIONS.md) · [Stream Deck](docs/STREAM-DECK.md) · [Companion API](docs/COMPANION-API.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-> Status: 0.3.0 is a development release. It has been checked in automated tests and a packaged, VMP-signed build, and remote control of other devices has been used end to end with a real account. The built-in player is new in 0.3.0 and has not yet been used for everyday listening; it needs a VMP-signed build for protected playback (see Install). Expect rough edges.
+> Status: 0.3.1 is a development release. It has been checked in automated tests and a packaged, VMP-signed build, and remote control of other devices has been used end to end with a real account. The built-in player is new in 0.3.0 and has not yet been used for everyday listening; it needs a VMP-signed build for protected playback (see Install). Expect rough edges.
 
 ## Screenshots
 
@@ -48,7 +48,7 @@ Every screen in Spotlight is its own interface: there is no Spotify web page ins
 | What plays the audio | Spotlight itself. Its built-in player uses Spotify's official [Web Playback SDK](https://developer.spotify.com/documentation/web-playback-sdk) and appears in your Spotify account as its own Connect device, **Spotlight Desktop** | Any Spotify Connect device you pick under **Play on**: the official Spotify app on this or another computer, a phone, a speaker, a console |
 | Audio quality | What Spotify streams to its web player: up to about 256 kbps AAC | Whatever that device supports, including **lossless** in the official Spotify app where your plan offers it |
 | Equalizer | No in-app EQ (see below). A system-wide EQ such as Equalizer APO applies, because it works on the Windows output device | Set on that device; system-wide EQ applies to the official app on this computer |
-| Output device | Selectable in **Settings → Audio** | Chosen in that app or device |
+| Output device | System default; choose another for Spotlight Desktop in the Windows Volume mixer | Chosen in that app or device |
 
 Both need **Spotify Premium** (Spotify only allows playback through its SDK and remote control through its Web API for Premium accounts) and your own free Spotify developer app (a Client ID). The first-run setup in the main window walks you through creating it and signing in; after that, press play and the music starts in Spotlight. Lyrics, stats, the mini-player, Small Display, Stream Deck, Discord, scrobbling and every other feature work the same whichever device is playing.
 

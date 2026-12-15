@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
 .ambient {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-overlay);
   overflow: hidden;
   color: #fff;
   background: var(--bg);
@@ -174,6 +174,9 @@ onBeforeUnmount(() => {
 .backdrop {
   position: absolute;
   inset: 0;
+  /* The blurred artwork and blobs are larger than the window on purpose: clip them here. */
+  overflow: hidden;
+  contain: paint;
   background: radial-gradient(circle at 30% 30%, var(--ambient-1), transparent 70%), var(--ambient-3);
   transition: background 1.2s ease;
 }
@@ -254,15 +257,19 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-rows: auto 1fr;
   gap: 4vh;
-  padding: 6vh 6vw;
+  padding: max(24px, 6cqh) max(20px, 6cqw);
   box-sizing: border-box;
+  min-width: 0;
 }
 .clock {
   display: grid;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 .time {
-  font-size: clamp(48px, 16cqh, 168px);
+  font-size: clamp(40px, min(16cqh, 22cqw), 168px);
+  white-space: nowrap;
   font-weight: 300;
   line-height: 1;
   letter-spacing: -0.02em;
@@ -270,7 +277,7 @@ onBeforeUnmount(() => {
   text-shadow: 0 4px 30px #0000004d;
 }
 .date {
-  font-size: clamp(14px, 3.2cqh, 28px);
+  font-size: clamp(14px, min(3.2cqh, 4.4cqw), 28px);
   opacity: 0.8;
 }
 .idle .content {
@@ -282,22 +289,26 @@ onBeforeUnmount(() => {
   align-self: end;
 }
 .idle .time {
-  font-size: clamp(64px, 24cqh, 240px);
+  /* Width-limited too, so a portrait screen never cuts the clock. */
+  font-size: clamp(44px, min(24cqh, 26cqw), 240px);
 }
 .track {
   align-self: end;
   display: flex;
   align-items: flex-end;
-  gap: clamp(16px, 3vw, 40px);
+  gap: clamp(16px, 3cqw, 40px);
   min-width: 0;
+  max-width: min(100%, 1280px);
 }
 .track.dim {
   opacity: 0.7;
   align-self: start;
   align-items: center;
+  justify-self: center;
+  max-width: min(100%, 560px);
 }
 .cover {
-  width: clamp(96px, 32cqh, 360px);
+  width: clamp(72px, min(32cqh, 28cqw), 360px);
   aspect-ratio: 1;
   border-radius: 14px;
   object-fit: cover;
@@ -305,7 +316,7 @@ onBeforeUnmount(() => {
   flex: none;
 }
 .idle .cover {
-  width: clamp(64px, 16cqh, 180px);
+  width: clamp(56px, min(16cqh, 20cqw), 180px);
   border-radius: 10px;
 }
 .copy {
@@ -322,16 +333,17 @@ onBeforeUnmount(() => {
   opacity: 0.7;
 }
 .title {
-  font-size: clamp(22px, 6cqh, 56px);
+  font-size: clamp(20px, min(6cqh, 5.5cqw), 56px);
   font-weight: 700;
   line-height: 1.1;
+  overflow-wrap: anywhere;
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
 .artist {
-  font-size: clamp(15px, 3.4cqh, 30px);
+  font-size: clamp(14px, min(3.4cqh, 3.6cqw), 30px);
   opacity: 0.85;
   overflow: hidden;
   white-space: nowrap;
@@ -373,12 +385,12 @@ onBeforeUnmount(() => {
 }
 .controls {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: max(12px, 2cqh);
+  right: max(12px, 2cqw);
   display: flex;
   gap: 6px;
   opacity: 0;
-  transition: opacity 0.4s ease;
+  transition: opacity var(--duration-slow) var(--ease-standard);
 }
 .controls.visible,
 .controls:focus-within {
@@ -396,6 +408,11 @@ onBeforeUnmount(() => {
   justify-content: center;
   cursor: pointer;
   backdrop-filter: blur(10px);
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+.controls button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 .light .controls button {
   background: #ffffff66;

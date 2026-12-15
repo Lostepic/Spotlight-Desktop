@@ -39,8 +39,9 @@ export function engineUserAgent(platform: NodeJS.Platform = process.platform, ch
   return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
-// Widevine needs mediaKeySystem; output-device selection needs speaker-selection.
-const grantedPermissions = new Set(["mediaKeySystem", "speaker-selection"]);
+// Widevine needs mediaKeySystem. Nothing else: the output device is chosen in the Windows volume mixer, never by
+// reaching into the SDK's frame.
+const grantedPermissions = new Set(["mediaKeySystem"]);
 
 function allowedOrigin(origin: string, isEnginePage: (url: string) => boolean): boolean {
   if (!origin) return false;
@@ -59,13 +60,8 @@ export function configureEngineSession(
   isEnginePage: (url: string) => boolean
 ): void {
   session.setUserAgent(engineUserAgent());
-  session.setPermissionCheckHandler((contents, permission, origin, details) => {
-    if (!isEngineContents(contents) || !allowedOrigin(origin, isEnginePage)) return false;
-    if (grantedPermissions.has(permission)) return true;
-    // Audio output enumeration (output.ts): Chromium only reveals output device ids and labels when the "media"
-    // check passes for audio. This is a check, not a grant: getUserMedia requests still go to the request handler
-    // below and are denied, so nothing can record.
-    return permission === "media" && details.mediaType === "audio";
+  session.setPermissionCheckHandler((contents, permission, origin) => {
+    return isEngineContents(contents) && allowedOrigin(origin, isEnginePage) && grantedPermissions.has(permission);
   });
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(isEngineContents(contents) && grantedPermissions.has(permission) && allowedOrigin(details.requestingUrl, isEnginePage));

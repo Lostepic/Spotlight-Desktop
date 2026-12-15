@@ -166,11 +166,12 @@ if (!process.versions.electron) {
         height: 435,
         frame: false,
         show: false,
-        webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(__dirname, "../.vite/renderer/windows/main/preload.cjs") }
+        webPreferences: { sandbox: true, contextIsolation: true, preload: process.env.MAIN_PRELOAD || path.join(__dirname, "../.vite/renderer/windows/main/preload.cjs") }
       });
       const errors = [];
       window.webContents.on("preload-error", (_e, _f, error) => errors.push(error.message));
-      await window.loadFile(path.join(__dirname, "../.vite/renderer/windows/main/index.html"));
+      // MAIN_HTML / MAIN_PRELOAD point at another build (e.g. the UI screenshot harness's .ui-shots/_build).
+      await window.loadFile(process.env.MAIN_HTML || path.join(__dirname, "../.vite/renderer/windows/main/index.html"));
       const evaluate = code => window.webContents.executeJavaScript(code);
       const pause = () => new Promise(r => setTimeout(r, 100));
       await pause();

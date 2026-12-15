@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { HistoryBridge, HistoryStats } from "~shared/history";
+import { UiModal } from "./ui";
 
 // "Listening recap" share card: drawn on a canvas (1080x1350) from the current stats and theme, then
 // saved as PNG through history:saveRecap (main shows the save dialog and validates the PNG).
@@ -13,7 +14,8 @@ const HEIGHT = 1350;
 const PAD = 84;
 
 const canvas = ref<HTMLCanvasElement | null>(null);
-const dialog = ref<HTMLElement | null>(null);
+const modal = ref<InstanceType<typeof UiModal> | null>(null);
+const dialog = computed<HTMLElement | null>(() => modal.value?.dialog ?? null);
 const status = ref<"drawing" | "ready" | "saving" | "saved" | "error">("drawing");
 const message = ref("");
 let withArtwork = true;
@@ -223,120 +225,53 @@ async function save(): Promise<void> {
   }
 }
 
-function keydown(event: KeyboardEvent): void {
-  if (event.key === "Escape") emit("close");
-}
-
 onMounted(async () => {
-  window.addEventListener("keydown", keydown);
   await nextTick();
   await draw();
   dialog.value?.querySelector<HTMLButtonElement>("button.primary")?.focus();
 });
 onBeforeUnmount(() => {
   disposed = true;
-  window.removeEventListener("keydown", keydown);
 });
 </script>
 
 <template>
-  <div class="backdrop" @click.self="emit('close')">
-    <section ref="dialog" class="recap" role="dialog" aria-modal="true" aria-labelledby="recap-title">
-      <header>
-        <h2 id="recap-title">Your recap card</h2>
-        <button class="icon" aria-label="Close" @click="emit('close')"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
-      </header>
+  <UiModal ref="modal" :open="true" title="Your recap card" size="md" class="recap" @close="emit('close')">
+    <div class="canvas-wrap">
       <canvas ref="canvas" :width="WIDTH" :height="HEIGHT" :aria-label="`Recap card for ${rangeLabel}`" role="img" />
-      <footer>
-        <span class="status" role="status">{{ status === "drawing" ? "Drawing…" : status === "saving" ? "Saving…" : message }}</span>
-        <button class="primary" :disabled="status === 'drawing' || status === 'saving'" @click="save">
-          <span class="material-symbols-outlined" aria-hidden="true">download</span>Save as PNG
-        </button>
-      </footer>
-    </section>
-  </div>
+    </div>
+    <template #footer>
+      <span class="status" role="status">{{ status === "drawing" ? "Drawing…" : status === "saving" ? "Saving…" : message }}</span>
+      <button class="btn primary" data-autofocus :disabled="status === 'drawing' || status === 'saving'" @click="save">
+        <span class="material-symbols-outlined" aria-hidden="true">download</span>Save as PNG
+      </button>
+    </template>
+  </UiModal>
 </template>
 
 <style scoped>
-.backdrop {
-  position: fixed;
-  z-index: 50;
+/* The canvas keeps its 4:5 shape and fits the dialog body; the dialog itself stays inside the window. */
+.canvas-wrap {
   display: grid;
-  inset: 0;
   place-items: center;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(6px);
 }
-
-.recap {
-  display: grid;
-  gap: 12px;
-  max-height: calc(100vh - 48px);
-  padding: 16px;
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  background: var(--bg-elevated);
-  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
-  color: var(--text);
-}
-
-header,
-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
 canvas {
+  display: block;
   width: auto;
-  height: min(70vh, 640px);
+  max-width: 100%;
+  height: min(62vh, 640px);
   aspect-ratio: 1080 / 1350;
-  border-radius: 12px;
+  object-fit: contain;
+  border-radius: var(--radius-md);
   background: #0b0b0f;
 }
-
 .status {
+  flex: 1;
+  min-width: 0;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
-
-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  cursor: pointer;
-  font: inherit;
-}
-
-.icon {
-  padding: 6px;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-muted);
-}
-
-.icon:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.primary {
-  padding: 8px 16px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 700;
-}
-
-.primary:disabled {
-  opacity: 0.5;
-  cursor: default;
+.btn {
+  min-height: 40px;
 }
 </style>

@@ -2,7 +2,7 @@
 
 Spotlight Desktop can run a small local server so tools such as a Stream Deck plugin, a macro pad or an OBS script can show what is playing and control playback. It works whichever Connect device is playing (the built-in player or another device). Commands go through the same `PlaybackManager` as the app's own buttons.
 
-- Off by default. Turn it on in **Settings → Integrations → Companion and plugin server**.
+- Off by default. Turn it on in **Settings → Stream Deck & OBS → Companion server**.
 - Listens only on `127.0.0.1`, port **9873** (`COMPANION_SERVER_DEFAULT_PORT` in `src/shared/integrations/companion-server/types.ts`). YouTube Music Desktop uses 9863, so both apps can run side by side.
 - Every request needs a token from the pairing flow below, except `GET /metadata` and the two pairing endpoints.
 - Needs the operating system's encrypted storage (`safeStorage`). Without it the server does not start.

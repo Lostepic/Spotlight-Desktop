@@ -58,9 +58,8 @@ export type StoreSchema = {
   };
   audio: {
     /**
-     * Output device for the built-in engine (HTMLMediaElement.setSinkId id, as enumerated in the SDK's sdk.scdn.co frame
-     * inside the engine window). null = system default. Applied by EngineHost (src/main/engine/output.ts), listed for
-     * Settings by src/main/audio-output.ts. Other Connect devices ignore it.
+     * Unused since 0.3.1: the built-in engine always plays through the system default output (per-app routing is done
+     * in the Windows Volume mixer). Kept so stored settings from 0.3.0 still validate.
      */
     outputDeviceId: string | null;
   };
@@ -155,19 +154,6 @@ export const SPOTIFY_DEVELOPER_DASHBOARD_URL = "https://developer.spotify.com/da
 /** Help pages the settings window may open (settings:openHelpLink). The URLs live in src/main/ipc/settings-ipc.ts. */
 export type HelpLinkId =
   "spotifyDeveloperDashboard" | "spotifyAudioQuality" | "equalizerApo" | "lastFmApiAccount" | "listenBrainzToken" | "discordDeveloperPortal";
-
-/** An audio output reported by the built-in engine window (settings: audioOutput:list). */
-export type AudioOutputDevice = {
-  /** Chromium media device ID, valid only inside the engine window's origin and session. */
-  deviceId: string;
-  label: string;
-};
-
-export type AudioOutputList = {
-  /** False when there is no engine to ask (engine disabled or not running yet). */
-  available: boolean;
-  devices: AudioOutputDevice[];
-};
 
 /** What the settings window may read. Secrets are replaced by has* flags. */
 export type SettingsSnapshot = Pick<

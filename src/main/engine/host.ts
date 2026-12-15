@@ -7,14 +7,12 @@ import type MemoryStore from "../memory-store";
 import { isolatedRendererPreferences } from "../renderer-isolation";
 import { waitForWidevine } from "./widevine";
 import { configureEngineSession, enginePartition } from "./session";
-import { applySink, listOutputs as listFrameOutputs } from "./output";
 import type { EngineAccount, EngineHandle, EngineHostEvents } from "./types";
 import type { ConnectStatus, MemoryStoreSchema, StoreSchema, WidevineStatus } from "../../shared/store/schema";
 import {
   ENGINE_DEFAULT_DEVICE_NAME,
   engineCanBecomeReady,
   engineVolume,
-  isEngineSinkId,
   normalizeDeviceName,
   type EngineCommand,
   type EngineConfig,
@@ -43,7 +41,6 @@ import {
 const CRASH_WINDOW_MS = 60_000;
 const MAX_CRASHES = 3;
 const RESTART_DELAY_MS = 1_000;
-const OUTPUTS_TIMEOUT_MS = 4_000;
 /** SDK player calls (control()) normally answer within a few ms. */
 const CONTROL_TIMEOUT_MS = 3_000;
 /** After resume from sleep, give the SDK this long to re-register by itself. */
@@ -99,8 +96,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private resumeTimer: NodeJS.Timeout | null = null;
   private widevineRetryTimer: NodeJS.Timeout | null = null;
   private widevineRetryMs = WIDEVINE_RETRY_MS;
-  /** A non-default output was applied in the current window (so "" must be applied to reset it). */
-  private sinkApplied = false;
   private readonly onAccountChanged = () => this.sync();
   /**
    * Every account status change. A sign-in that was started and then cancelled or failed returns to "signedIn"
@@ -189,9 +184,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       () => this.deps.account.off("signedOut", this.onAccountChanged),
       () => this.deps.account.off("status", this.onAccountStatus),
       () => powerMonitor.off("resume", this.onResume),
-      this.deps.store.onDidChange("audio", (next, previous) => {
-        if (next?.outputDeviceId !== previous?.outputDeviceId) void this.applyOutput();
-      }),
       this.deps.store.onDidChange("engine", (next, previous) => {
         if (next?.enabled !== previous?.enabled) void this.sync();
         if (next?.deviceName !== previous?.deviceName) {
@@ -309,7 +301,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     }
     this.readyDeviceId = null;
     this.lastPlayerState = null;
-    this.sinkApplied = false;
     this.setStatus({ state: "starting", deviceName: this.deviceName() });
 
     const window = new BrowserWindow({
@@ -349,10 +340,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       if (scheme !== "https" && scheme !== "about") event.preventDefault();
     });
     contents.on("will-attach-webview", event => event.preventDefault());
-    // The SDK's iframe (re)loaded: route its media elements to the chosen output.
-    contents.on("did-frame-finish-load", (_event, isMainFrame) => {
-      if (!isMainFrame && this.window === window) void this.applyOutput();
-    });
     contents.on("render-process-gone", (_event, details) => {
       if (this.window !== window) return;
       log.warn("Engine renderer stopped", details.reason, details.exitCode);
@@ -464,7 +451,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
         this.setStatus({ state: "ready", deviceId: event.deviceId, deviceName: this.deviceName() });
         log.info("Engine: registered as a Connect device");
         this.emit("ready", event.deviceId);
-        void this.applyOutput();
         break;
       case "notReady":
         if (this.readyDeviceId !== event.deviceId) break;
@@ -608,38 +594,6 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       this.emit("playerState", null);
     }
     this.command({ type: "reconnect", recreate: true });
-  }
-
-  /** Audio outputs as seen by the SDK's frame (unvalidated; see audio-output.ts), or null without one. */
-  public async listOutputs(timeoutMs = OUTPUTS_TIMEOUT_MS): Promise<unknown | null> {
-    const window = this.window;
-    if (!window || window.isDestroyed()) return null;
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<null>(resolve => {
-      timer = setTimeout(() => resolve(null), timeoutMs);
-    });
-    try {
-      return await Promise.race([listFrameOutputs(window.webContents), timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** Applies setting audio.outputDeviceId to the SDK's frame (on change, after the frame loads and when ready). */
-  private async applyOutput(): Promise<void> {
-    const window = this.window;
-    if (!window || window.isDestroyed()) return;
-    const setting = this.deps.store.get("audio.outputDeviceId");
-    const sinkId = isEngineSinkId(setting) ? setting : "";
-    if (!sinkId && !this.sinkApplied) return;
-    try {
-      const result = await applySink(window.webContents, sinkId);
-      if (this.window !== window) return;
-      if (sinkId && result.frames) this.sinkApplied = true;
-      log.info(`Engine: audio output ${sinkId ? "selected" : "reset"} (${result.frames} frame(s), ${result.elements} element(s), ${result.failed} failed)`);
-    } catch (error) {
-      log.warn("Engine: could not apply the audio output", error instanceof Error ? error.message : error);
-    }
   }
 
   private deviceName(): string {

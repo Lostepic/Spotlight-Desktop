@@ -6,7 +6,7 @@ import globals from "globals";
 import { configs as tsConfigs, parser as tsParser } from "typescript-eslint";
 
 export default [
-  { ignores: ["node_modules/**", "out/**", ".vite/**", ".yarn/**", ".cache/**", "tests/**", "streamdeck-plugin/**"] },
+  { ignores: ["node_modules/**", "out/**", ".vite/**", ".yarn/**", ".cache/**", "tests/**", "streamdeck-plugin/**", ".ui-shots/**"] },
   js.configs.recommended,
   ...tsConfigs.recommended,
   importConfigs.recommended,

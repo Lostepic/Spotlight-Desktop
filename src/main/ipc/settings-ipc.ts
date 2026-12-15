@@ -5,7 +5,6 @@ import { individualSettings, mergeSettings, settingsSnapshot, validateIndividual
 import { listCompanions, revokeCompanion } from "../integrations/companion-server/api-shared/auth";
 import { listPluginManifests } from "../plugin-manifests";
 import type { AppContext } from "../app-context";
-import { registerAudioOutput } from "../audio-output";
 import { parsePlayerCommand } from "../../shared/playback";
 import { DEFAULT_REDIRECT_URI } from "../spotify-api/pkce";
 import { SPOTIFY_DEVELOPER_DASHBOARD_URL, type HelpLinkId, type SettingsSnapshot } from "../../shared/store/schema";
@@ -26,7 +25,6 @@ import { SPOTIFY_DEVELOPER_DASHBOARD_URL, type HelpLinkId, type SettingsSnapshot
 //                                                                                    the main window may open spotifyDeveloperDashboard only
 //   settings:getRedirectUri    invoke  () => string                                   the loopback redirect URI to register (spotify-api/pkce.ts)
 //   settings:copyRedirectUri   invoke  () => boolean                                  copies that URI to the clipboard (settings, main)
-//   audioOutput:list           (src/main/audio-output.ts)
 
 /** The only pages the settings window can open in the browser. */
 export const helpLinks: Readonly<Record<HelpLinkId, string>> = {
@@ -131,8 +129,6 @@ export function registerSettingsIpc(context: AppContext): void {
     clipboard.writeText(DEFAULT_REDIRECT_URI);
     return true;
   });
-
-  registerAudioOutput(context);
 
   ipcMain.handle("plugins:list", async event => {
     if (!context.senderIs(event, "settings")) return [];

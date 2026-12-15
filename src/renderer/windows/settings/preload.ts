@@ -3,7 +3,7 @@
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import Store from "../../store-ipc/store";
-import type { AudioOutputList, ConnectStatus, HelpLinkId, MemoryStoreSchema, SettingsSnapshot } from "~shared/store/schema";
+import type { ConnectStatus, HelpLinkId, MemoryStoreSchema, SettingsSnapshot } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
 import type { LastFmSignInResult } from "~shared/integrations/lastfm";
 import type { PlaybackDevice } from "~shared/playback";
@@ -71,8 +71,6 @@ const api = {
   getRedirectUri: (): Promise<string | null> => ipcRenderer.invoke("settings:getRedirectUri"),
   copyRedirectUri: (): Promise<boolean> => ipcRenderer.invoke("settings:copyRedirectUri"),
   openHelpLink: (id: HelpLinkId) => ipcRenderer.send("settings:openHelpLink", id),
-  /** Output devices as seen by the built-in engine (available while it runs). */
-  listAudioOutputs: (): Promise<AudioOutputList> => ipcRenderer.invoke("audioOutput:list"),
   restartApplication: () => ipcRenderer.send("settingsWindow:restartapplication"),
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate"),
   minimizeWindow: () => ipcRenderer.send("settingsWindow:minimize"),

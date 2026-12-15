@@ -61,6 +61,10 @@ declare const SPOTLIGHT_UPDATE_FEED_URL: string;
 declare const SPOTLIGHT_REPOSITORY_URL: string;
 
 const APP_NAME = "Spotlight Desktop";
+// Smallest desktop-layout main window (sidebar + content + player bar). Fits a 1366x768 screen at 125% scaling.
+// Keep in sync with SIZES.min in tests/ui-shots/scenarios.cjs. Small Display mode allows 320x300.
+const MAIN_MIN_WIDTH = 860;
+const MAIN_MIN_HEIGHT = 560;
 const assetFolder = path.join(process.env.NODE_ENV === "development" ? path.join(app.getAppPath(), "src/assets") : process.resourcesPath);
 const isDarwin = process.platform === "darwin";
 
@@ -500,7 +504,7 @@ store.onDidAnyChange(async (newState, oldState) => {
     } else {
       mainWindow.setAlwaysOnTop(false);
       const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
-      mainWindow.setMinimumSize(Math.min(small ? 320 : 720, area.width), Math.min(small ? 300 : 500, area.height));
+      mainWindow.setMinimumSize(Math.min(small ? 320 : MAIN_MIN_WIDTH, area.width), Math.min(small ? 300 : MAIN_MIN_HEIGHT, area.height));
       if (wasCompact && preCompactBounds) mainWindow.setBounds(getVisibleWindowBounds(preCompactBounds), true);
     }
   }
@@ -852,8 +856,8 @@ const createMainWindow = (): void => {
   const windowBounds = getVisibleWindowBounds(store.get("state").windowBounds);
   mainWindow = new BrowserWindow({
     ...windowBounds,
-    minWidth: Math.min(store.get("appearance.smallDisplayMode") ? 320 : 720, windowBounds.width),
-    minHeight: Math.min(store.get("appearance.smallDisplayMode") ? 300 : 500, windowBounds.height),
+    minWidth: Math.min(store.get("appearance.smallDisplayMode") ? 320 : MAIN_MIN_WIDTH, windowBounds.width),
+    minHeight: Math.min(store.get("appearance.smallDisplayMode") ? 300 : MAIN_MIN_HEIGHT, windowBounds.height),
     frame: false,
     backgroundColor: "#0b0b10",
     show: false,

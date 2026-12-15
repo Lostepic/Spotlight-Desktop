@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import UiMenu from "./ui/UiMenu.vue";
+import UiMenuItem from "./ui/UiMenuItem.vue";
 import {
   formatCountdown,
   INACTIVE_SLEEP_TIMER,
@@ -11,7 +13,8 @@ import {
 
 // Sleep timer chip for the player bar and Small Display. Shows the countdown while a timer runs
 // (a moon that dims while the volume fades) and opens a small menu to start, change or cancel it.
-// With `idleButton` it also shows a plain bedtime button while no timer runs.
+// With `idleButton` it also shows a plain bedtime button while no timer runs. The menu is a shared UiMenu
+// (teleported, above the player bar, kept inside the window); `large` gives touch-sized rows (Small Display).
 
 const props = withDefaults(defineProps<{ idleButton?: boolean; large?: boolean }>(), { idleButton: true, large: false });
 
@@ -20,10 +23,7 @@ const available = typeof bridge.sleepTimer?.start === "function";
 const status = ref<SleepTimerStatus>(INACTIVE_SLEEP_TIMER);
 const now = ref(Date.now());
 const menuOpen = ref(false);
-const root = ref<HTMLElement>(null);
 const trigger = ref<HTMLButtonElement>(null);
-const menu = ref<HTMLElement>(null);
-const menuId = `sleep-menu-${Math.random().toString(36).slice(2, 8)}`;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
 const label = computed(() => {
@@ -51,39 +51,9 @@ watch(
 
 function start(request: SleepTimerRequest) {
   bridge.sleepTimer?.start?.(request);
-  closeMenu(true);
 }
 function cancel() {
   bridge.sleepTimer?.cancel?.();
-  closeMenu(true);
-}
-function toggleMenu() {
-  if (menuOpen.value) return closeMenu(true);
-  menuOpen.value = true;
-  void nextTick(() => menu.value?.querySelector<HTMLElement>("[role=menuitem]")?.focus());
-}
-function closeMenu(focusTrigger = false) {
-  menuOpen.value = false;
-  if (focusTrigger) void nextTick(() => trigger.value?.focus());
-}
-function menuKeydown(event: KeyboardEvent) {
-  const items = [...(menu.value?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
-  const index = items.indexOf(document.activeElement as HTMLElement);
-  if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    closeMenu(true);
-  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const next = (index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
-    items[next]?.focus();
-  } else if (event.key === "Home" || event.key === "End") {
-    event.preventDefault();
-    items[event.key === "Home" ? 0 : items.length - 1]?.focus();
-  } else if (event.key === "Tab") closeMenu();
-}
-function outside(event: PointerEvent) {
-  if (menuOpen.value && root.value && !root.value.contains(event.target as Node)) closeMenu();
 }
 
 let removeStatus: (() => void) | undefined;
@@ -93,17 +63,15 @@ onMounted(() => {
     ?.getStatus?.()
     .then(value => value && (status.value = value))
     .catch((): void => undefined);
-  document.addEventListener("pointerdown", outside, true);
 });
 onBeforeUnmount(() => {
   removeStatus?.();
   if (ticker) clearInterval(ticker);
-  document.removeEventListener("pointerdown", outside, true);
 });
 </script>
 
 <template>
-  <div v-if="available && (status.active || props.idleButton)" ref="root" class="sleep-timer" :class="{ large: props.large }">
+  <div v-if="available && (status.active || props.idleButton)" class="sleep-timer" :class="{ large: props.large }">
     <button
       ref="trigger"
       class="chip"
@@ -112,18 +80,27 @@ onBeforeUnmount(() => {
       :title="description"
       aria-haspopup="menu"
       :aria-expanded="menuOpen"
-      :aria-controls="menuOpen ? menuId : undefined"
-      @click="toggleMenu"
+      @click="menuOpen = !menuOpen"
     >
-      <span class="material-symbols-outlined" aria-hidden="true">bedtime</span>
+      <span class="material-symbols-outlined" :class="{ filled: status.active }" aria-hidden="true">bedtime</span>
       <span v-if="status.active" class="time">{{ label }}</span>
     </button>
-    <div v-if="menuOpen" :id="menuId" ref="menu" class="menu" role="menu" aria-label="Sleep timer" @keydown="menuKeydown">
-      <button v-for="minutes in SLEEP_TIMER_PRESETS" :key="minutes" role="menuitem" @click="start({ kind: 'minutes', minutes })">{{ minutes }} minutes</button>
-      <button role="menuitem" @click="start({ kind: 'endOfTrack' })">End of this song</button>
-      <button v-if="status.active" role="menuitem" class="cancel" @click="cancel">Turn off timer</button>
-      <p class="note">Fades out over the last {{ status.fadeSeconds }} s, then pauses.</p>
-    </div>
+    <UiMenu v-model:open="menuOpen" :anchor="trigger" label="Sleep timer" placement="top-end" class="sleep-menu" :class="{ 'touch-menu': props.large }">
+      <p class="sleep-menu-title" aria-hidden="true">
+        <span>Sleep timer</span><span v-if="status.active" class="sleep-menu-state">{{ label }}</span>
+      </p>
+      <UiMenuItem v-for="minutes in SLEEP_TIMER_PRESETS" :key="minutes" icon="timer" @click="start({ kind: 'minutes', minutes })">
+        {{ minutes }} minutes
+      </UiMenuItem>
+      <UiMenuItem icon="music_note" :checked="status.active && status.kind === 'endOfTrack' ? true : undefined" @click="start({ kind: 'endOfTrack' })">
+        End of this song
+      </UiMenuItem>
+      <template v-if="status.active">
+        <hr class="sleep-menu-divider" />
+        <UiMenuItem icon="timer_off" danger @click="cancel">Turn off timer</UiMenuItem>
+      </template>
+      <p class="sleep-menu-note">Fades out over the last {{ status.fadeSeconds }} s, then pauses.</p>
+    </UiMenu>
   </div>
 </template>
 
@@ -178,54 +155,49 @@ onBeforeUnmount(() => {
 .large .chip .material-symbols-outlined {
   font-size: 24px;
 }
-.menu {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  z-index: 30;
-  min-width: 200px;
-  display: grid;
-  gap: 2px;
-  padding: 6px;
-  border-radius: 12px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text);
-  box-shadow: 0 16px 40px #00000070;
-}
-.menu button {
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-.large .menu button {
-  min-height: 48px;
-  font-size: 16px;
-}
-.menu button:hover,
-.menu button:focus-visible {
-  background: var(--surface-hover);
-  outline: none;
-}
-.menu .cancel {
-  color: var(--danger, var(--accent));
-}
-.note {
-  margin: 4px 12px 4px;
-  font-size: 11px;
-  color: var(--text-faint);
-}
 @media (prefers-reduced-motion: reduce) {
   .chip.fading .material-symbols-outlined {
     animation: none;
     opacity: 0.6;
   }
+}
+</style>
+
+<style>
+/* Teleported menu (UiMenu): not scoped. */
+.ui-popover.sleep-menu {
+  min-width: 220px;
+  max-width: min(300px, calc(100vw - 16px));
+}
+.sleep-menu-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+.sleep-menu-state {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.sleep-menu-divider {
+  margin: var(--space-2) var(--space-3);
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.sleep-menu-note {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  border-top: 1px solid var(--border);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  color: var(--text-faint);
 }
 </style>

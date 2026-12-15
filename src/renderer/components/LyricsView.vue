@@ -426,6 +426,20 @@ function distance(index: number): number {
   text-align: center;
   font-size: 12px;
 }
+/* Main window panel: a centred column with a readable line length; the attribution sits under the column. */
+.panel .lines {
+  padding-inline: max(var(--gutter, 24px), calc((100% - 900px) / 2));
+}
+.panel .attribution {
+  width: 100%;
+  max-width: 900px;
+  margin-inline: auto;
+  padding: var(--space-3, 8px) var(--gutter, 24px) var(--space-4, 12px);
+}
+.panel .resume {
+  right: max(var(--gutter, 24px), calc((100% - 900px) / 2));
+  bottom: 48px;
+}
 .reduced .line,
 .reduced .word {
   transition: none;

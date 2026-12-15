@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.3.1 — 2026-12-15: interface polish
+
+Every screen was reworked so nothing is clipped, overflows or scrolls behind a bar, at every window size from the
+minimum up to 2560×1440, at 125 % display scaling, on Small Display screens from 320×360 to 1024×600, and in all
+four themes.
+
+### Settings
+
+- **Redesigned Settings window**: a sidebar with search (Ctrl+F or /), an account card and 11 sections with coloured
+  icons; it shrinks to an icon rail below 760 px. One scrolling page per section with a sticky header, status cards
+  (built-in player, audio quality, Discord, Stream Deck pairing, Spotify account), grouped setting cards with
+  switches, segmented buttons, value sliders, validated text fields and a shortcut recorder, a brief **Saved**
+  confirmation, and a **Restart to apply** button when needed.
+- **Search** covers every setting's title, description and keywords; results are grouped by page, work with the
+  arrow keys, and Enter opens the page, scrolls to the setting and highlights it.
+- **Appearance** has theme preview tiles; **Shortcuts** are grouped into Playback, Volume and Navigation; **About**
+  shows version, updates, source and licence. Settings now follows the app theme, Daylight included.
+- **Audio**: the in-app speaker picker is gone. Choose the output for Spotlight Desktop in Windows Settings →
+  System → Sound → Volume mixer; the page explains 256 kbps AAC and lossless through the official app.
+
+### Main window
+
+- **Title bar** fits its 36 px height; app buttons fold into a **More** menu in narrow windows, and **Theme** opens a
+  menu of the four themes.
+- **Sidebar** collapses to an icon rail below 1000 px, and its **Playing on** card is never pushed off screen.
+- **Player bar** keeps the transport centred, cuts long titles with an ellipsis (scrolling on hover), adds a
+  **Lyrics** button, and hides secondary items in steps instead of wrapping.
+- **Play on** opens as a popover next to the button that opened it (player bar, sidebar, Now Playing or the
+  no-device banner) and as a bottom sheet on Small Display. The **sleep timer** uses the shared menu with a live
+  countdown. The **command palette** keeps its search field and footer fixed and shows an empty state.
+- **Now Playing** and **Up Next** are new desktop layouts: controls sit with the track info at any size, the queue
+  has a sticky header, fixed-height rows and a highlighted current song.
+- **Home, Search and Library**: one scroll area with a sticky header, content centred on large windows, shelves with
+  edge fades and back/next buttons instead of scrollbars, loading skeletons and specific empty states.
+- **Stats** has a sticky range header and a clear empty state; the recap card uses the shared dialog.
+  **Lyrics** lines never scroll under the header. **Onboarding** keeps its buttons visible at the minimum size.
+- **Mini-player** fits title, artist, controls and progress at 390×145.
+
+### Small Display
+
+- Now Playing fits short and narrow screens, with large **Browse music** and **Play on** buttons when nothing plays.
+- Up Next no longer widens with long titles; rows and page buttons are touch-sized.
+- Lyrics, the idle clock (portrait and 320 px, readable in Daylight) and Browse/Search fit every size; all controls
+  are at least 40 px.
+
+### Everywhere
+
+- Menus, popovers, the palette and dialogs render on their own layers, stay inside the window and close on outside
+  click and Escape. Transitions use shared timings and stop under reduced motion.
+- Thin, theme-coloured scrollbars without the Windows arrow buttons.
+
+### Fixed
+
+- With the official Spotify app playing, pause and play could go to the idle built-in player instead. Commands now
+  go to the built-in player only when it is really the active device.
+
 ## 0.3.0 — 2026-12-15
 
 Spotlight is now a fully native, standalone app: every screen is its own interface, and it plays music itself.

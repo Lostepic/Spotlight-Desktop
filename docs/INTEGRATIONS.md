@@ -70,7 +70,7 @@ To create it (maintainers for the built-in id, or any user for their own):
 3. Copy the **Application ID** from **General Information**. It is public, not a secret.
 4. Put it in **one** of these places:
    - built-in: `DISCORD_CLIENT_ID` in `src/main/integrations/discord-presence/client-id.ts`, for every user of the build;
-   - per user: **Settings → Integrations → Discord application ID (optional)**, stored as `integrations.discordClientId` (17–20 digits, validated in `mergeSettings`). It overrides the built-in id, and changing it reconnects straight away.
+   - per user: **Settings → Discord & scrobbling → Discord application ID**, stored as `integrations.discordClientId` (17–20 digits, validated in `mergeSettings`). It overrides the built-in id, and changing it reconnects straight away.
 5. Turn on **Discord rich presence** and press **Test presence**.
 
 `tests/discord.cjs` runs a fake Discord server on a real named pipe (a Unix socket elsewhere) and checks the handshake, payload shape, PING/PONG, throttling, seek handling, clearing on pause and stop, paused presence, reconnecting after Discord restarts, invalid ids and the test action. Against the real Discord client, a handshake with an unknown id was confirmed to close with code 4000 "Invalid Client ID".

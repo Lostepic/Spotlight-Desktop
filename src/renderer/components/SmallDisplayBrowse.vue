@@ -122,6 +122,16 @@ function openTab(page: SmallDisplayBrowsePage) {
   flex: 1;
   min-height: 0;
 }
+/* Touch shelves scroll by swipe/drag: no desktop scrollbar under each row, and a soft fade at the right
+   edge shows there is more. The end padding lets the last card scroll clear of the fade. */
+.browse-shell .browse-results :deep(.shelf) {
+  scrollbar-width: none;
+  padding-inline-end: 28px;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
+}
+.browse-shell .browse-results :deep(.shelf::-webkit-scrollbar) {
+  display: none;
+}
 .search-bar,
 .browse-toolbar {
   flex: none;
@@ -157,7 +167,8 @@ input {
   padding: 0 0 0 14px;
   color: inherit;
   font: inherit;
-  font-size: 15px;
+  font-size: 16px;
+  min-height: 44px;
 }
 input::placeholder {
   color: var(--text-faint);
@@ -195,16 +206,30 @@ button[aria-current="page"] {
 }
 .browse-toolbar button:not(.browse-play) {
   flex: 1;
+  min-width: 0;
   gap: 2px;
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
   white-space: nowrap;
+}
+.browse-toolbar button > span:last-child:not(.material-symbols-outlined) {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .now-tab,
 .browse-play {
   color: var(--accent);
 }
 .browse-play {
+  flex: none;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: var(--surface);
+}
+.utility,
+.search-submit {
+  flex: none;
 }
 </style>

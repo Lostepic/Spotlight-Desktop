@@ -3,16 +3,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import type { BrowsePage, BrowseResult, MediaItem, PlayerSnapshot } from "~shared/playback";
 import type { ConnectStatus } from "~shared/store/schema";
 import {
-  deviceBadge,
   smallDisplayQueue,
   type SmallDisplayCommand,
   type SmallDisplayPlayer as PlayerModel,
   type SmallDisplayQueue as QueuePage
 } from "~shared/small-display";
-import SmallDisplayPlayer from "./SmallDisplayPlayer.vue";
-import SmallDisplayQueue from "./SmallDisplayQueue.vue";
+import NowPlaying from "./NowPlaying.vue";
+import UpNext from "./UpNext.vue";
+import { UiScrollArea } from "./ui";
 import MediaResults from "./MediaResults.vue";
 import PlayerBar from "./PlayerBar.vue";
+import AppSidebar from "./AppSidebar.vue";
 import DevicePicker from "./DevicePicker.vue";
 import LyricsPanel from "./LyricsPanel.vue";
 import Stats from "./Stats.vue";
@@ -32,6 +33,12 @@ const emit = defineEmits<{ command: [command: SmallDisplayCommand, value?: numbe
 const playback = window.spotlight.playback;
 const view = ref<View>("home");
 const devicesOpen = ref(false);
+// The banner's Play on button the picker is anchored to (it opens as a popover below the banner).
+const devicesAnchor = ref<HTMLElement | null>(null);
+function openDevices(event: MouseEvent) {
+  devicesAnchor.value = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+  devicesOpen.value = true;
+}
 const query = ref("");
 const searchField = ref<HTMLInputElement>(null);
 const results = shallowRef<Partial<Record<"home" | "explore" | "library" | "search", BrowseResult>>>({});
@@ -63,7 +70,6 @@ async function signInAgain() {
     consentBusy.value = false;
   }
 }
-const badge = computed(() => deviceBadge(props.player));
 const queue = computed<QueuePage>(() => (props.state ? smallDisplayQueue(props.state, queuePageStart.value) : { items: [], start: 0, hasMore: false }));
 const navigation: { view: View; label: string; icon: string }[] = [
   { view: "now", label: "Now Playing", icon: "graphic_eq" },
@@ -116,6 +122,22 @@ function runSearch(immediate = false) {
     },
     immediate ? 0 : 350
   );
+}
+const emptyState = computed(() => {
+  if (view.value === "search") {
+    const term = query.value.trim();
+    return term
+      ? { icon: "search_off", title: `No results for “${term.slice(0, 60)}”`, text: "Check the spelling, or try fewer or different words." }
+      : { icon: "search", title: "Search Spotify", text: "Find songs, artists, albums, playlists and podcasts. Ctrl+F jumps here from anywhere." };
+  }
+  if (view.value === "library")
+    return { icon: "library_music", title: "Your Library is empty", text: "Playlists, albums and artists you save on Spotify show up here." };
+  return { icon: "home", title: "Nothing here yet", text: "Spotify has no recommendations for you yet. Try Search, or refresh in a moment." };
+});
+function clearSearch() {
+  query.value = "";
+  runSearch();
+  searchField.value?.focus();
 }
 function open(next: View) {
   view.value = next;
@@ -175,111 +197,89 @@ onBeforeUnmount(() => {
 <template>
   <Onboarding v-if="!signedIn" class="onboarding-screen" :status="status" />
   <div v-else class="connect-home">
-    <aside class="sidebar" aria-label="Library navigation">
-      <nav>
-        <button v-for="item in navigation" :key="item.view" :aria-current="view === item.view ? 'page' : undefined" @click="open(item.view)">
-          <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
-        </button>
-        <hr />
-        <button v-for="item in browseNavigation" :key="item.view" :aria-current="view === item.view ? 'page' : undefined" @click="open(item.view)">
-          <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
-        </button>
-      </nav>
-      <button class="device-card" :aria-label="`Playing on ${badge.label}. Choose where to play`" @click="devicesOpen = true">
-        <span class="material-symbols-outlined" aria-hidden="true">{{ badge.icon }}</span>
-        <span class="device-copy"
-          ><small>Playing on</small><strong>{{ badge.label }}</strong
-          ><span class="quality">{{ badge.hint }}</span></span
-        >
-      </button>
-    </aside>
+    <AppSidebar :view="view" :player="player" :primary="navigation" :browse="browseNavigation" @open="open($event as View)" />
 
     <main class="content">
-      <div v-if="view === 'stats'" class="stats-scroll fill">
-        <Stats />
+      <div v-if="needsConsent" class="device-banner consent" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">lock_open</span>
+        <span
+          ><strong>Sign in again to enable the built-in player.</strong> Spotlight now plays music itself, and Spotify needs your OK for playback once. Remote
+          control keeps working meanwhile.</span
+        >
+        <button :disabled="consentBusy" @click="signInAgain">{{ consentBusy ? "Waiting for browser…" : "Sign in again" }}</button>
       </div>
-      <template v-else>
-        <div v-if="needsConsent" class="device-banner consent" role="status">
-          <span class="material-symbols-outlined" aria-hidden="true">lock_open</span>
-          <span
-            ><strong>Sign in again to enable the built-in player.</strong> Spotlight now plays music itself, and Spotify needs your OK for playback once. Remote
-            control keeps working meanwhile.</span
-          >
-          <button :disabled="consentBusy" @click="signInAgain">{{ consentBusy ? "Waiting for browser…" : "Sign in again" }}</button>
-        </div>
-        <div v-else-if="premiumRequired" class="device-banner" role="status">
-          <span class="material-symbols-outlined" aria-hidden="true">workspace_premium</span>
-          <span>{{ premiumMessage }}</span>
-        </div>
-        <div v-if="status?.issue && status.message && status.issue !== 'premiumRequired'" class="device-banner" role="status">
-          <span class="material-symbols-outlined" aria-hidden="true">{{ status.issue === "noActiveDevice" ? "devices_off" : "info" }}</span>
-          <span>{{ status.message }}</span>
-          <button v-if="status.issue === 'noActiveDevice'" @click="devicesOpen = true">Play on…</button>
-        </div>
-        <div v-else-if="!player.device && view !== 'now'" class="device-banner" role="status">
-          <span class="material-symbols-outlined" aria-hidden="true">devices_off</span>
-          <span>{{
-            engineAvailable ? "Nothing is playing. Press play to start here on Spotlight, or choose where to play." : "No active device. Choose where to play."
-          }}</span>
-          <button @click="devicesOpen = true">Play on…</button>
-        </div>
+      <div v-else-if="premiumRequired" class="device-banner" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">workspace_premium</span>
+        <span>{{ premiumMessage }}</span>
+      </div>
+      <div v-if="status?.issue && status.message && status.issue !== 'premiumRequired'" class="device-banner" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">{{ status.issue === "noActiveDevice" ? "devices_off" : "info" }}</span>
+        <span>{{ status.message }}</span>
+        <button v-if="status.issue === 'noActiveDevice'" @click="openDevices">Play on…</button>
+      </div>
+      <div v-else-if="!player.device && view !== 'now' && view !== 'stats'" class="device-banner" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">devices_off</span>
+        <span>{{
+          engineAvailable ? "Nothing is playing. Press play to start here on Spotlight, or choose where to play." : "No active device. Choose where to play."
+        }}</span>
+        <button @click="openDevices">Play on…</button>
+      </div>
 
-        <LyricsPanel v-if="view === 'lyrics'" class="fill" />
-        <SmallDisplayPlayer
-          v-else-if="view === 'now'"
-          class="fill"
-          embedded
-          :player="player"
-          :fullscreen="false"
-          @command="forward"
-          @devices="devicesOpen = true"
-        />
-        <SmallDisplayQueue
+      <Transition name="view">
+        <NowPlaying v-if="view === 'now'" key="now" class="fill" :player="player" @command="forward" @browse="open('home')" />
+        <LyricsPanel v-else-if="view === 'lyrics'" key="lyrics" class="fill" />
+        <UpNext
           v-else-if="view === 'queue'"
+          key="queue"
           class="fill"
-          embedded
           :queue="queue"
-          :title="player.title"
           :playing="player.playing"
           :disabled="!player.ready"
-          @back="open('now')"
           @browse="open('home')"
           @play="playQueueItem"
           @page="queuePageStart = $event"
-          @toggle="emit('command', 'playPause')"
         />
-        <div v-else class="browse fill">
-          <header class="browse-header">
-            <form v-if="view === 'search'" role="search" class="search" @submit.prevent="runSearch(true)">
-              <span class="material-symbols-outlined" aria-hidden="true">search</span>
-              <input
-                ref="searchField"
-                v-model="query"
-                type="search"
-                maxlength="200"
-                placeholder="What do you want to listen to?"
-                aria-label="Search Spotify"
-                autocomplete="off"
-                spellcheck="false"
-                @input="runSearch()"
-              />
-            </form>
-            <h1 v-else>{{ view === "library" ? "Your Library" : "Home" }}</h1>
-            <button class="refresh" aria-label="Refresh" title="Refresh" :disabled="!!loading" @click="refresh">
-              <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
-            </button>
+        <UiScrollArea v-else-if="view === 'stats'" key="stats" class="fill">
+          <Stats />
+        </UiScrollArea>
+        <UiScrollArea v-else :key="view" class="fill browse">
+          <header class="sticky-header translucent page-head">
+            <div class="page-head-inner">
+              <form v-if="view === 'search'" role="search" class="search" @submit.prevent="runSearch(true)">
+                <span class="material-symbols-outlined" aria-hidden="true">search</span>
+                <input
+                  ref="searchField"
+                  v-model="query"
+                  type="search"
+                  maxlength="200"
+                  placeholder="What do you want to listen to?"
+                  aria-label="Search Spotify"
+                  autocomplete="off"
+                  spellcheck="false"
+                  @input="runSearch()"
+                />
+                <button v-if="query" type="button" class="clear" aria-label="Clear search" title="Clear search" @click="clearSearch">
+                  <span class="material-symbols-outlined" aria-hidden="true">close</span>
+                </button>
+              </form>
+              <h1 v-else>{{ view === "library" ? "Your Library" : "Home" }}</h1>
+              <button v-if="view !== 'search' || query.trim()" class="refresh" aria-label="Refresh" title="Refresh" :disabled="!!loading" @click="refresh">
+                <span class="material-symbols-outlined" :class="{ spin: !!loading && loading === view }" aria-hidden="true">refresh</span>
+              </button>
+            </div>
           </header>
           <MediaResults
-            class="results"
+            class="page-body"
+            inline
             :sections="activeResult?.sections ?? []"
             :loading="loading === view || (view === 'search' && loading === 'search')"
-            :empty-text="
-              view === 'search' ? (query.trim() ? 'No results.' : 'Search for songs, artists, albums, playlists and podcasts.') : 'Nothing here yet.'
-            "
+            :empty-icon="emptyState.icon"
+            :empty-title="emptyState.title"
+            :empty-text="emptyState.text"
             @play="play"
           />
-        </div>
-      </template>
+        </UiScrollArea>
+      </Transition>
     </main>
 
     <PlayerBar
@@ -287,12 +287,13 @@ onBeforeUnmount(() => {
       class="bar"
       :player="player"
       :queue-open="view === 'queue'"
+      :lyrics-open="view === 'lyrics'"
       @command="forward"
-      @devices="devicesOpen = true"
       @queue="open(view === 'queue' ? 'now' : 'queue')"
+      @lyrics="open(view === 'lyrics' ? 'now' : 'lyrics')"
       @now-playing="open('now')"
     />
-    <DevicePicker v-if="devicesOpen" @close="devicesOpen = false" />
+    <DevicePicker v-if="devicesOpen" :anchor="devicesAnchor" placement="bottom-end" @close="devicesOpen = false" />
   </div>
 </template>
 
@@ -300,90 +301,10 @@ onBeforeUnmount(() => {
 .connect-home {
   height: 100%;
   display: grid;
-  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
   background: var(--bg);
   color: var(--text);
-}
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 10px;
-  background: var(--bg-sunken);
-  border-right: 1px solid var(--border);
-}
-nav {
-  display: grid;
-  gap: 2px;
-}
-nav button {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 40px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--text-muted);
-  font-weight: 600;
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-}
-nav button:hover {
-  color: var(--text);
-  background: var(--surface);
-}
-nav button[aria-current="page"] {
-  color: var(--text);
-  background: var(--surface-strong);
-}
-nav button[aria-current="page"] .material-symbols-outlined {
-  color: var(--accent);
-  font-variation-settings: "FILL" 1;
-}
-hr {
-  width: 100%;
-  border: 0;
-  border-top: 1px solid var(--border);
-  margin: 8px 0;
-}
-.device-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border-radius: 12px;
-  border: 1px solid var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
-  text-align: left;
-  cursor: pointer;
-}
-.device-copy {
-  display: grid;
-  min-width: 0;
-}
-.device-copy > * {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.device-copy small {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-faint);
-}
-.device-copy strong {
-  color: var(--text);
-  font-size: 13px;
-}
-.quality {
-  font-size: 11px;
 }
 .content {
   min-width: 0;
@@ -396,92 +317,152 @@ hr {
   flex: 1;
   min-height: 0;
 }
-.stats-scroll {
-  overflow: auto;
+/* Views enter with a short fade; the old view leaves at once so the layout never holds two views. */
+.view-enter-active {
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
+.view-enter-from {
+  opacity: 0;
+}
+/* Browse pages (Home, Search, Library): one scroll area with a sticky, blurred page header. */
 .browse {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 60%, var(--bg)) 0%, var(--bg) 260px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 60%, var(--bg)) 0%, var(--bg) 320px);
+  background-attachment: local;
+  scroll-padding-top: 88px;
 }
-.browse-header {
+.page-head {
+  /* Same colour as the top of the page gradient, slightly see-through: content blurs as it passes under. */
+  background: color-mix(in srgb, color-mix(in srgb, var(--wash) 60%, var(--bg)) 84%, transparent);
+}
+.page-head-inner {
+  width: 100%;
+  max-width: var(--content-max);
+  min-height: 76px;
+  margin-inline: auto;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 18px clamp(16px, 3vw, 32px) 0;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--gutter) var(--space-4);
 }
-.browse-header h1 {
+.page-head-inner h1 {
   flex: 1;
+  min-width: 0;
   margin: 0;
-  font-size: clamp(24px, 3vw, 34px);
-  letter-spacing: -0.03em;
+  font-size: var(--text-2xl);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.results {
-  flex: 1;
-  min-height: 0;
+.page-body {
+  width: 100%;
+  max-width: var(--content-max);
+  margin-inline: auto;
 }
 .search {
   flex: 1;
-  max-width: 520px;
+  max-width: 560px;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 14px;
-  border-radius: 23px;
+  gap: var(--space-3);
+  height: 44px;
+  padding: 0 var(--space-2) 0 var(--space-5);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
   background: var(--surface);
   color: var(--text-muted);
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard);
 }
 .search:focus-within {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .search input {
   flex: 1;
   min-width: 0;
+  height: 100%;
   border: 0;
   outline: none;
   background: transparent;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--text-md);
+}
+.search input::-webkit-search-cancel-button {
+  display: none;
 }
 .search input::placeholder {
   color: var(--text-faint);
 }
+.clear,
 .refresh {
-  width: 40px;
-  height: 40px;
-  margin-left: auto;
+  flex: none;
+  display: grid;
+  place-items: center;
   border: 0;
   border-radius: 50%;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
+.clear {
+  width: 32px;
+  height: 32px;
+}
+.clear .material-symbols-outlined {
+  font-size: 20px;
+}
+.refresh {
+  width: 40px;
+  height: 40px;
+  margin-left: auto;
+}
+.clear:hover,
 .refresh:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text);
 }
+.clear:focus-visible,
+.refresh:focus-visible,
+.device-banner button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .refresh:disabled {
   opacity: 0.4;
+  cursor: default;
 }
+/* Banners are a fixed row above the view (never inside a scroller), so they cannot cover content. */
 .device-banner {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 12px clamp(16px, 3vw, 32px) 0;
-  padding: 8px 8px 8px 14px;
-  border-radius: 12px;
+  gap: var(--space-4);
+  margin: var(--space-4) var(--gutter) var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
+  border-radius: var(--radius-md);
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
-  font-size: 13px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+.device-banner > .material-symbols-outlined {
+  color: var(--accent);
 }
 .device-banner > span:nth-child(2) {
   flex: 1;
+  min-width: 0;
 }
 .device-banner button {
+  flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -493,15 +474,6 @@ hr {
   color: var(--accent-ink);
   font-weight: 650;
   cursor: pointer;
-}
-.device-banner.consent {
-  align-items: flex-start;
-  padding: 12px 12px 12px 14px;
-  line-height: 1.45;
-}
-.device-banner.consent button {
-  flex: none;
-  align-self: center;
 }
 .device-banner button:disabled {
   opacity: 0.6;

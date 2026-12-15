@@ -842,6 +842,99 @@ function fakeTimers() {
     assert.equal(values["engine.volume"], 30, "the engine's volume is saved for the next player");
   }
 
+  // Another device (the official app) is active while the idle engine still holds an old SDK state: pause and play
+  // must go to the Web API for that device, never to the SDK (it would do nothing / start the engine's old track).
+  {
+    const calls = [];
+    const officialTrack = {
+      uri: `spotify:track:${ID3}`,
+      id: ID3,
+      name: "Official",
+      duration_ms: 180_000,
+      artists: [{ name: "A" }],
+      album: { name: "B", images: [] }
+    };
+    let playback = { is_playing: true, progress_ms: 1000, item: officialTrack, device: { id: "pc", name: "Official app", type: "Computer", is_active: true } };
+    const idleEngine = Object.assign(new EventEmitter(), {
+      enabled: true,
+      autoActivate: true,
+      deviceId: DEVICE,
+      status: { state: "ready", deviceId: DEVICE, deviceName: "Spotlight Desktop" },
+      // Stale: the SDK kept its last (paused) track after playback moved to the official app.
+      playerState: engine.engineStateFromSdk(sdkState({ paused: true })),
+      controls: [],
+      whenReady: async () => DEVICE,
+      async control(action) {
+        this.controls.push(action);
+        return true;
+      },
+      recover() {}
+    });
+    const routingAccount = Object.assign(new EventEmitter(), {
+      api: {
+        getPlaybackState: async () => playback,
+        getDevices: async () =>
+          devices.map(device => ({ id: device.id, name: device.name, type: device.type, is_active: device.id === "pc", is_restricted: false })),
+        transferPlayback: async (id, play) => calls.push(`transfer:${id}:${play}`),
+        getQueue: async () => null,
+        libraryContains: async () => [false],
+        play: async (body, id) => calls.push(`play:${id ?? ""}`),
+        pause: async id => calls.push(`pause:${id ?? ""}`),
+        next: async () => calls.push("next"),
+        previous: async () => calls.push("previous"),
+        seek: async ms => calls.push(`seek:${ms}`),
+        setVolume: async volume => calls.push(`volume:${volume}`)
+      },
+      isSignedIn: () => true,
+      hasSession: () => true,
+      restore: async () => {},
+      setIssue() {}
+    });
+    const routingValues = { "connect.autoTransfer": true };
+    const routing = new ConnectProvider(
+      { store: { get: key => routingValues[key], set: (key, value) => (routingValues[key] = value) }, memoryStore: { get() {}, set() {} }, engine: idleEngine },
+      routingAccount
+    );
+    await routing.start();
+    await tick(50);
+    // The SDK re-emits its stale paused state after the poll: it must not claim the active device.
+    idleEngine.emit("playerState", idleEngine.playerState);
+    await tick(20);
+    calls.length = 0;
+    await routing.execute({ type: "pause" });
+    await routing.execute({ type: "play" });
+    await routing.execute({ type: "next" });
+    assert.deepEqual(idleEngine.controls, [], "no SDK calls while another device is active");
+    assert.deepEqual(calls, ["pause:", "play:", "next"], "Web API calls (Spotify applies them to the active device)");
+
+    // Playback moves to the engine (the SDK reports it playing): commands go to the SDK again.
+    playback = {
+      is_playing: true,
+      progress_ms: 1000,
+      item: officialTrack,
+      device: { id: DEVICE, name: "Spotlight Desktop", type: "Computer", is_active: true }
+    };
+    idleEngine.playerState = engine.engineStateFromSdk(sdkState());
+    idleEngine.emit("playerState", idleEngine.playerState);
+    await tick(20);
+    calls.length = 0;
+    await routing.execute({ type: "pause" });
+    assert.deepEqual(idleEngine.controls, ["pause"]);
+    assert.deepEqual(calls, []);
+
+    // A Web API poll (sampled after the engine's last state) shows the official app again: back to the Web API.
+    playback = { is_playing: true, progress_ms: 2000, item: officialTrack, device: { id: "pc", name: "Official app", type: "Computer", is_active: true } };
+    idleEngine.controls.length = 0;
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await routing.poll();
+    calls.length = 0;
+    await routing.execute({ type: "pause" });
+    assert.deepEqual(idleEngine.controls, []);
+    assert.deepEqual(calls, ["pause:"]);
+    await routing.stop();
+    console.log("PASS: commands use the Web API for the active device unless the built-in engine is the active device");
+  }
+
   // The official app is still the fallback when the engine is on but cannot run (here: no Widevine).
   {
     const opened = [];

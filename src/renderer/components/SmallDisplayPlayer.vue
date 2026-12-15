@@ -55,7 +55,7 @@ function changeVolume() {
       <span class="display-label">SPOTLIGHT <span> / SMALL DISPLAY</span></span>
       <nav aria-label="Display mode">
         <button aria-label="Choose display" title="Choose display" @click="emit('screen')">
-          <span class="material-symbols-outlined" aria-hidden="true">monitor</span>
+          <span class="material-symbols-outlined" aria-hidden="true">display_settings</span>
         </button>
         <button class="browse" aria-label="Browse music" @click="emit('browse')">
           <span class="material-symbols-outlined" aria-hidden="true">library_music</span><span>Browse music</span>
@@ -98,9 +98,17 @@ function changeVolume() {
         <p v-if="player.album" class="album" :title="player.album">{{ player.album }}</p>
         <p class="device-badge" :title="`${badge.label} — ${badge.hint}`">
           <span class="material-symbols-outlined" aria-hidden="true">{{ badge.icon }}</span><span class="device-name">{{ badge.label }}</span
-          ><span class="device-hint">{{ badge.hint }}</span>
+          ><span v-if="player.ready || embedded" class="device-hint">{{ badge.hint }}</span>
         </p>
-        <div class="transport" aria-label="Playback controls">
+        <div v-if="!player.ready && !embedded" class="empty-actions">
+          <button class="primary-action" @click="emit('browse')">
+            <span class="material-symbols-outlined" aria-hidden="true">library_music</span><span>Browse music</span>
+          </button>
+          <button v-if="player.provider === 'connect'" @click="emit('devices')">
+            <span class="material-symbols-outlined" aria-hidden="true">devices</span><span>Play on…</span>
+          </button>
+        </div>
+        <div v-else class="transport" aria-label="Playback controls">
           <button aria-label="Previous track" :disabled="!player.ready" @click="emit('command', 'previous')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_previous</span>
           </button>
@@ -203,9 +211,16 @@ function changeVolume() {
   user-select: none;
 }
 .small-player.embedded {
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(160px, 1fr) 44px 44px;
   padding: clamp(16px, 4vh, 40px) clamp(20px, 5vw, 64px);
   gap: 12px;
+}
+/* Large desktop windows: keep the composition centred and bounded instead of spreading edge to edge. */
+.small-player.embedded > * {
+  width: 100%;
+  max-width: 1680px;
+  justify-self: center;
 }
 button {
   min-width: 44px;
@@ -296,7 +311,7 @@ nav {
   box-shadow: 0 18px 48px color-mix(in srgb, var(--wash) 70%, #0000 30%);
 }
 .embedded .artwork {
-  width: min(100%, 56vh, 460px);
+  width: min(100%, 58vh, 680px);
   height: auto;
   max-height: none;
   border-radius: 22px;
@@ -332,7 +347,33 @@ h1 {
   overflow-wrap: anywhere;
 }
 .embedded h1 {
-  font-size: clamp(24px, 3.4vw, 44px);
+  font-size: clamp(24px, 3vw, 64px);
+}
+.embedded .artist {
+  font-size: clamp(15px, 1.5vw, 26px);
+}
+.embedded .album {
+  font-size: clamp(12px, 0.9vw, 16px);
+}
+@media (min-width: 1800px) and (min-height: 1000px) {
+  .embedded .device-badge {
+    font-size: 14px;
+  }
+  .embedded .transport {
+    gap: 16px;
+    margin-top: 22px;
+  }
+  .embedded .transport button {
+    width: 64px;
+    height: 64px;
+  }
+  .embedded .transport .play {
+    width: 88px;
+    height: 88px;
+  }
+  .embedded .transport .play .material-symbols-outlined {
+    font-size: 50px;
+  }
 }
 .artist,
 .album {
@@ -416,6 +457,29 @@ h1 {
 .like[aria-pressed="true"] .material-symbols-outlined {
   font-variation-settings: "FILL" 1;
 }
+/* Nothing playing: say what to do next instead of a row of disabled controls. */
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+}
+.empty-actions button {
+  min-height: 52px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill, 999px);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+}
+.empty-actions .primary-action {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: transparent;
+}
+.empty-actions .primary-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, white);
+}
 .seek-row {
   display: grid;
   grid-template-columns: 46px minmax(0, 1fr) 46px;
@@ -461,6 +525,22 @@ input[type="range"]:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+/* The sleep timer matches the other touch buttons in this row (its menu is a teleported UiMenu). */
+.utility-row :deep(.sleep-timer .chip) {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+}
+.utility-row :deep(.sleep-timer .chip:hover) {
+  background: var(--surface-hover);
+}
+.utility-row :deep(.sleep-timer .chip.active) {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
 }
 .volume-control {
   margin-left: auto;
@@ -540,6 +620,63 @@ input[type="range"]:disabled {
   }
   .display-label {
     display: none;
+  }
+}
+/* Narrow panels (320-420 px): the artwork becomes a thumbnail beside the title and the transport gets
+   its own full-width row, instead of squeezing the cover into a thin strip. Taller portrait panels use
+   the stacked portrait layout below. */
+@media (max-width: 420px) and (max-height: 479px) {
+  .now-playing {
+    grid-template-columns: 84px minmax(0, 1fr);
+    grid-template-rows: auto auto auto;
+    column-gap: 14px;
+    row-gap: 2px;
+    align-content: center;
+  }
+  .track-panel {
+    display: contents;
+  }
+  .artwork {
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    width: 84px;
+    height: 84px;
+    border-radius: 14px;
+  }
+  .artwork-placeholder {
+    font-size: 40px;
+  }
+  .playback-status,
+  h1,
+  .artist,
+  .device-badge {
+    grid-column: 2;
+  }
+  .playback-status {
+    display: none;
+  }
+  h1 {
+    font-size: 19px;
+    margin: 0;
+  }
+  .artist {
+    font-size: 14px;
+    margin: 0;
+  }
+  .device-badge {
+    margin: 2px 0 0;
+  }
+  .transport,
+  .empty-actions {
+    grid-column: 1 / -1;
+    justify-content: center;
+    flex-wrap: nowrap;
+    margin-top: 8px;
+  }
+  .empty-actions button {
+    min-height: 48px;
+    padding: 0 14px;
+    font-size: 14px;
   }
 }
 /* Phones and 320 px panels: tighter spacing keeps the volume slider a usable touch target next to Play on. */

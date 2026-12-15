@@ -15,36 +15,6 @@ declare global {
 }
 
 const SDK_LOAD_TIMEOUT_MS = 30_000;
-const SDK_FRAME_ORIGIN = "https://sdk.scdn.co/";
-/** Permissions-policy features the SDK's iframe also gets, so main can list outputs and route its audio there. */
-const OUTPUT_FEATURES = ["speaker-selection", "microphone"];
-
-/**
- * The SDK creates its playback iframe with allow="encrypted-media; autoplay". Cross-origin frames only see audio
- * output ids (enumerateDevices) and may only use setSinkId when the embedder delegates "speaker-selection" /
- * "microphone", so add those to the SDK's own iframe (nothing else). This grants nothing by itself: the engine
- * session still denies every getUserMedia request (src/main/engine/session.ts), so the frame can never record.
- */
-function delegateOutputSelection(): void {
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "allow");
-  if (!descriptor?.set || !descriptor.get) return;
-  const { get, set } = descriptor;
-  Object.defineProperty(HTMLIFrameElement.prototype, "allow", {
-    ...descriptor,
-    set(this: HTMLIFrameElement, value: string) {
-      let next = String(value ?? "");
-      if (this.src.startsWith(SDK_FRAME_ORIGIN)) {
-        const present = next.split(";").map(item => item.trim().split(/\s+/)[0]);
-        const missing = OUTPUT_FEATURES.filter(feature => !present.includes(feature));
-        if (missing.length) next = [next, ...missing].filter(Boolean).join("; ");
-      }
-      set.call(this, next);
-    },
-    get(this: HTMLIFrameElement) {
-      return get.call(this);
-    }
-  });
-}
 
 /** Adds the SDK <script> and resolves once it calls window.onSpotifyWebPlaybackSDKReady. A failed load can be retried. */
 function loadSdk(): Promise<SdkNamespace> {
@@ -72,7 +42,6 @@ function loadSdk(): Promise<SdkNamespace> {
 
 const bridge = window.spotlightEngine;
 if (bridge) {
-  delegateOutputSelection();
   void new EngineController({
     bridge,
     loadSdk,

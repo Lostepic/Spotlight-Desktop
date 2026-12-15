@@ -15,7 +15,7 @@ const lyrics = useLyricsState();
       <span class="material-symbols-outlined" aria-hidden="true">lyrics</span>
       <div class="heading">
         <h2>Lyrics</h2>
-        <p v-if="lyrics.title">
+        <p v-if="lyrics.title" :title="lyrics.artist ? `${lyrics.title} · ${lyrics.artist}` : lyrics.title">
           {{ lyrics.title }}<template v-if="lyrics.artist"> · {{ lyrics.artist }}</template>
         </p>
       </div>
@@ -31,19 +31,34 @@ const lyrics = useLyricsState();
 </template>
 
 <style scoped>
+/* Main window lyrics: a fixed header row (never over the lyrics) and the lyrics column, both centred with a
+   comfortable line length on wide windows. The lyric lines are the only scroller (in LyricsView). */
 .lyrics-panel {
   height: 100%;
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 45%, var(--bg)) 0%, var(--bg) 220px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 45%, var(--bg)) 0%, var(--bg) 320px);
   color: var(--text);
 }
 header {
+  width: 100%;
+  max-width: 980px;
+  margin-inline: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 16px 6px;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--gutter) var(--space-3);
+}
+header > .material-symbols-outlined {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .heading {
   flex: 1;
@@ -51,20 +66,23 @@ header {
 }
 h2 {
   margin: 0;
-  font-size: 18px;
-  letter-spacing: -0.01em;
+  font-size: var(--text-xl);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
 }
 .heading p {
   margin: 2px 0 0;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 button {
-  min-width: 36px;
-  min-height: 36px;
+  flex: none;
+  width: 40px;
+  height: 40px;
   display: grid;
   place-items: center;
   border: 0;
@@ -72,9 +90,16 @@ button {
   background: none;
   color: var(--text-muted);
   cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
 button:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 </style>
