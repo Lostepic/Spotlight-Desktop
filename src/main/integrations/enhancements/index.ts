@@ -24,7 +24,7 @@ function scrobblable(track: Track | null): track is Track {
 }
 
 /**
- * Identity of a play for the listening session. The built-in web player can publish a track's URI a
+ * Identity of a play for the listening session. A provider can publish a track's URI a
  * moment after its title (or not at all when Spotify's markup changes), so plays are keyed by title and
  * artists rather than by URI; a late URI must not start a new play.
  */
@@ -279,8 +279,8 @@ export default class Enhancements {
           spotify_id: spotifyWebLink(track.uri) ?? undefined,
           spotify_album_id: albumLink ?? undefined,
           duration_ms: track.durationMs || undefined,
-          // In Connect mode the official app plays the audio; Spotlight only observes it.
-          media_player: state.provider === "connect" ? "Spotify" : "Spotlight Desktop",
+          // The built-in engine plays in Spotlight itself; any other Connect device (e.g. the official app) is Spotify's.
+          media_player: state.device?.isEngine ? "Spotlight Desktop" : "Spotify",
           music_service: "spotify.com",
           submission_client: "Spotlight Desktop",
           submission_client_version: app.getVersion()

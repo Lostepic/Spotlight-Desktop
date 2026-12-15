@@ -8,7 +8,7 @@ const props = defineProps<{
   title: string;
   playing: boolean;
   disabled: boolean;
-  /** Desktop (Connect mode) view: the player bar below already shows the current track. */
+  /** Desktop (main window) view: the player bar below already shows the current track. */
   embedded?: boolean;
 }>();
 const emit = defineEmits<{ back: []; browse: []; play: [index: number, id: string]; toggle: []; page: [start: number] }>();

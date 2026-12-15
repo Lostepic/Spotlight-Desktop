@@ -1,12 +1,14 @@
 import { shell } from "electron";
 import log from "electron-log";
 import { BasePlaybackProvider, type PlaybackProviderContext } from "./provider";
-import { isSpotifyUri, PlaybackState } from "../../shared/playback";
-import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, Track } from "../../shared/playback";
+import { isSpotifyUri, PlaybackState, RepeatMode } from "../../shared/playback";
+import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, QueueItem, Track } from "../../shared/playback";
+import { ENGINE_DEFAULT_DEVICE_NAME, type EnginePlayerAction, type EnginePlayerState, type EngineTrack } from "../../shared/engine";
 import type { ConnectStatus } from "../../shared/store/schema";
 import {
   browseResult,
   CONNECT_AUDIO_QUALITY,
+  ENGINE_AUDIO_QUALITY,
   describeError,
   estimateProgress,
   getSpotifyAccount,
@@ -53,6 +55,13 @@ const APP_LAUNCH_WAIT_MS = 30_000;
 const APP_LAUNCH_POLL_MS = 2_000;
 /** How long a command or resume-on-launch waits for the built-in engine to register before giving up on it. */
 export const ENGINE_READY_WAIT_MS = 15_000;
+/**
+ * ENGINE: while the built-in engine is the active device its player_state_changed events give instant state, so the
+ * Web API is only polled this often (likes, devices, context, the full queue).
+ */
+export const POLL_ENGINE_MS = 5_000;
+/** ENGINE: while the engine is ready, check this often that Spotify still lists it in /me/player/devices. */
+export const ENGINE_DEVICE_CHECK_MS = 60_000;
 
 /** Idle backoff: 5s, 10s, 20s, then 30s. */
 export function idleDelay(idleStreak: number): number {
@@ -130,6 +139,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private queueWatched = false;
   private likedCache: { uri: string; liked: boolean } | null = null;
   private ensuringDevice: Promise<string | null> | null = null;
+  /** ENGINE: when the last player_state_changed from the engine was applied (polls that started earlier are stale). */
+  private engineStateAt = 0;
+  private engineDeviceCheckedAt = 0;
+  private activatingEngine: Promise<void> | null = null;
 
   private readonly onSignedIn = () => {
     if (!this.running) return;
@@ -144,14 +157,27 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.emitSnapshot({ track: null, state: PlaybackState.Unknown, progressMs: 0, queue: null, context: null, device: null });
   };
 
-  /** ENGINE: the engine registered; refresh the device and state soon (it may be the active device already). */
+  /**
+   * ENGINE: the engine registered; refresh the device and state soon (it may be the active device already) and,
+   * when nothing plays anywhere, make it the active device (engine.autoActivate).
+   */
   private readonly onEngineReady = () => {
-    if (this.running && this.account.isSignedIn()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+    if (!this.running || !this.account.isSignedIn()) return;
+    this.engineDeviceCheckedAt = Date.now();
+    this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+    void this.activateEngineIfIdle();
   };
 
   /** ENGINE: the engine went offline; the next poll shows where playback is now. */
   private readonly onEngineNotReady = () => {
     if (this.running && this.account.isSignedIn()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+  };
+
+  /** ENGINE: player_state_changed. null = playback left the engine: poll to see where it went. */
+  private readonly onEnginePlayerState = (state: EnginePlayerState | null) => {
+    if (!this.running || !this.account.isSignedIn()) return;
+    if (state) this.applyEngineState(state);
+    else this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
   };
 
   constructor(context: PlaybackProviderContext, account?: SpotifyAccount) {
@@ -165,11 +191,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.account.on("signedOut", this.onSignedOut);
     this.context.engine?.on("ready", this.onEngineReady);
     this.context.engine?.on("notReady", this.onEngineNotReady);
+    this.context.engine?.on("playerState", this.onEnginePlayerState);
     this.emitSnapshot({ audioQuality: CONNECT_AUDIO_QUALITY });
     this.pendingRestore = this.claimSessionRestore();
     if (this.account.isSignedIn()) this.schedulePoll(0);
     else if (this.account.hasSession()) void this.account.restore();
-    else log.info("Connect mode: not signed in to Spotify. Sign in from Settings.");
+    else log.info("Connect: not signed in to Spotify. Sign in from the setup screen or Settings.");
   }
 
   public async stop(): Promise<void> {
@@ -180,6 +207,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.account.off("signedOut", this.onSignedOut);
     this.context.engine?.off("ready", this.onEngineReady);
     this.context.engine?.off("notReady", this.onEngineNotReady);
+    this.context.engine?.off("playerState", this.onEnginePlayerState);
     this.account.setIssue(undefined);
     await this.polling?.catch((): undefined => undefined);
     this.resetLocalState();
@@ -226,6 +254,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private nextDelay(): number {
     if (!this.fields?.track) return idleDelay(this.idleStreak);
     if (this.fields.state !== PlaybackState.Playing) return POLL_PAUSED_MS;
+    // The engine reports track changes, pauses and seeks itself.
+    if (this.engineActiveId()) return POLL_ENGINE_MS;
     // Poll right after the track should end so the next track shows up promptly.
     const remaining = (this.fields.track.durationMs || 0) - estimateProgress(this.sampleFor(this.fields), Date.now());
     return remaining > 0 && remaining < POLL_PLAYING_MS ? remaining + 250 : POLL_PLAYING_MS;
@@ -249,6 +279,15 @@ export default class ConnectProvider extends BasePlaybackProvider {
       const sampledAt = Date.now();
       this.errorStreak = 0;
       const fields = mapPlaybackState(api, sampledAt, sampledAt - startedAt);
+      if (this.engineStateAt > startedAt && this.engineActiveId() && fields.device?.id === this.engineActiveId()) {
+        // The engine reported newer state while this request was in flight; it is authoritative for its own playback.
+        this.idleStreak = 0;
+        this.account.setIssue(undefined);
+        this.pendingRestore = null;
+        await this.checkEngineListed();
+        if (this.fields?.track) await this.afterPoll(this.fields.track);
+        return;
+      }
       if (!api || !fields.track) {
         this.idleStreak++;
         if (!api) this.account.setIssue("noActiveDevice", "Nothing is playing on your Spotify devices. Press play or pick a device.");
@@ -263,6 +302,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
         this.startupDeviceCheckDone = true;
         void this.startupDeviceCheck().then(() => this.restoreSession());
       }
+      await this.checkEngineListed();
       if (fields.track) await this.afterPoll(fields.track);
     } catch (error) {
       this.handleError(error, "poll");
@@ -315,7 +355,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (!previous || previous.shuffle !== fields.shuffle) partial.shuffle = fields.shuffle;
     if (!previous || previous.repeat !== fields.repeat) partial.repeat = fields.repeat;
     if (!previous || (previous.context?.uri ?? "") !== (fields.context?.uri ?? "")) partial.context = fields.context;
-    if (!previous || !sameDevice(previous.device, fields.device)) partial.device = this.withEngineFlag(fields.device);
+    if (!previous || !sameDevice(previous.device, fields.device)) {
+      partial.device = this.withEngineFlag(fields.device);
+      partial.audioQuality = partial.device?.isEngine ? ENGINE_AUDIO_QUALITY : CONNECT_AUDIO_QUALITY;
+    }
 
     if (typeof fields.volume === "number" && fields.volume !== this.volume) {
       this.volume = fields.volume;
@@ -383,6 +426,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
       const queue = mapQueue(await this.account.api.getQueue());
       if (!this.running) return;
       this.queueTrackUri = this.fields?.track?.uri ?? "";
+      // ENGINE: keep the queue built from the SDK's next_tracks when the Web API has none (yet).
+      if (!queue && this.queue && this.engineActiveId()) return;
       if (queuesEqual(queue, this.queue)) return;
       this.queue = queue;
       this.emitSnapshot({ queue });
@@ -401,6 +446,118 @@ export default class ConnectProvider extends BasePlaybackProvider {
     return engine && engine.enabled && engine.autoActivate ? engine.deviceId : null;
   }
 
+  /**
+   * ENGINE: the engine's device id while playback is on the engine (the SDK reports a player state and the last poll,
+   * if any, agrees), otherwise null. Commands then go to the SDK directly.
+   */
+  private engineActiveId(): string | null {
+    const engine = this.context.engine;
+    const id = engine?.deviceId;
+    if (!engine || !id || !engine.playerState) return null;
+    const device = this.fields?.device;
+    return !device || device.id === id ? id : null;
+  }
+
+  /** ENGINE: runs an SDK call when the engine is the active device. False = not possible, use the Web API. */
+  private async engineControl(action: EnginePlayerAction, value?: number): Promise<boolean> {
+    if (!this.engineActiveId()) return false;
+    try {
+      return (await this.context.engine?.control(action, value)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * ENGINE: applies a player_state_changed from the engine like a poll result (instant track, position, pause,
+   * shuffle, repeat), and builds Up Next from the SDK's next_tracks until the Web API queue arrives.
+   */
+  private applyEngineState(state: EnginePlayerState): void {
+    const engine = this.context.engine;
+    const id = engine?.deviceId;
+    if (!engine || !id) return;
+    const now = Date.now();
+    this.engineStateAt = now;
+    const track = state.track ? engineTrackToTrack(state.track, state.durationMs) : null;
+    const duration = track?.durationMs || state.durationMs;
+    const elapsed = !state.paused && state.timestamp > 0 ? Math.max(0, Math.min(2_000, now - state.timestamp)) : 0;
+    const previousDevice = this.fields?.device;
+    const device: PlaybackDevice =
+      previousDevice && previousDevice.id === id
+        ? { ...previousDevice, active: true }
+        : { id, name: engine.status.deviceName || ENGINE_DEFAULT_DEVICE_NAME, type: "Computer", active: true, volume: this.volume, restricted: false };
+    this.apply({
+      track,
+      state: !track ? PlaybackState.Unknown : state.paused ? PlaybackState.Paused : PlaybackState.Playing,
+      progressMs: Math.max(0, Math.min(duration || Number.MAX_SAFE_INTEGER, state.positionMs + elapsed)),
+      progressUpdatedAt: now,
+      shuffle: state.shuffle,
+      repeat: state.repeatMode === 2 ? RepeatMode.Track : state.repeatMode === 1 ? RepeatMode.Context : RepeatMode.Off,
+      context: state.contextUri ? { uri: state.contextUri } : null,
+      device
+    });
+    this.idleStreak = 0;
+    this.account.setIssue(undefined);
+    this.pendingRestore = null;
+    if (track && track.uri !== this.queueTrackUri) {
+      const queue = engineQueue(track, state.nextTracks, this.queue);
+      if (!queuesEqual(queue, this.queue)) {
+        this.queue = queue;
+        this.emitSnapshot({ queue });
+      }
+      // Liked status and the full queue (the SDK only knows the next couple of tracks).
+      void this.afterPoll(track).catch((error: unknown) => this.handleError(error, "queue"));
+    }
+    this.schedulePoll(this.nextDelay());
+  }
+
+  /** ENGINE: recreate the engine's player when Spotify no longer lists its device (checked once a minute). */
+  private async checkEngineListed(listed?: PlaybackDevice[]): Promise<void> {
+    const engine = this.context.engine;
+    const id = engine?.deviceId;
+    if (!engine || !id) return;
+    if (!listed && Date.now() - this.engineDeviceCheckedAt < ENGINE_DEVICE_CHECK_MS) return;
+    this.engineDeviceCheckedAt = Date.now();
+    let devices = listed;
+    if (!devices) {
+      try {
+        devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
+      } catch (error) {
+        this.handleError(error, "devices");
+        return;
+      }
+    }
+    if (engine.deviceId === id && !devices.some(device => device.id === id)) engine.recover("not listed in /me/player/devices");
+  }
+
+  /**
+   * ENGINE: when nothing is active on any device (engine.autoActivate, connect.autoTransfer), make the engine the
+   * active device without starting playback (PUT /me/player, play=false), like the official app does when it
+   * starts. A preferred device the user picked that is available is left to startupDeviceCheck.
+   */
+  private activateEngineIfIdle(): Promise<void> {
+    if (this.activatingEngine) return this.activatingEngine;
+    this.activatingEngine = (async () => {
+      const id = this.engineDeviceId();
+      if (!id || !this.running || !this.account.isSignedIn() || this.context.store.get("connect.autoTransfer") === false) return;
+      try {
+        if (await this.account.api.getPlaybackState()) return; // something is active (playing or paused) somewhere
+        const preferred = this.context.store.get("connect.preferredDeviceId");
+        if (preferred && preferred !== id) {
+          const devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
+          if (devices.some(device => device.id === preferred && !device.restricted)) return;
+        }
+        if (!this.running || this.engineDeviceId() !== id) return;
+        await this.account.api.transferPlayback(id, false);
+        log.info("Connect: activated the built-in engine");
+        this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+      } catch (error) {
+        this.handleError(error, "activateEngine");
+      }
+    })().finally(() => (this.activatingEngine = null));
+    return this.activatingEngine;
+  }
+
   /** ENGINE: marks the built-in engine's device so the UI can show it as "This computer". */
   private withEngineFlag(device: PlaybackDevice | null | undefined): PlaybackDevice | null {
     if (!device) return device ?? null;
@@ -410,8 +567,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   /**
    * ENGINE: on start, when nothing is playing anywhere: transfer to the preferred device (connect.autoTransfer),
-   * or launch the official app when configured to and there is no device (and no engine) at all.
-   * The engine itself is only activated lazily, by the first play command or resume-on-launch (ensureDevice).
+   * otherwise activate the built-in engine (activateEngineIfIdle; also runs when the engine registers later), or
+   * launch the official app when configured to and there is no device (and no engine) at all.
    */
   private async startupDeviceCheck(): Promise<void> {
     const { store } = this.context;
@@ -422,9 +579,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
       const devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
       const preferred = store.get("connect.preferredDeviceId");
       const device = pickDevice(devices, preferred);
-      // With the engine on, only an explicitly preferred device is woken here: otherwise the first command (or
-      // resume-on-launch) picks the engine. Never activates the engine on its own.
-      if (this.context.engine?.enabled && device && !device.active && device.id !== preferred) return;
+      // With the engine on, only an explicitly preferred device is woken here; otherwise the engine is activated.
+      await this.checkEngineListed(devices);
+      if (this.context.engine?.enabled && !(device && (device.active || device.id === preferred))) {
+        await this.activateEngineIfIdle();
+        return;
+      }
       if (device && autoTransfer) {
         if (!device.active) await this.account.api.transferPlayback(device.id, false);
         this.schedulePoll(500);
@@ -534,9 +694,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
   public async listDevices(): Promise<PlaybackDevice[]> {
     if (!this.account.isSignedIn()) return [];
     try {
-      return (await this.account.api.getDevices())
+      const devices = (await this.account.api.getDevices())
         .map((device: ApiDevice) => this.withEngineFlag(mapDevice(device)))
         .filter((device): device is PlaybackDevice => !!device);
+      void this.checkEngineListed(devices);
+      return devices;
     } catch (error) {
       this.handleError(error, "devices");
       return [];
@@ -555,32 +717,33 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.commandGeneration++;
     try {
       switch (command.type) {
+        // ENGINE: play/pause/skip/seek/volume go to the SDK directly while the engine is the active device.
         case "play":
-          await this.withDevice(deviceId => api.play(undefined, deviceId), true);
+          if (!(await this.engineControl("resume"))) await this.withDevice(deviceId => api.play(undefined, deviceId), true);
           this.optimistic({ state: PlaybackState.Playing });
           break;
         case "pause":
-          await api.pause();
+          if (!(await this.engineControl("pause"))) await api.pause();
           this.optimistic({ state: PlaybackState.Paused });
           break;
         case "playPause":
           return this.execute({ type: this.fields?.state === PlaybackState.Playing ? "pause" : "play" });
         case "next":
-          await this.withDevice(() => api.next());
+          if (!(await this.engineControl("nextTrack"))) await this.withDevice(() => api.next());
           break;
         case "previous":
-          await this.withDevice(() => api.previous());
+          if (!(await this.engineControl("previousTrack"))) await this.withDevice(() => api.previous());
           break;
         case "seekTo": {
           const duration = this.fields?.track?.durationMs;
           const position = duration ? Math.min(command.positionMs, Math.max(0, duration - 500)) : command.positionMs;
-          await this.withDevice(() => api.seek(position));
+          if (!(await this.engineControl("seek", position))) await this.withDevice(() => api.seek(position));
           this.optimisticProgress(position);
           break;
         }
         case "setVolume":
           this.volumeBeforeMute = null;
-          await this.withDevice(() => api.setVolume(command.volume));
+          await this.sendVolume(command.volume);
           this.optimisticVolume(command.volume, false);
           break;
         case "volumeUp":
@@ -592,13 +755,13 @@ export default class ConnectProvider extends BasePlaybackProvider {
         case "mute":
           if (this.muted || this.volume === 0) return;
           this.volumeBeforeMute = this.volume;
-          await this.withDevice(() => api.setVolume(0));
+          await this.sendVolume(0);
           this.optimisticVolume(0, true);
           break;
         case "unmute": {
           const restore = this.volumeBeforeMute ?? (this.volume > 0 ? this.volume : 50);
           this.volumeBeforeMute = null;
-          await this.withDevice(() => api.setVolume(restore));
+          await this.sendVolume(restore);
           this.optimisticVolume(restore, false);
           break;
         }
@@ -670,6 +833,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
       await run();
     }
     this.account.setIssue(undefined);
+  }
+
+  /** Volume 0-100: through the SDK while the engine is active (it reports the change to Spotify), else the Web API. */
+  private async sendVolume(volume: number): Promise<void> {
+    if (await this.engineControl("setVolume", volume / 100)) return;
+    await this.withDevice(() => this.account.api.setVolume(volume));
   }
 
   private async toggleLike(): Promise<void> {
@@ -848,7 +1017,53 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.likedCache = null;
     this.idleStreak = 0;
     this.errorStreak = 0;
+    this.engineStateAt = 0;
   }
+}
+
+/** ENGINE: an SDK track as a shared Track (liked is filled in by the provider). */
+export function engineTrackToTrack(track: EngineTrack, durationMs = 0): Track {
+  const albumId = track.albumUri?.startsWith("spotify:album:") ? track.albumUri.slice("spotify:album:".length) : "";
+  return {
+    id: track.id,
+    uri: track.uri,
+    title: track.name,
+    artists: track.artists,
+    album: track.album,
+    ...(albumId ? { albumId } : {}),
+    artworkUrl: track.images[0]?.url,
+    artwork: track.images.map(image => ({ ...image })),
+    durationMs: track.durationMs || durationMs,
+    liked: null,
+    kind: track.kind
+  };
+}
+
+function engineQueueItem(track: EngineTrack | Track): QueueItem {
+  const engine = "name" in track;
+  const images = engine ? track.images : track.artwork;
+  // Lists want a small image: the smallest one that is at least 160 px wide, else the largest.
+  const sorted = [...images].sort((a, b) => a.width - b.width);
+  const artworkUrl = (sorted.find(image => image.width >= 160) ?? sorted.at(-1))?.url;
+  return {
+    id: track.id,
+    uri: track.uri,
+    title: engine ? track.name : track.title,
+    artists: track.artists,
+    album: track.album || undefined,
+    ...(artworkUrl ? { artworkUrl } : {}),
+    durationMs: track.durationMs
+  };
+}
+
+/**
+ * ENGINE: Up Next right after a track change. If the current queue already contains the new track, the queue is
+ * shifted to it (keeps the long Web API list); otherwise it is built from the SDK's current and next tracks.
+ */
+export function engineQueue(current: Track, next: EngineTrack[], previous: Queue | null): Queue {
+  const index = previous?.items.findIndex(item => item.uri === current.uri) ?? -1;
+  if (previous && index >= 0) return { items: previous.items.slice(index), currentIndex: 0 };
+  return { items: [engineQueueItem(current), ...next.map(engineQueueItem)], currentIndex: 0 };
 }
 
 function issueFor(code: string): ConnectStatus["issue"] | undefined {

@@ -57,7 +57,7 @@ const api = {
   },
   /** Listening history: summary, export and clear (src/main/history). */
   history: createHistoryBridge(ipcRenderer),
-  /** Spotify account for Connect mode (src/main/ipc/connect-ipc.ts). */
+  /** Spotify account (src/main/ipc/connect-ipc.ts). */
   connect: {
     getStatus: (): Promise<ConnectStatus | null> => ipcRenderer.invoke("connect:getStatus"),
     signIn: (): Promise<boolean> => ipcRenderer.invoke("connect:signIn"),
@@ -65,7 +65,7 @@ const api = {
     signOut: (): Promise<boolean> => ipcRenderer.invoke("connect:signOut")
   },
   listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices"),
-  /** Connect mode only: move playback to a Spotify Connect device. */
+  /** Move playback to a Spotify Connect device (the built-in player included). */
   transferPlayback: (deviceId: string, play?: boolean): Promise<boolean> => ipcRenderer.invoke("settings:transferPlayback", deviceId, play),
   openSpotifyApp: (): Promise<boolean> => ipcRenderer.invoke("settings:openSpotifyApp"),
   getRedirectUri: (): Promise<string | null> => ipcRenderer.invoke("settings:getRedirectUri"),

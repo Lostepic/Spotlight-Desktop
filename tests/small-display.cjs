@@ -82,7 +82,37 @@ if (!process.versions.electron) {
   ipcMain.handle("smallDisplay:getState", () => player);
   ipcMain.handle("playback:getState", () => null);
   ipcMain.handle("sleepTimer:getStatus", () => null);
-  ipcMain.on("memoryStore:subscribe", event => event.reply("memoryStore:stateChanged", { updateState: "disabled" }));
+  const memory = { updateState: "disabled" };
+  ipcMain.on("memoryStore:subscribe", event => event.reply("memoryStore:stateChanged", memory));
+  const setMemory = values => {
+    Object.assign(memory, values);
+    window.webContents.send("memoryStore:stateChanged", memory);
+  };
+  // Play on picker and first-run onboarding (main window).
+  const executed = [];
+  const account = [];
+  ipcMain.on("playback:execute", (_event, command) => executed.push(command));
+  ipcMain.handle("playback:listDevices", () => [
+    { id: "speaker-1", name: "Kitchen speaker", type: "Speaker" },
+    { id: "pc-1", name: "Desk PC", type: "Computer", active: true },
+    { id: "engine-1", name: "Spotlight Desktop", type: "Computer", isEngine: true }
+  ]);
+  ipcMain.handle("playback:browse", () => ({ title: "", sections: [] }));
+  ipcMain.handle("connect:getSetup", () => ({ clientId: "", redirectUri: "http://127.0.0.1:4381/callback" }));
+  ipcMain.handle("connect:setClientId", (_event, value) => {
+    account.push(["setClientId", value]);
+    return typeof value === "string" && /^[A-Za-z0-9]{16,64}$/.test(value);
+  });
+  ipcMain.handle("connect:signIn", () => {
+    account.push(["signIn"]);
+    return true;
+  });
+  ipcMain.handle("connect:cancelSignIn", () => true);
+  ipcMain.handle("settings:copyRedirectUri", () => {
+    account.push(["copyRedirectUri"]);
+    return true;
+  });
+  ipcMain.on("settings:openHelpLink", (_event, id) => account.push(["openHelpLink", id]));
   ipcMain.on("smallDisplay:command", (_event, ...args) => commands.push(args));
   ipcMain.on("smallDisplay:browsePage", (_event, page) => browsePages.push(page));
   ipcMain.on("smallDisplay:search", (_event, query) => searches.push(query));
@@ -253,6 +283,9 @@ if (!process.versions.electron) {
       await pause();
       assert.deepEqual(searches, ["drum & bass"]);
       assert.equal(backRequests, 1);
+      assert.equal(await evaluate("!!document.querySelector('.browse-toolbar')"), false, "Back with no earlier result closes Browse");
+      await evaluate("document.querySelector('.browse').click()");
+      await pause();
       window.setContentSize(320, 360);
       await pause();
       const browseFit = await evaluate(`(() => {
@@ -272,10 +305,63 @@ if (!process.versions.electron) {
       assert.ok(await evaluate("!!document.querySelector('.small-player')"));
       await fs.promises.writeFile(path.join(directory, "small-display-preview.png"), (await window.webContents.capturePage()).toPNG());
       console.log("Preview:", path.join(directory, "small-display-preview.png"));
+      // Play on: the built-in player first with its badge, the official app marked for lossless, one-click transfer.
+      setMemory({ connectStatus: { state: "signedIn", displayName: "Tester" }, engineStatus: { state: "ready", deviceName: "Spotlight Desktop" } });
+      await evaluate("document.querySelector('.small-player [aria-label=\"Play on\"]').click()");
+      for (let i = 0; i < 20 && !(await evaluate("document.querySelectorAll('.device-panel button.device').length === 3")); i++) await pause();
+      const rows = await evaluate("[...document.querySelectorAll('.device-panel button.device')].map(b => b.innerText.replace(/\\s+/g, ' '))");
+      assert.ok(rows[0].includes("Spotlight Desktop (this app)") && rows[0].includes("Built-in"), JSON.stringify(rows));
+      assert.ok(rows[1].includes("Desk PC") && rows[1].includes("Lossless with Premium in the Spotify app"), JSON.stringify(rows));
+      assert.ok(rows[2].includes("Kitchen speaker"), JSON.stringify(rows));
+      await evaluate("document.querySelectorAll('.device-panel button.device')[0].click()");
+      await pause();
+      assert.deepEqual(executed.at(-1), { type: "transferToDevice", deviceId: "engine-1", play: true });
+      for (let i = 0; i < 20 && (await evaluate("!!document.querySelector('.device-panel')")); i++) await pause();
+      assert.equal(await evaluate("!!document.querySelector('.device-panel')"), false, "the picker closes after choosing");
       await evaluate("document.querySelector('[aria-label=\"Return to desktop layout\"]').click()");
       await pause();
       assert.equal(await evaluate("!!document.querySelector('.small-player')"), false);
-      console.log("PASS: sandboxed small display, touch layouts, Up Next, drag scrolling, intentional selections and reversible browsing");
+      assert.ok(await evaluate("!!document.querySelector('.connect-home .sidebar')"), "signed in: the native desktop layout");
+      assert.ok(await evaluate("document.querySelector('.player-bar [aria-label^=\"Play on\"]') !== null"), "the player bar shows the current device");
+
+      // Re-consent: one click signs in again.
+      setMemory({ connectStatus: { state: "signedIn", displayName: "Tester", needsConsent: true }, engineStatus: { state: "needsConsent" } });
+      await pause();
+      assert.ok((await evaluate("document.body.innerText")).includes("Sign in again to enable the built-in player"));
+      await evaluate("[...document.querySelectorAll('.device-banner button')].find(b => b.textContent.includes('Sign in again')).click()");
+      await pause();
+      assert.deepEqual(account.at(-1), ["signIn"]);
+
+      // First run: three steps inside the main window, no Settings needed.
+      setMemory({ connectStatus: { state: "signedOut" }, engineStatus: { state: "signedOut" } });
+      await pause();
+      assert.ok(await evaluate("!!document.querySelector('.onboarding [data-step=\"1\"]')"), "signed out: onboarding welcome");
+      assert.ok((await evaluate("document.body.innerText")).includes("Premium"));
+      await fs.promises.writeFile(path.join(directory, "onboarding-welcome.png"), (await window.webContents.capturePage()).toPNG());
+      await evaluate("[...document.querySelectorAll('.onboarding button')].find(b => b.textContent.includes('Get started')).click()");
+      await pause();
+      assert.ok((await evaluate("document.querySelector('.onboarding code').textContent")).includes("http://127.0.0.1:4381/callback"));
+      await evaluate("document.querySelector('.onboarding [aria-label=\"Copy redirect URI\"]').click()");
+      await evaluate("[...document.querySelectorAll('.onboarding button')].find(b => b.textContent.includes('Open dashboard')).click()");
+      await pause();
+      assert.ok(account.some(([name]) => name === "copyRedirectUri"));
+      assert.ok(account.some(([name, id]) => name === "openHelpLink" && id === "spotifyDeveloperDashboard"));
+      await fs.promises.writeFile(path.join(directory, "onboarding-app.png"), (await window.webContents.capturePage()).toPNG());
+      await evaluate("[...document.querySelectorAll('.onboarding button')].find(b => b.textContent.includes('I have my app')).click()");
+      await pause();
+      await evaluate(`(() => {
+        const input = document.querySelector('#onboarding-client-id');
+        input.value = ' 0123456789abcdef0123456789abcdef ';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evaluate("document.querySelector('.onboarding form').requestSubmit()");
+      for (let i = 0; i < 20 && account.at(-1)?.[0] !== "signIn"; i++) await pause();
+      assert.deepEqual(account.slice(-2), [["setClientId", "0123456789abcdef0123456789abcdef"], ["signIn"]]);
+      await fs.promises.writeFile(path.join(directory, "onboarding-sign-in.png"), (await window.webContents.capturePage()).toPNG());
+      console.log("Onboarding previews:", directory);
+      console.log(
+        "PASS: sandboxed small display, touch layouts, Up Next, drag scrolling, intentional selections, reversible browsing, Play on, re-consent and onboarding"
+      );
       clearTimeout(timeout);
       app.exit(0);
     } catch (error) {

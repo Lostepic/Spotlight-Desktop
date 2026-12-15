@@ -12,7 +12,7 @@ export class ListeningSession {
 
   public update(state: PlayerSnapshot, now = Date.now()): void {
     const track = state.track;
-    // Interpolated: Connect mode only republishes progressMs every few seconds or on drift.
+    // Interpolated: the provider only republishes progressMs every few seconds or on drift.
     const progress = currentProgressMs(state, now) / 1000;
     const playing = state.state === PlaybackState.Playing;
     if (!track?.uri) {

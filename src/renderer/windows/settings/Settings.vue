@@ -5,6 +5,7 @@ import KeybindInput from "../../components/KeybindInput.vue";
 import AppSetting from "../../components/AppSetting.vue";
 import { ThemePreset, TrayIconStyle, type AudioOutputDevice, type HelpLinkId } from "~shared/store/schema";
 import { describeEngineStatus, ENGINE_DEFAULT_DEVICE_NAME } from "~shared/engine";
+import { describePlaybackDevice, sortPlaybackDevices } from "~shared/small-display";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
 import type { PlaybackDevice } from "~shared/playback";
 import { DISCORD_PRESENCE_STATUS_TEXT, type DiscordPresenceStatus } from "~shared/integrations/discord";
@@ -79,8 +80,8 @@ enum Tab {
 const tabs: Array<{ id: Tab; label: string; icon: string }> = [
   { id: Tab.General, label: "General", icon: "settings_applications" },
   { id: Tab.Appearance, label: "Appearance", icon: "brush" },
+  { id: Tab.Connect, label: "Spotify account", icon: "account_circle" },
   { id: Tab.Playback, label: "Playback", icon: "music_note" },
-  { id: Tab.Connect, label: "Spotify Connect", icon: "cast" },
   { id: Tab.Audio, label: "Audio", icon: "speaker" },
   { id: Tab.Features, label: "Lyrics & stats", icon: "auto_awesome" },
   { id: Tab.Integrations, label: "Integrations", icon: "wifi_tethering" },
@@ -94,9 +95,9 @@ const showTab = (tab: Tab) => currentTab.value === tab || searching.value;
 const tabMeta: Record<Tab, { title: string; description: string }> = {
   [Tab.General]: { title: "General", description: "Startup, tray, resume and desktop behaviour." },
   [Tab.Appearance]: { title: "Appearance", description: "Themes, mini-player and Small Display." },
-  [Tab.Playback]: { title: "Playback", description: "The built-in player and the devices Spotlight plays on." },
-  [Tab.Connect]: { title: "Spotify Connect", description: "Control the official Spotify app or any Connect device." },
-  [Tab.Audio]: { title: "Audio", description: "Output device, lossless and system-wide EQ." },
+  [Tab.Playback]: { title: "Playback", description: "The built-in player and where Spotlight plays." },
+  [Tab.Connect]: { title: "Spotify account", description: "Your Spotify developer Client ID and sign-in." },
+  [Tab.Audio]: { title: "Audio", description: "Output device, sound quality and system-wide EQ." },
   [Tab.Integrations]: { title: "Integrations", description: "Stream Deck, Discord, scrobbling, OBS and notifications." },
   [Tab.Shortcuts]: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." },
   [Tab.Features]: { title: "Lyrics & stats", description: "Synced lyrics, listening history, sleep timer and ambient mode." },
@@ -464,20 +465,8 @@ function setPreferredDevice(device: PlaybackDevice | null) {
   store.set("connect.preferredDeviceId", preferredDeviceId.value);
 }
 
-const deviceIcons: Record<string, string> = {
-  computer: "computer",
-  smartphone: "smartphone",
-  tablet: "tablet",
-  speaker: "speaker",
-  tv: "tv",
-  castvideo: "cast",
-  castaudio: "cast",
-  automobile: "directions_car",
-  gameconsole: "sports_esports",
-  avr: "speaker_group",
-  stb: "connected_tv"
-};
-const deviceIcon = (device: PlaybackDevice) => deviceIcons[device.type?.toLowerCase()] ?? "devices";
+const deviceRows = computed(() => sortPlaybackDevices(devices.value).map(device => ({ device, row: describePlaybackDevice(device) })));
+const premiumText = "The built-in player needs Spotify Premium. You can still choose another device, but Spotify only allows playback control with Premium.";
 
 async function openSpotifyApp() {
   try {
@@ -750,13 +739,14 @@ watch([companionServerEnabled, safeStorageAvailable], () => {
 watch(
   () => connectStatus.value.state,
   state => {
-    if (state === "signedIn" && showTab(Tab.Connect)) void refreshDevices();
+    if (state === "signedIn" && showTab(Tab.Playback)) void refreshDevices();
   }
 );
 
 async function refreshTabData(tab: Tab | "all") {
   const tasks: Promise<unknown>[] = [];
-  if (tab === Tab.Connect || tab === "all") tasks.push(loadRedirectUri(), refreshDevices());
+  if (tab === Tab.Connect || tab === "all") tasks.push(loadRedirectUri());
+  if (tab === Tab.Playback || tab === "all") tasks.push(refreshDevices());
   if (tab === Tab.Audio || tab === "all") tasks.push(refreshAudioOutputs());
   if (tab === Tab.Features || tab === "all") tasks.push(refreshHistorySummary());
   if (tab === Tab.Integrations || tab === "all") {
@@ -855,7 +845,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <AppSetting
             v-model="continueWhereYouLeftOff"
             name="Resume your session"
-            description="Reopen the last track, playlist or page where you left off."
+            description="Reopen the last track and playlist where you left off."
             type="checkbox"
             @change="settingsChanged"
           />
@@ -955,6 +945,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             v-if="engineEnabled"
             v-model="engineDeviceName"
             type="text"
+            indented
             name="Device name"
             description="How Spotlight appears in Spotify's device list (1-64 characters)."
             @change="settingsChanged"
@@ -963,22 +954,87 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             v-if="engineEnabled"
             v-model="engineAutoActivate"
             type="checkbox"
+            indented
             name="Play here when nothing is playing"
             description="Pressing play with no active device starts the built-in player. Pick another device any time to play there instead."
             @change="settingsChanged"
           />
           <div v-if="engineEnabled && engineStatus" :class="['inline-note', engineStatus.state === 'ready' ? 'ok' : 'warning']" role="status">
             <span class="material-symbols-outlined">{{ engineStatus.state === "ready" ? "verified" : "info" }}</span>
-            <span>{{ engineStatusText }}</span>
-            <a v-if="engineStatus.state === 'signedOut' || engineStatus.state === 'needsConsent'" href="#" @click.prevent="changeTab(Tab.Connect)">
-              {{ engineStatus.state === "needsConsent" ? "Sign in again" : "Connect your account" }}
-            </a>
+            <span>{{ engineStatus.state === "error" && engineStatus.error === "account" ? premiumText : engineStatusText }}</span>
+            <a v-if="engineStatus.state === 'needsConsent'" href="#" @click.prevent="connectSignIn">Sign in again</a>
+            <a v-else-if="engineStatus.state === 'signedOut'" href="#" @click.prevent="changeTab(Tab.Connect)">Connect your account</a>
           </div>
           <div v-if="engineEnabled && widevineStatus && widevineStatus.state !== 'ready'" class="inline-note warning" role="status">
             <span class="material-symbols-outlined">shield</span>
             <span v-if="widevineStatus.state === 'pending'">Preparing protected playback (Widevine)…</span>
             <span v-else>Protected playback is unavailable{{ widevineStatus.message ? ": " + widevineStatus.message : "." }}</span>
           </div>
+          <AppSetting
+            type="custom"
+            flex-column
+            name="Default device"
+            description="Where Play starts when nothing is playing. Star a device to make it the default; without one, Spotlight uses the built-in player."
+          >
+            <div class="field-row">
+              <button type="button" :disabled="devicesLoading" @click="refreshDevices">
+                <span class="material-symbols-outlined">refresh</span>{{ devicesLoading ? "Refreshing…" : "Refresh" }}
+              </button>
+              <button v-if="preferredDeviceId" type="button" @click="setPreferredDevice(null)">
+                <span class="material-symbols-outlined">star_outline</span>Clear default device
+              </button>
+              <button type="button" @click="openSpotifyApp"><span class="material-symbols-outlined">open_in_new</span>Open Spotify app</button>
+            </div>
+            <p v-if="connectStatus.state !== 'signedIn'" class="muted">Connect your Spotify account to see your devices.</p>
+            <p v-else-if="!devicesLoading && devices.length === 0" class="muted">
+              No devices found. The built-in player appears here once it is running; open Spotify on another device to see it too.
+            </p>
+            <ul v-if="devices.length" class="device-list">
+              <li v-for="{ device, row } in deviceRows" :key="device.id" :class="{ active: device.active, engine: device.isEngine }">
+                <span class="material-symbols-outlined device-icon">{{ row.icon }}</span>
+                <span class="device-name">
+                  <b
+                    >{{ row.name }}<span v-if="row.tag" class="device-tag">{{ row.tag }}</span></b
+                  >
+                  <small>{{ row.detail }}</small>
+                </span>
+                <button
+                  type="button"
+                  :aria-label="(preferredDeviceId === device.id ? 'Default device: ' : 'Make default: ') + device.name"
+                  :title="preferredDeviceId === device.id ? 'Default device' : 'Make default'"
+                  @click="setPreferredDevice(device)"
+                >
+                  <span class="material-symbols-outlined">{{ preferredDeviceId === device.id ? "star" : "star_outline" }}</span>
+                </button>
+                <button type="button" :disabled="device.active || device.restricted || !!transferringTo" @click="transferTo(device)">
+                  <span class="material-symbols-outlined">play_circle</span>{{ transferringTo === device.id ? "Moving…" : "Play here" }}
+                </button>
+              </li>
+            </ul>
+            <p v-if="devicesError" class="field-error" role="alert">{{ devicesError }}</p>
+          </AppSetting>
+          <AppSetting
+            v-model="connectAutoTransfer"
+            type="checkbox"
+            name="Start playback automatically"
+            description="When nothing is playing anywhere, Play sends playback to your default device (or the built-in player)."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="!engineEnabled"
+            v-model="connectLaunchOfficialApp"
+            type="checkbox"
+            name="Open the Spotify app automatically"
+            description="With the built-in player off, start the official Spotify app when no device is available."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="connectMediaKeysEnabled"
+            type="checkbox"
+            name="Media keys for other devices"
+            description="Let media keys control a phone or speaker. Not needed for the built-in player, and leave it off while the official app runs on this computer (it answers media keys itself)."
+            @change="settingsChanged"
+          />
           <AppSetting
             v-model="progressInTaskbar"
             type="checkbox"
@@ -996,7 +1052,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           />
         </div>
 
-        <!-- Spotify Connect -->
+        <!-- Spotify account -->
         <div v-if="showTab(Tab.Connect)" class="settings-section connect-tab">
           <div class="info-card">
             <span class="material-symbols-outlined">key</span>
@@ -1017,7 +1073,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
                     </button>
                   </span>
                 </li>
-                <li>Under <b>Which API/SDKs are you planning to use?</b> tick <b>Web API</b>, accept the terms and save.</li>
+                <li>Under <b>Which API/SDKs are you planning to use?</b> tick <b>Web API</b> and <b>Web Playback SDK</b>, accept the terms and save.</li>
                 <li>Open the app's <b>Settings</b>, copy the <b>Client ID</b> and paste it below. No client secret is needed (Spotlight uses PKCE).</li>
                 <li>Choose <b>Connect Spotify account</b> and approve access in your browser.</li>
               </ol>
@@ -1066,69 +1122,13 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               <button v-if="connectStatus.state === 'signedIn'" type="button" :disabled="connectBusy" @click="connectSignOut">
                 <span class="material-symbols-outlined">logout</span>Disconnect
               </button>
-              <button type="button" @click="openSpotifyApp"><span class="material-symbols-outlined">open_in_new</span>Open Spotify app</button>
             </div>
             <p v-if="connectStatus.state === 'signedIn' && connectStatus.needsConsent" class="inline-note warning" role="status">
               <span class="material-symbols-outlined">info</span>
               <span>Sign in again to enable the built-in player. Your current sign-in was made before it existed.</span>
             </p>
+            <p class="muted">Spotify Premium is required for playback and remote control.</p>
             <p v-if="connectError" class="field-error" role="alert">{{ connectError }}</p>
-          </AppSetting>
-          <AppSetting
-            v-model="connectAutoTransfer"
-            type="checkbox"
-            name="Start playback on my preferred device"
-            description="When nothing is playing anywhere, Play sends playback to your preferred device (or the built-in player)."
-            @change="settingsChanged"
-          />
-          <AppSetting
-            v-model="connectLaunchOfficialApp"
-            type="checkbox"
-            name="Open the Spotify app automatically"
-            description="In Connect mode, start the official Spotify app if no device is available."
-            @change="settingsChanged"
-          />
-          <AppSetting
-            v-model="connectMediaKeysEnabled"
-            type="checkbox"
-            name="Answer media keys in Connect mode"
-            description="Only needed when the official app is not running on this computer; otherwise it already handles media keys."
-            @change="settingsChanged"
-          />
-          <AppSetting type="custom" flex-column name="Devices" description="Spotify Connect devices on your account. Play on one or mark it as preferred.">
-            <div class="field-row">
-              <button type="button" :disabled="devicesLoading" @click="refreshDevices">
-                <span class="material-symbols-outlined">refresh</span>{{ devicesLoading ? "Refreshing…" : "Refresh" }}
-              </button>
-              <button v-if="preferredDeviceId" type="button" @click="setPreferredDevice(null)">
-                <span class="material-symbols-outlined">star_outline</span>Clear preferred device
-              </button>
-            </div>
-            <p v-if="connectStatus.state !== 'signedIn'" class="muted">Connect your Spotify account to see your devices.</p>
-            <p v-else-if="!devicesLoading && devices.length === 0" class="muted">
-              No devices found. Open the Spotify app on this computer or another device, then refresh.
-            </p>
-            <ul v-if="devices.length" class="device-list">
-              <li v-for="device in devices" :key="device.id" :class="{ active: device.active }">
-                <span class="material-symbols-outlined device-icon">{{ deviceIcon(device) }}</span>
-                <span class="device-name">
-                  <b>{{ device.name }}{{ device.isEngine ? " (this app)" : "" }}</b>
-                  <small>{{ device.type }}{{ device.active ? " · playing" : "" }}{{ device.restricted ? " · cannot be controlled" : "" }}</small>
-                </span>
-                <button
-                  type="button"
-                  :aria-label="(preferredDeviceId === device.id ? 'Preferred device: ' : 'Make preferred: ') + device.name"
-                  :title="preferredDeviceId === device.id ? 'Preferred device' : 'Make preferred'"
-                  @click="setPreferredDevice(device)"
-                >
-                  <span class="material-symbols-outlined">{{ preferredDeviceId === device.id ? "star" : "star_outline" }}</span>
-                </button>
-                <button type="button" :disabled="device.active || device.restricted || !!transferringTo" @click="transferTo(device)">
-                  <span class="material-symbols-outlined">play_circle</span>{{ transferringTo === device.id ? "Moving…" : "Play here" }}
-                </button>
-              </li>
-            </ul>
-            <p v-if="devicesError" class="field-error" role="alert">{{ devicesError }}</p>
           </AppSetting>
         </div>
 
@@ -1155,6 +1155,23 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             </p>
           </AppSetting>
           <div class="info-card">
+            <span class="material-symbols-outlined">high_quality</span>
+            <div>
+              <strong>Sound quality</strong>
+              <p>
+                The built-in player uses Spotify's official Web Playback SDK, so it streams at the same quality as Spotify's web player: up to 256 kbps AAC with
+                Premium.
+              </p>
+              <p>For lossless, play on the official Spotify app instead. Choose it under <b>Play on</b> in the player bar, then in the Spotify app:</p>
+              <ol class="steps">
+                <li>Open <b>Settings</b>, <b>Audio quality</b>.</li>
+                <li>Set <b>Streaming quality</b> (and Download quality, if you like) to <b>Lossless</b>. Lossless needs Premium.</li>
+                <li>Keep controlling playback from Spotlight. The official app does the playing at full quality.</li>
+              </ol>
+              <small><a href="#" @click.prevent="openHelp('spotifyAudioQuality')">About Spotify audio quality</a></small>
+            </div>
+          </div>
+          <div class="info-card">
             <span class="material-symbols-outlined">equalizer</span>
             <div>
               <strong>Equalizer</strong>
@@ -1164,26 +1181,13 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               </p>
               <p v-if="isWindows">
                 For EQ, use a system-wide equalizer such as
-                <a href="#" @click.prevent="openHelp('equalizerApo')">Equalizer APO</a> (with a front end like Peace). It applies to every app on the output
-                device you choose, including the built-in player.
+                <a href="#" @click.prevent="openHelp('equalizerApo')">Equalizer APO</a> (with a front end like Peace). It works on the Windows output device, so
+                it applies to the built-in player and to the official Spotify app alike, as long as they play on the device you installed it for.
               </p>
               <p v-else>
-                For EQ, use a system-wide equalizer for your operating system. It applies to every app on that output, including the official Spotify app in on
-                any device. The official app also has its own equalizer in its settings.
+                For EQ, use a system-wide equalizer for your operating system. It applies to every app on that output, including the built-in player and the
+                official Spotify app. The official app also has its own equalizer in its settings.
               </p>
-            </div>
-          </div>
-          <div class="info-card">
-            <span class="material-symbols-outlined">high_quality</span>
-            <div>
-              <strong>Best quality: Lossless in the official app</strong>
-              <ol class="steps">
-                <li>Connect your account and pick the official app in the device list (Playback tab).</li>
-                <li>In the official Spotify app open <b>Settings</b>, <b>Audio quality</b>.</li>
-                <li>Set <b>Streaming quality</b> (and Download quality, if you like) to <b>Lossless</b>. Lossless needs Premium.</li>
-                <li>Control playback from Spotlight as usual. The official app does the playing at full quality.</li>
-              </ol>
-              <small><a href="#" @click.prevent="openHelp('spotifyAudioQuality')">About Spotify audio quality</a></small>
             </div>
           </div>
         </div>
@@ -1951,42 +1955,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   user-select: all;
 }
 
-.mode-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 12px;
-  margin: 16px 0 6px;
-}
-.mode-card {
-  padding: 14px 16px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.025);
-}
-.mode-card.selected {
-  border-color: rgba(255, 82, 97, 0.55);
-  background: linear-gradient(135deg, rgba(255, 0, 64, 0.12), rgba(106, 80, 255, 0.08));
-}
-.mode-card header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: #fff;
-}
-.mode-card header .material-symbols-outlined {
-  color: #ff5261;
-}
-.mode-card ul {
-  margin: 8px 0 0;
-  padding-left: 18px;
-}
-.mode-card li {
-  margin: 4px 0;
-  color: #aaa6af;
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-
 .inline-note {
   display: flex;
   align-items: center;
@@ -2072,6 +2040,20 @@ button:disabled {
 }
 .device-list li.active {
   border-color: rgba(79, 209, 139, 0.45);
+}
+.device-list li.engine {
+  background: rgba(255, 255, 255, 0.03);
+}
+.device-tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: 1px;
 }
 .device-icon {
   color: #aaa6af;

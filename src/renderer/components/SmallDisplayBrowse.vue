@@ -15,7 +15,7 @@ import MediaResults from "./MediaResults.vue";
 const props = defineProps<{
   player: SmallDisplayPlayer;
   fullscreen: boolean;
-  /** Connect mode data, null while nothing has been requested. */
+  /** Browse data, null while nothing has been requested. */
   result?: BrowseResult;
   loading?: boolean;
   page?: SmallDisplayBrowsePage | "search" | null;

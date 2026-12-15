@@ -318,7 +318,7 @@ const track = {
   }
   console.log("PASS: now-playing export writes the cover for OBS once per track and removes it when nothing plays");
 
-  // Connect mode media keys.
+  // Media keys for other Connect devices.
   {
     const registered = new Map();
     const globalShortcut = {
@@ -349,7 +349,7 @@ const track = {
     keys.disable();
     assert.equal(registered.size, 0);
   }
-  console.log("PASS: Connect mode media keys are opt-in, follow the mode and yield to user shortcuts");
+  console.log("PASS: media keys for other devices are opt-in, follow the setting and yield to user shortcuts");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

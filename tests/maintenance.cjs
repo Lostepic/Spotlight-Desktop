@@ -365,7 +365,7 @@ function state(progress, overrides = {}) {
   assert.equal(session.listenedSeconds, 0);
   console.log("PASS: seeks, pauses, buffering and repeat boundaries");
 
-  // Connect mode publishes progressMs only on changes or every few seconds; progress is interpolated.
+  // The provider publishes progressMs only on changes or every few seconds; progress is interpolated.
   const connect = new ListeningSession();
   const sample = () => state(0, { provider: "connect", progressUpdatedAt: 1000 });
   connect.update(sample(), 1000);

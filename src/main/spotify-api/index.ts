@@ -1,4 +1,4 @@
-// Spotify Web API layer for Connect mode. See docs/ARCHITECTURE.md, "Connect".
+// Spotify Web API layer (control and metadata for every device, including the built-in engine). See docs/ARCHITECTURE.md, "Connect".
 //
 // Main-side surface for other areas (IPC, settings, tray):
 //   getSpotifyAccount(deps)          the app-wide SpotifyAccount (sign-in, tokens, status, api client)
@@ -6,7 +6,7 @@
 //   signInToSpotify(deps)            starts PKCE in the default browser; resolves true once signed in
 //   cancelSpotifySignIn(deps)        aborts a pending sign-in
 //   signOutOfSpotify(deps)           forgets the stored session
-//   listSpotifyDevices(deps)         Connect devices (works in either playback mode)
+//   listSpotifyDevices(deps)         Connect devices (including the built-in engine)
 //   transferSpotifyPlayback(deps, deviceId, play?)
 //   SPOTIFY_REDIRECT_URI             the redirect URI users must register in their Spotify app
 

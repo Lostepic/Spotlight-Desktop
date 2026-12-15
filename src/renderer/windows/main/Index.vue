@@ -314,7 +314,14 @@ onMounted(() => {
     <PlayerBar compact :player="desktopPlayer" @command="desktopCommand" @expand="setCompact(false)" />
   </div>
   <div v-else class="desktop-host" :class="{ fullscreen }">
-    <ConnectHome ref="connectHome" :player="desktopPlayer" :state="snapshot" :status="memory.connectStatus" @command="desktopCommand" />
+    <ConnectHome
+      ref="connectHome"
+      :player="desktopPlayer"
+      :state="snapshot"
+      :status="memory.connectStatus"
+      :engine="memory.engineStatus"
+      @command="desktopCommand"
+    />
     <DevicePicker v-if="devicesOpen" @close="devicesOpen = false" />
   </div>
   <AmbientMode

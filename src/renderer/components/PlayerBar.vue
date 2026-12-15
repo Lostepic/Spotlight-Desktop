@@ -5,7 +5,7 @@ import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayCommand, type SmallDisp
 import SleepTimerChip from "./SleepTimerChip.vue";
 import { formatTime, useLiveProgress } from "./player-clock";
 
-// Desktop player bar (Connect mode main window) and, with `compact`, the always-on-top mini-player.
+// Desktop player bar (main window) and, with `compact`, the always-on-top mini-player.
 
 const props = defineProps<{ player: SmallDisplayPlayer; compact?: boolean; queueOpen?: boolean }>();
 const emit = defineEmits<{
@@ -138,7 +138,7 @@ function wheelVolume(event: WheelEvent) {
     </div>
 
     <div v-if="!compact" class="extras">
-      <button class="device-button" :title="badge.hint" :aria-label="`Playback device: ${badge.label}`" @click="emit('devices')">
+      <button class="device-button" :title="`Play on… (${badge.hint})`" :aria-label="`Play on: ${badge.label}`" @click="emit('devices')">
         <span class="material-symbols-outlined" aria-hidden="true">{{ badge.icon }}</span>
         <span class="device-copy"
           ><span>{{ badge.label }}</span

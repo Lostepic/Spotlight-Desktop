@@ -19,4 +19,4 @@ export const LASTFM_API_ACCOUNT_URL = "https://www.last.fm/api/account/create";
 
 /** Shown next to the Last.fm setting. */
 export const LASTFM_CONNECT_MODE_NOTE =
-  "In Connect mode the official Spotify app may already scrobble to Last.fm (Spotify settings, Social, Connect to Last.fm). Turn one of them off to avoid duplicate scrobbles.";
+  "When you play on the official Spotify app, it may already scrobble to Last.fm (Spotify settings, Social, Connect to Last.fm). Turn one of them off to avoid duplicate scrobbles.";

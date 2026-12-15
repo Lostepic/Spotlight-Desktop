@@ -7,7 +7,7 @@ import { ListeningSession } from "../integrations/listening-session";
 // Listening time comes from ListeningSession (the scrobbling logic: observed progress only, seeks,
 // buffering and sleep gaps excluded). A play is written when it ends (another track starts, the
 // same track restarts, or flush() at quit) and only if playCounts() agrees: 30 s, or half of a
-// short track. Connect mode only republishes progress on drift, so a timer samples the
+// short track. The provider only republishes progress on drift, so a timer samples the
 // interpolated progress every few seconds while playing.
 
 export type SnapshotSource = {

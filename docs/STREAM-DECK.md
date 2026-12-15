@@ -1,6 +1,6 @@
 # Stream Deck plugin
 
-Spotlight has its own Elgato Stream Deck plugin in `streamdeck-plugin/`, so you do not need a third-party YouTube Music Desktop plugin. It uses the [companion API](COMPANION-API.md) v2 on `127.0.0.1:9873`. It works in both playback modes (built-in web player and Connect).
+Spotlight has its own Elgato Stream Deck plugin in `streamdeck-plugin/`, so you do not need a third-party YouTube Music Desktop plugin. It uses the [companion API](COMPANION-API.md) v2 on `127.0.0.1:9873`. It works whichever device is playing (the built-in engine or any other Spotify Connect device).
 
 - Plugin UUID: `cloud.aaran.spotlight`
 - Built with the official Stream Deck SDK (`@elgato/streamdeck` 3.x, manifest `SDKVersion` 3, Node.js 24 runtime)

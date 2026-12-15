@@ -16,15 +16,17 @@ import PlayerBar from "./PlayerBar.vue";
 import DevicePicker from "./DevicePicker.vue";
 import LyricsPanel from "./LyricsPanel.vue";
 import Stats from "./Stats.vue";
+import Onboarding from "./Onboarding.vue";
+import type { EngineStatus } from "~shared/engine";
 
-// The main window's desktop screens: a native Now Playing,
+// The main window's screens: first-run onboarding until the account is connected, then a native Now Playing,
 // Up Next, Home, Search and Library screen built from the Small Display components at desktop scale,
 // plus Spotlight's own Lyrics (LRCLIB) and listening Stats views.
 
 type ConnectView = "now" | "lyrics" | "queue" | "search" | "stats" | BrowsePage;
 type View = ConnectView;
 
-const props = defineProps<{ player: PlayerModel; state: PlayerSnapshot | null; status: ConnectStatus | undefined }>();
+const props = defineProps<{ player: PlayerModel; state: PlayerSnapshot | null; status: ConnectStatus | undefined; engine?: EngineStatus }>();
 const emit = defineEmits<{ command: [command: SmallDisplayCommand, value?: number | string] }>();
 
 const playback = window.spotlight.playback;
@@ -39,6 +41,28 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let searchGeneration = 0;
 
 const signedIn = computed(() => props.status?.state === "signedIn");
+const needsConsent = computed(() => signedIn.value && (props.status?.needsConsent === true || props.engine?.state === "needsConsent"));
+const engineAvailable = computed(() => !!props.engine && props.engine.state !== "disabled" && props.engine.state !== "unsupported");
+const premiumRequired = computed(
+  () => signedIn.value && ((props.engine?.state === "error" && props.engine.error === "account") || props.status?.issue === "premiumRequired")
+);
+const premiumMessage = computed(() =>
+  props.engine?.state === "error" && props.engine.error === "account"
+    ? "Spotify Premium is required for the built-in player and for controlling playback. Upgrade your Spotify account, then restart Spotlight."
+    : props.status?.message || "Spotify Premium is required to control playback."
+);
+const consentBusy = ref(false);
+async function signInAgain() {
+  if (consentBusy.value) return;
+  consentBusy.value = true;
+  try {
+    await window.spotlight.account.signIn();
+  } catch {
+    window.spotlight.openSettingsWindow();
+  } finally {
+    consentBusy.value = false;
+  }
+}
 const badge = computed(() => deviceBadge(props.player));
 const queue = computed<QueuePage>(() => (props.state ? smallDisplayQueue(props.state, queuePageStart.value) : { items: [], start: 0, hasMore: false }));
 const navigation: { view: View; label: string; icon: string }[] = [
@@ -108,9 +132,6 @@ function playQueueItem(index: number, uri: string) {
 function forward(command: SmallDisplayCommand, value?: number | string) {
   emit("command", command, value);
 }
-function openSettings() {
-  window.spotlight.openSettingsWindow();
-}
 function refresh() {
   if (view.value === "search") runSearch(true);
   else if (view.value === "home" || view.value === "library" || view.value === "explore") void load(view.value, true);
@@ -152,7 +173,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="connect-home">
+  <Onboarding v-if="!signedIn" class="onboarding-screen" :status="status" />
+  <div v-else class="connect-home">
     <aside class="sidebar" aria-label="Library navigation">
       <nav>
         <button v-for="item in navigation" :key="item.view" :aria-current="view === item.view ? 'page' : undefined" @click="open(item.view)">
@@ -163,7 +185,7 @@ onBeforeUnmount(() => {
           <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
         </button>
       </nav>
-      <button class="device-card" :aria-label="`Playback device: ${badge.label}. Choose device`" :disabled="!signedIn" @click="devicesOpen = true">
+      <button class="device-card" :aria-label="`Playing on ${badge.label}. Choose where to play`" @click="devicesOpen = true">
         <span class="material-symbols-outlined" aria-hidden="true">{{ badge.icon }}</span>
         <span class="device-copy"
           ><small>Playing on</small><strong>{{ badge.label }}</strong
@@ -176,37 +198,30 @@ onBeforeUnmount(() => {
       <div v-if="view === 'stats'" class="stats-scroll fill">
         <Stats />
       </div>
-      <section v-else-if="!signedIn" class="setup fill" aria-labelledby="connect-setup-title">
-        <div class="setup-card">
-          <span class="material-symbols-outlined setup-icon" aria-hidden="true">{{ status?.state === "signingIn" ? "hourglass_top" : "cast_connected" }}</span>
-          <h1 id="connect-setup-title">{{ status?.state === "signingIn" ? "Waiting for Spotify…" : "Control Spotify from here" }}</h1>
-          <p v-if="status?.state === 'signingIn'">Approve the sign-in in your browser, then come back to this window.</p>
-          <template v-else>
-            <p>
-              Connect mode drives the official Spotify app, or any Spotify Connect speaker, through your own Spotify developer app. The official app keeps its
-              full audio quality, including lossless where your plan offers it, and system-wide equalisers apply to it.
-            </p>
-            <ol>
-              <li>Create an app in the Spotify developer dashboard and add the redirect URI shown in Settings.</li>
-              <li>Paste its Client ID in Settings → Spotify Connect, then choose Sign in.</li>
-              <li>Open the Spotify app on this computer, or pick any device to play on.</li>
-            </ol>
-          </template>
-          <p v-if="status?.state === 'error' && status.message" class="error" role="alert">{{ status.message }}</p>
-          <button class="primary" @click="openSettings"><span class="material-symbols-outlined" aria-hidden="true">settings</span>Open Settings</button>
-        </div>
-      </section>
-
       <template v-else>
-        <div v-if="status?.issue && status.message" class="device-banner" role="status">
+        <div v-if="needsConsent" class="device-banner consent" role="status">
+          <span class="material-symbols-outlined" aria-hidden="true">lock_open</span>
+          <span
+            ><strong>Sign in again to enable the built-in player.</strong> Spotlight now plays music itself, and Spotify needs your OK for playback once. Remote
+            control keeps working meanwhile.</span
+          >
+          <button :disabled="consentBusy" @click="signInAgain">{{ consentBusy ? "Waiting for browser…" : "Sign in again" }}</button>
+        </div>
+        <div v-else-if="premiumRequired" class="device-banner" role="status">
+          <span class="material-symbols-outlined" aria-hidden="true">workspace_premium</span>
+          <span>{{ premiumMessage }}</span>
+        </div>
+        <div v-if="status?.issue && status.message && status.issue !== 'premiumRequired'" class="device-banner" role="status">
           <span class="material-symbols-outlined" aria-hidden="true">{{ status.issue === "noActiveDevice" ? "devices_off" : "info" }}</span>
           <span>{{ status.message }}</span>
-          <button v-if="status.issue === 'noActiveDevice'" @click="devicesOpen = true">Choose device</button>
+          <button v-if="status.issue === 'noActiveDevice'" @click="devicesOpen = true">Play on…</button>
         </div>
         <div v-else-if="!player.device && view !== 'now'" class="device-banner" role="status">
           <span class="material-symbols-outlined" aria-hidden="true">devices_off</span>
-          <span>No active device. Open Spotify on this computer or choose where to play.</span>
-          <button @click="devicesOpen = true">Choose device</button>
+          <span>{{
+            engineAvailable ? "Nothing is playing. Press play to start here on Spotlight, or choose where to play." : "No active device. Choose where to play."
+          }}</span>
+          <button @click="devicesOpen = true">Play on…</button>
         </div>
 
         <LyricsPanel v-if="view === 'lyrics'" class="fill" />
@@ -348,10 +363,6 @@ hr {
   text-align: left;
   cursor: pointer;
 }
-.device-card:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 .device-copy {
   display: grid;
   min-width: 0;
@@ -470,8 +481,7 @@ hr {
 .device-banner > span:nth-child(2) {
   flex: 1;
 }
-.device-banner button,
-.primary {
+.device-banner button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -484,49 +494,21 @@ hr {
   font-weight: 650;
   cursor: pointer;
 }
-.setup {
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: radial-gradient(circle at 50% 20%, var(--wash), transparent 55%), var(--bg);
-  overflow: auto;
+.device-banner.consent {
+  align-items: flex-start;
+  padding: 12px 12px 12px 14px;
+  line-height: 1.45;
 }
-.setup-card {
-  max-width: 560px;
-  display: grid;
-  gap: 12px;
-  justify-items: start;
-  line-height: 1.5;
-  color: var(--text-muted);
+.device-banner.consent button {
+  flex: none;
+  align-self: center;
 }
-.setup-card h1 {
-  margin: 0;
-  color: var(--text);
-  font-size: clamp(26px, 3.4vw, 36px);
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+.device-banner button:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
-.setup-card p,
-.setup-card ol {
-  margin: 0;
-}
-.setup-card ol {
-  padding-left: 20px;
-  display: grid;
-  gap: 4px;
-}
-.setup-icon {
-  font-size: 44px;
-  color: var(--accent);
-}
-.primary {
-  height: 44px;
-  padding: 0 22px;
-  border-radius: 22px;
-  margin-top: 6px;
-}
-.error {
-  color: var(--danger);
+.onboarding-screen {
+  height: 100%;
 }
 .bar {
   grid-column: 1 / span 2;

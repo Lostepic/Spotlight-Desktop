@@ -251,7 +251,7 @@ class FakeDiscord {
   same(playing.buttons, [{ label: "Open in Spotify", url: "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC" }]);
   assert.equal(playing.instance, false);
 
-  // Progress is interpolated from the sample time (Connect mode polls).
+  // Progress is interpolated from the sample time (the provider polls).
   assert.equal(buildActivity(snap({ progressUpdatedAt: now - 4_000 }), opts(), now).timestamps.start, now - 17_000);
   // Buffering keeps the bar but does not advance it.
   assert.equal(buildActivity(snap({ state: "buffering", progressUpdatedAt: now - 4_000 }), opts(), now).timestamps.start, now - 13_000);
@@ -266,7 +266,7 @@ class FakeDiscord {
   assert.equal(buildActivity(snap({ track: null }), opts({ showPaused: true }), now), null);
   assert.equal(buildActivity(null, opts(), now), null);
 
-  // Web mode without a track id (Spotify's new markup links the album only): no track links.
+  // A provider without a track id (only the album is known): no track links.
   const anonymous = buildActivity(snap({ track: { ...track, id: "", uri: "" } }), opts(), now);
   assert.equal(anonymous.buttons, undefined);
   assert.equal(anonymous.details_url, undefined);

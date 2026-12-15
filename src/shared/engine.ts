@@ -11,6 +11,10 @@
 //   engine:event      send    engine -> main  (event: EngineEvent)      validated with parseEngineEvent in main
 //   engine:command    push    main -> engine  (command: EngineCommand)  sent by EngineHost.command()
 //
+// Audio output selection does not go through these channels: the SDK plays inside its own https://sdk.scdn.co
+// iframe, which the engine page cannot reach (cross-origin), so main enumerates outputs and calls setSinkId in that
+// frame directly (src/main/engine/output.ts).
+//
 // Hard rules: the engine only plays what the SDK plays. No stream capture, no Web Audio processing of the SDK's
 // output, no ad blocking or skipping, no DRM circumvention.
 
@@ -25,7 +29,14 @@ const DEVICE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 /** Chromium media device ids (setSinkId). "" = system default. */
 const SINK_ID = /^[A-Za-z0-9_=+/.-]{0,256}$/;
 const SPOTIFY_URI = /^spotify:[a-z]+(?::[A-Za-z0-9._-]{1,64}){1,3}$/;
+/** Artwork comes from Spotify's image CDNs only. */
+const IMAGE_URL = /^https:\/\/[A-Za-z0-9.-]+\.(?:scdn\.co|spotifycdn\.com)\/[^\s"'<>\\]{1,400}$/;
 const MAX_MESSAGE = 300;
+const MAX_TEXT = 300;
+const MAX_ARTISTS = 10;
+const MAX_IMAGES = 6;
+/** Upcoming tracks the SDK reports (normally 2). */
+export const ENGINE_MAX_NEXT_TRACKS = 10;
 
 export type EngineState =
   /** engine.enabled is off. */
@@ -66,12 +77,25 @@ export type EngineConfig = {
   deviceName: string;
   /** 0..1, the SDK's volume scale. */
   volume: number;
-  /** Output device for setSinkId, "" = system default. */
-  sinkId: string;
 };
 
 /** Repeat mode as the SDK reports it: 0 off, 1 context, 2 track. */
 export type EngineRepeatMode = 0 | 1 | 2;
+
+/** A track (or episode) from the SDK's track_window, trimmed and validated. */
+export type EngineTrack = {
+  uri: string;
+  /** Base-62 id ("" when the SDK has none). */
+  id: string;
+  name: string;
+  artists: string[];
+  album: string;
+  albumUri: string | null;
+  /** https images from Spotify's CDNs, largest first. */
+  images: { url: string; width: number; height: number }[];
+  durationMs: number;
+  kind: "track" | "episode";
+};
 
 /** The parts of the SDK's WebPlaybackState that main uses (player_state_changed), already validated. */
 export type EnginePlayerState = {
@@ -85,7 +109,16 @@ export type EnginePlayerState = {
   contextUri: string | null;
   shuffle: boolean;
   repeatMode: EngineRepeatMode;
+  /** track_window.current_track (trackUri is its uri). */
+  track: EngineTrack | null;
+  /** track_window.next_tracks (Up Next), at most ENGINE_MAX_NEXT_TRACKS. */
+  nextTracks: EngineTrack[];
 };
+
+/** Player calls main can make on the engine (SDK methods) while it is the active device. */
+export type EnginePlayerAction = "togglePlay" | "pause" | "resume" | "seek" | "nextTrack" | "previousTrack" | "setVolume";
+
+export const ENGINE_PLAYER_ACTIONS: readonly EnginePlayerAction[] = ["togglePlay", "pause", "resume", "seek", "nextTrack", "previousTrack", "setVolume"];
 
 /** engine -> main (engine:event). */
 export type EngineEvent =
@@ -101,8 +134,8 @@ export type EngineEvent =
   | { type: "playerState"; state: EnginePlayerState | null }
   /** One of the SDK's error events. */
   | { type: "error"; kind: EngineErrorKind; message: string }
-  /** Answer to { type: "listOutputs" }. devices are re-validated in main (audio-output.ts). */
-  | { type: "outputs"; requestId: number; devices: unknown };
+  /** Answer to { type: "player" }: whether the SDK call succeeded. */
+  | { type: "result"; requestId: number; ok: boolean };
 
 /** main -> engine (engine:command). */
 export type EngineCommand =
@@ -116,10 +149,16 @@ export type EngineCommand =
   | { type: "setName"; name: string }
   /** player.activateElement() (needed by some autoplay policies; the host also allows autoplay without a gesture). */
   | { type: "activateElement" }
-  /** Route the engine's audio elements to an output device ("" = system default). */
-  | { type: "setSinkId"; deviceId: string }
-  /** Enumerate audio outputs inside the engine window; answered with { type: "outputs", requestId }. */
-  | { type: "listOutputs"; requestId: number };
+  /**
+   * Re-register the device: disconnect and connect again, or (recreate) also replace the Spotify.Player. Used after
+   * network loss, sleep/resume, rejected tokens and when the device vanished from /me/player/devices.
+   */
+  | { type: "reconnect"; recreate: boolean }
+  /**
+   * An SDK player call, answered with { type: "result", requestId }. value: seek position in ms (seek) or
+   * volume 0..1 (setVolume).
+   */
+  | { type: "player"; requestId: number; action: EnginePlayerAction; value?: number };
 
 export const ENGINE_ERROR_KINDS: readonly EngineErrorKind[] = ["initialization", "authentication", "account", "playback", "autoplay"];
 
@@ -152,6 +191,85 @@ function optionalUri(value: unknown): string | null {
   return typeof value === "string" && value.length <= 200 && SPOTIFY_URI.test(value) ? value : null;
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/g;
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.replace(CONTROL_CHARACTERS, "").trim().slice(0, MAX_TEXT) : "";
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function dimension(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), 10_000) : 0;
+}
+
+/**
+ * Validates a track. Accepts both the trimmed EngineTrack and the SDK's WebPlaybackTrack
+ * ({ uri, id, type, name, duration_ms, artists: [{ name }], album: { uri, name, images: [{ url, width, height }] } }).
+ */
+export function parseEngineTrack(input: unknown): EngineTrack | null {
+  const raw = record(input);
+  if (!raw) return null;
+  const uri = optionalUri(raw.uri);
+  if (!uri) return null;
+  const album = record(raw.album);
+  const artists = (Array.isArray(raw.artists) ? raw.artists : [])
+    .slice(0, MAX_ARTISTS)
+    .map(artist => (typeof artist === "string" ? text(artist) : text(record(artist)?.name)))
+    .filter(name => !!name);
+  const imageList = Array.isArray(raw.images) ? raw.images : Array.isArray(album?.images) ? album.images : [];
+  const images = imageList
+    .map(image => record(image))
+    .filter((image): image is Record<string, unknown> => !!image && typeof image.url === "string" && IMAGE_URL.test(image.url))
+    .map(image => ({ url: image.url as string, width: dimension(image.width), height: dimension(image.height) }))
+    .sort((a, b) => b.width - a.width)
+    .slice(0, MAX_IMAGES);
+  const kind = raw.kind === "episode" || raw.type === "episode" || uri.startsWith("spotify:episode:") ? "episode" : "track";
+  const id = typeof raw.id === "string" && /^[A-Za-z0-9]{1,64}$/.test(raw.id) ? raw.id : "";
+  return {
+    uri,
+    id,
+    name: text(raw.name),
+    artists,
+    album: typeof raw.album === "string" ? text(raw.album) : text(album?.name),
+    albumUri: optionalUri(raw.albumUri ?? album?.uri),
+    images,
+    durationMs: finiteMs(raw.durationMs ?? raw.duration_ms),
+    kind
+  };
+}
+
+/**
+ * Trims the SDK's WebPlaybackState (player_state_changed / getCurrentState) to an EnginePlayerState.
+ * Runs in the engine page; main validates the result again with parseEnginePlayerState.
+ */
+export function engineStateFromSdk(input: unknown): EnginePlayerState | null {
+  const raw = record(input);
+  if (!raw || typeof raw.paused !== "boolean") return null;
+  const window = record(raw.track_window);
+  const track = parseEngineTrack(window?.current_track);
+  const next = Array.isArray(window?.next_tracks) ? window.next_tracks : [];
+  return {
+    paused: raw.paused,
+    loading: raw.loading === true,
+    positionMs: finiteMs(raw.position),
+    durationMs: finiteMs(raw.duration),
+    timestamp: typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp) ? raw.timestamp : 0,
+    trackUri: track?.uri ?? null,
+    contextUri: optionalUri(record(raw.context)?.uri),
+    shuffle: raw.shuffle === true,
+    repeatMode: raw.repeat_mode === 1 || raw.repeat_mode === 2 ? raw.repeat_mode : 0,
+    track,
+    nextTracks: next
+      .slice(0, ENGINE_MAX_NEXT_TRACKS)
+      .map(parseEngineTrack)
+      .filter((item): item is EngineTrack => !!item)
+  };
+}
+
 /** Validates the trimmed player state the engine sends. Returns undefined when it is not a valid state object. */
 export function parseEnginePlayerState(input: unknown): EnginePlayerState | null | undefined {
   if (input === null) return null;
@@ -159,17 +277,32 @@ export function parseEnginePlayerState(input: unknown): EnginePlayerState | null
   const raw = input as Record<string, unknown>;
   if (typeof raw.paused !== "boolean") return undefined;
   const repeat = raw.repeatMode === 1 || raw.repeatMode === 2 ? raw.repeatMode : 0;
+  const track = parseEngineTrack(raw.track);
+  const next = Array.isArray(raw.nextTracks) ? raw.nextTracks : [];
   return {
     paused: raw.paused,
     loading: raw.loading === true,
     positionMs: finiteMs(raw.positionMs),
     durationMs: finiteMs(raw.durationMs),
     timestamp: typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp) ? raw.timestamp : 0,
-    trackUri: optionalUri(raw.trackUri),
+    trackUri: track?.uri ?? optionalUri(raw.trackUri),
     contextUri: optionalUri(raw.contextUri),
     shuffle: raw.shuffle === true,
-    repeatMode: repeat
+    repeatMode: repeat,
+    track,
+    nextTracks: next
+      .slice(0, ENGINE_MAX_NEXT_TRACKS)
+      .map(parseEngineTrack)
+      .filter((item): item is EngineTrack => !!item)
   };
+}
+
+function isRequestId(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 /** Validates an untrusted engine:event payload. Returns null when it is malformed. */
@@ -191,10 +324,8 @@ export function parseEngineEvent(input: unknown): EngineEvent | null {
       return ENGINE_ERROR_KINDS.includes(raw.kind as EngineErrorKind)
         ? { type: "error", kind: raw.kind as EngineErrorKind, message: typeof raw.message === "string" ? raw.message.slice(0, MAX_MESSAGE) : "" }
         : null;
-    case "outputs":
-      return typeof raw.requestId === "number" && Number.isSafeInteger(raw.requestId)
-        ? { type: "outputs", requestId: raw.requestId, devices: raw.devices }
-        : null;
+    case "result":
+      return isRequestId(raw.requestId) && typeof raw.ok === "boolean" ? { type: "result", requestId: raw.requestId, ok: raw.ok } : null;
     default:
       return null;
   }
@@ -215,10 +346,17 @@ export function parseEngineCommand(input: unknown): EngineCommand | null {
       const name = normalizeDeviceName(raw.name);
       return name ? { type: "setName", name } : null;
     }
-    case "setSinkId":
-      return isEngineSinkId(raw.deviceId) ? { type: "setSinkId", deviceId: raw.deviceId } : null;
-    case "listOutputs":
-      return typeof raw.requestId === "number" && Number.isSafeInteger(raw.requestId) ? { type: "listOutputs", requestId: raw.requestId } : null;
+    case "reconnect":
+      return { type: "reconnect", recreate: raw.recreate === true };
+    case "player": {
+      if (!isRequestId(raw.requestId) || !ENGINE_PLAYER_ACTIONS.includes(raw.action as EnginePlayerAction)) return null;
+      const action = raw.action as EnginePlayerAction;
+      if (action === "seek")
+        return finiteNumber(raw.value) && raw.value >= 0 ? { type: "player", requestId: raw.requestId, action, value: Math.floor(raw.value) } : null;
+      if (action === "setVolume")
+        return finiteNumber(raw.value) && raw.value >= 0 && raw.value <= 1 ? { type: "player", requestId: raw.requestId, action, value: raw.value } : null;
+      return { type: "player", requestId: raw.requestId, action };
+    }
     default:
       return null;
   }

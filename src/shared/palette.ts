@@ -332,7 +332,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteEntry[] {
     ["openLyrics", "Lyrics", "lyrics", ["lyrics", "words", "sing"]],
     ["openStats", "Listening stats", "insights", ["stats", "top", "history", "recap"]],
     ["openQueue", "Up next", "queue_music", ["queue", "next"]],
-    ["openDevices", "Choose device", "devices", ["device", "speaker", "output", "connect"]]
+    ["openDevices", "Play on…", "devices", ["device", "speaker", "output", "connect", "play on", "built-in"]]
   ];
   for (const [action, title, icon, keywords] of hostEntries) {
     if (host.has(action)) entries.push({ id: action, title, group: "App", icon, keywords, action: { kind: "host", action } });

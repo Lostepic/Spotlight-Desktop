@@ -13,9 +13,20 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow, ipcMain } = require("electron");
   app.setPath("userData", process.argv[2]);
-  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, engine: { enabled: true, deviceName: "Spotlight Desktop", autoActivate: true, volume: 100 }, audio: { outputDeviceId: null }, integrations: {
-    companionServerEnabled: true, listenBrainzEnabled: true, hasListenBrainzToken: true
-  }, connect: { clientId: "", hasRefreshToken: false, preferredDeviceId: null, autoTransfer: true, launchOfficialApp: false }, shortcuts: {} };
+  const values = {
+    general: {},
+    appearance: { zoom: 80 },
+    playback: {},
+    engine: { enabled: true, deviceName: "Spotlight Desktop", autoActivate: true, volume: 100 },
+    audio: { outputDeviceId: null },
+    integrations: {
+      companionServerEnabled: true,
+      listenBrainzEnabled: true,
+      hasListenBrainzToken: true
+    },
+    connect: { clientId: "", hasRefreshToken: false, preferredDeviceId: null, autoTransfer: true, launchOfficialApp: false },
+    shortcuts: {}
+  };
   const outputId = "a".repeat(64);
   const redirectUri = "http://127.0.0.1:4381/callback";
   const devices = [{ id: "record-1", appName: "Test Deck", appId: "deck", appVersion: "1.0" }];
@@ -24,7 +35,13 @@ if (!process.versions.electron) {
     saved.push([key, value]);
   });
   ipcMain.handle("settings:get", (_event, key) => values[key] ?? {});
-  const memory = { safeStorageAvailable: true, updateState: "downloading", widevineStatus: { state: "ready", version: "4.10" }, engineStatus: { state: "ready", deviceName: "Spotlight Desktop" }, connectStatus: { state: "signedOut" } };
+  const memory = {
+    safeStorageAvailable: true,
+    updateState: "downloading",
+    widevineStatus: { state: "ready", version: "4.10" },
+    engineStatus: { state: "ready", deviceName: "Spotlight Desktop" },
+    connectStatus: { state: "signedOut" }
+  };
   let subscriptions = 0;
   ipcMain.on("memoryStore:subscribe", event => {
     subscriptions++;
@@ -46,7 +63,11 @@ if (!process.versions.electron) {
       }
       if (channel === "audioOutput:list") return { available: true, devices: [{ deviceId: outputId, label: "Desk speakers" }] };
       if (channel === "settings:getRedirectUri") return redirectUri;
-      if (channel === "playback:listDevices") return [{ id: "device1", name: "Living room", type: "Speaker" }];
+      if (channel === "playback:listDevices")
+        return [
+          { id: "device1", name: "Living room", type: "Speaker" },
+          { id: "engine1", name: "Spotlight Desktop", type: "Computer", isEngine: true }
+        ];
       if (channel === "settings:transferPlayback" || channel === "connect:signIn" || channel === "settings:copyRedirectUri") {
         saved.push([channel, value]);
         return true;
@@ -100,7 +121,8 @@ if (!process.versions.electron) {
         const playbackText = await text();
         assert.ok(playbackText.includes("Ready as") && playbackText.includes("Spotlight Desktop"));
         assert.ok(!playbackText.includes("Playback mode"), "there is no web player mode any more");
-        const clickTab = label => run(`[...document.querySelectorAll('.sidebar button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(label)})).click()`);
+        const clickTab = label =>
+          run(`[...document.querySelectorAll('.sidebar button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(label)})).click()`);
 
         // Audio: lists the built-in engine's outputs and saves the choice; no EQ controls exist.
         await clickTab("Audio");
@@ -117,9 +139,13 @@ if (!process.versions.electron) {
         assert.ok(saved.some(([key, value]) => key === "audio.outputDeviceId" && value === outputId));
         console.log("PASS: Audio lists the built-in player's outputs, saves the device and offers no in-app EQ");
 
-        // Spotify Connect: setup steps with the exact redirect URI, sign-in, devices and transfer.
-        await clickTab("Spotify Connect");
+        // Audio: honest quality note (built-in player ~256 kbps AAC, lossless through the official app).
+        assert.ok(audioText.includes("256 kbps AAC") && audioText.includes("Lossless"));
+
+        // Spotify account: setup steps with the exact redirect URI and sign-in.
+        await clickTab("Spotify account");
         await waitFor(`document.body.innerText.includes(${JSON.stringify(redirectUri)})`);
+        assert.ok((await text()).includes("Web Playback SDK"), "the setup asks for the Web Playback SDK as well");
         assert.ok(await run("document.querySelector('.primary-button').disabled"), "sign-in needs a Client ID");
         await run(`(() => {
           const input = document.querySelector('input[aria-label="Spotify Client ID"]');
@@ -130,22 +156,44 @@ if (!process.versions.electron) {
         await run("document.querySelector('.primary-button').click()");
         await new Promise(resolve => setTimeout(resolve, 150));
         assert.ok(saved.some(([key]) => key === "connect:signIn"));
-        const connected = { ...values, playback: { ...values.playback, mode: "connect" }, connect: { ...values.connect, clientId: "0123456789abcdef0123456789abcdef", hasRefreshToken: true } };
-        memory.connectStatus = { state: "signedIn", displayName: "Tester", product: "premium" };
+        const connected = { ...values, connect: { ...values.connect, clientId: "0123456789abcdef0123456789abcdef", hasRefreshToken: true } };
+        memory.connectStatus = { state: "signedIn", displayName: "Tester", product: "premium", needsConsent: true };
         window.webContents.send("memoryStore:stateChanged", memory);
         window.webContents.send("settings:stateChanged", connected, values);
-        await waitFor("document.body.innerText.includes('Living room') && document.body.innerText.includes('Connected as Tester')");
-        await run("[...document.querySelectorAll('.device-list button')].find(b => b.textContent.includes('Play here')).click()");
+        await waitFor(
+          "document.body.innerText.includes('Connected as Tester') && document.body.innerText.includes('Sign in again to enable the built-in player')"
+        );
+        const signIns = saved.filter(([key]) => key === "connect:signIn").length;
+        await run("[...document.querySelectorAll('.connect-tab button')].find(b => b.textContent.includes('Sign in again')).click()");
+        await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(saved.filter(([key]) => key === "connect:signIn").length, signIns + 1, "re-consent signs in again");
+        memory.connectStatus = { state: "signedIn", displayName: "Tester", product: "premium" };
+        window.webContents.send("memoryStore:stateChanged", memory);
+
+        // Playback: the built-in player first, then other devices; play on one and make it the default.
+        await clickTab("Playback");
+        await waitFor("document.body.innerText.includes('Living room') && document.body.innerText.includes('Spotlight Desktop (this app)')");
+        assert.ok((await text()).includes("Default device"));
+        assert.ok(
+          await run("document.querySelector('.device-list li').textContent.includes('Spotlight Desktop (this app)')"),
+          "the built-in player is listed first"
+        );
+        await run(
+          "[...document.querySelectorAll('.device-list li')].find(li => li.textContent.includes('Living room')).querySelector('button:last-child').click()"
+        );
         await new Promise(resolve => setTimeout(resolve, 100));
         assert.ok(saved.some(([key, value]) => key === "settings:transferPlayback" && value === "device1"));
-        await run("document.querySelector('.device-list button[title=\"Make preferred\"]').click()");
+        await run(
+          "[...document.querySelectorAll('.device-list li')].find(li => li.textContent.includes('Living room')).querySelector('button[title=\"Make default\"]').click()"
+        );
         await new Promise(resolve => setTimeout(resolve, 100));
         assert.ok(saved.some(([key, value]) => key === "connect.preferredDeviceId" && value === "device1"));
         await clickTab("Audio");
-        await waitFor("document.body.innerText.includes('official Spotify app or device chooses its own output')");
-        assert.equal(await run("document.querySelector('select[aria-label=\"Output device\"]')"), null);
+        await waitFor("!!document.querySelector('select[aria-label=\"Output device\"]')");
         window.webContents.send("settings:stateChanged", values, connected);
-        console.log("PASS: Spotify Connect shows the redirect URI, signs in, lists devices, transfers and saves a preferred device");
+        console.log(
+          "PASS: Spotify account shows the redirect URI, signs in and re-consents; Playback lists the built-in player first, transfers and saves a default device"
+        );
 
         await run("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('General')).click()");
         assert.equal(await run("typeof window.spotlight.safeStorage"), "undefined");
@@ -190,7 +238,10 @@ if (!process.versions.electron) {
         assert.deepEqual(actions, ["app:checkForUpdates", "app:restartApplicationForUpdate", "app:openReleases"]);
         console.log("PASS: Settings restores update progress, retries, restarts and links to manual releases");
         window.webContents.setZoomFactor(1);
-        for (const [width, height] of [[800, 436], [520, 320]]) {
+        for (const [width, height] of [
+          [800, 436],
+          [520, 320]
+        ]) {
           window.setContentSize(width, height);
           await new Promise(resolve => setTimeout(resolve, 120));
           const result = await window.webContents.executeJavaScript(`(() => {

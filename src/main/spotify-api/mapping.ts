@@ -20,6 +20,8 @@ import type {
 // Pure Spotify Web API -> shared playback model mapping. No Electron, no I/O, unit-tested in tests/spotify-api.cjs.
 
 export const CONNECT_AUDIO_QUALITY = "Set by the Spotify app (up to lossless)";
+/** The built-in engine streams what Spotify gives its Web Playback SDK (the web player's quality). */
+export const ENGINE_AUDIO_QUALITY = "Up to 256 kbps AAC";
 
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
 const num = (value: unknown, fallback = 0): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);

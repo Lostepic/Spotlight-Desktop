@@ -353,7 +353,7 @@ async function load(relative, extraRequire = {}) {
   assert.equal(cancelTimer.status.active, false);
   assert.equal(intervals.size, 0);
 
-  // Connect mode steps the volume less often (Web API calls).
+  // The Web API provider steps the volume less often (Web API calls).
   sent.length = 0;
   snapshot = makeSnapshot({ provider: "connect", volume: 90 });
   const connectTimer = makeTimer(30);

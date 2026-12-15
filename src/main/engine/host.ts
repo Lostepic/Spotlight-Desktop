@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { BrowserWindow, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { BrowserWindow, powerMonitor, session as electronSession, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from "electron";
 import log from "electron-log";
 import { pathToFileURL } from "node:url";
 import type Conf from "conf";
@@ -7,6 +7,7 @@ import type MemoryStore from "../memory-store";
 import { isolatedRendererPreferences } from "../renderer-isolation";
 import { waitForWidevine } from "./widevine";
 import { configureEngineSession, enginePartition } from "./session";
+import { applySink, listOutputs as listFrameOutputs } from "./output";
 import type { EngineAccount, EngineHandle, EngineHostEvents } from "./types";
 import type { MemoryStoreSchema, StoreSchema, WidevineStatus } from "../../shared/store/schema";
 import {
@@ -18,6 +19,8 @@ import {
   type EngineConfig,
   type EngineErrorKind,
   type EngineEvent,
+  type EnginePlayerAction,
+  type EnginePlayerState,
   type EngineStatus
 } from "../../shared/engine";
 
@@ -30,11 +33,31 @@ import {
 //
 // The window never navigates (main frame) and never opens windows; its page and CSP are local
 // (src/renderer/engine/index.html). It plays only what the SDK plays: no capture, no Web Audio, no ad filtering.
+//
+// Recovery: the page retries SDK loading/connecting with backoff and reconnects after not_ready / "online"; the host
+// reconnects after sleep (powerMonitor "resume"), refreshes the token and recreates the player after an
+// authentication_error (twice per 10 minutes), and recreates it when the provider reports that the device vanished
+// from /me/player/devices (recover()).
 
 const CRASH_WINDOW_MS = 60_000;
 const MAX_CRASHES = 3;
 const RESTART_DELAY_MS = 1_000;
 const OUTPUTS_TIMEOUT_MS = 4_000;
+/** SDK player calls (control()) normally answer within a few ms. */
+const CONTROL_TIMEOUT_MS = 3_000;
+/** After resume from sleep, give the SDK this long to re-register by itself. */
+const RESUME_CHECK_MS = 8_000;
+const AUTH_RETRY_WINDOW_MS = 10 * 60_000;
+const MAX_AUTH_RETRIES = 2;
+const AUTH_ERROR_DEBOUNCE_MS = 2_000;
+/** recover(): ignore reports right after registering (the device list lags) and recreate at most this often. */
+const RECOVER_GRACE_MS = 30_000;
+const RECOVER_INTERVAL_MS = 2 * 60_000;
+
+/** User-facing text when the SDK cannot run here (EME/Widevine failure, unsupported environment). */
+export const ENGINE_UNAVAILABLE_MESSAGE = "Built-in player unavailable: play on another device.";
+export const ENGINE_PREMIUM_MESSAGE = "The built-in player needs Spotify Premium. You can still control other devices.";
+export const ENGINE_AUTH_MESSAGE = "Spotify rejected the built-in player's sign-in. Sign in again.";
 
 export type EnginePage = { url: string } | { file: string };
 
@@ -61,10 +84,27 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private restartTimer: NodeJS.Timeout | null = null;
   private sessionConfigured = false;
   private nextRequestId = 1;
-  private readonly pendingOutputs = new Map<number, (devices: unknown) => void>();
+  private readonly pendingRequests = new Map<number, (ok: boolean) => void>();
   private readonly unsubscribers: Array<() => void> = [];
   private readonly pageUrl: URL;
+  private lastPlayerState: EnginePlayerState | null = null;
+  private readyAt = 0;
+  private lastRecoverAt = 0;
+  private authRetries: number[] = [];
+  private lastAuthErrorAt = 0;
+  private resumeTimer: NodeJS.Timeout | null = null;
+  /** A non-default output was applied in the current window (so "" must be applied to reset it). */
+  private sinkApplied = false;
   private readonly onAccountChanged = () => this.sync();
+  private readonly onResume = () => {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = setTimeout(() => {
+      this.resumeTimer = null;
+      if (!this.window || this.readyDeviceId || !this.running) return;
+      log.info("Engine: reconnecting after resume");
+      this.command({ type: "reconnect", recreate: false });
+    }, RESUME_CHECK_MS);
+  };
 
   constructor(private readonly deps: EngineHostDeps) {
     super();
@@ -88,6 +128,11 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
 
   public get status(): EngineStatus {
     return this.currentStatus;
+  }
+
+  /** The last player_state_changed while the engine is ready (null = not playing on the engine). */
+  public get playerState(): EnginePlayerState | null {
+    return this.readyDeviceId ? this.lastPlayerState : null;
   }
 
   public whenReady(timeoutMs: number): Promise<string | null> {
@@ -118,7 +163,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       state === "unsupported" ||
       state === "signedOut" ||
       state === "needsConsent" ||
-      (state === "error" && error === "account")
+      (state === "error" && (error === "account" || error === "initialization" || error === "authentication"))
     );
   }
 
@@ -130,9 +175,14 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     this.running = true;
     this.deps.account.on("signedIn", this.onAccountChanged);
     this.deps.account.on("signedOut", this.onAccountChanged);
+    powerMonitor.on("resume", this.onResume);
     this.unsubscribers.push(
       () => this.deps.account.off("signedIn", this.onAccountChanged),
       () => this.deps.account.off("signedOut", this.onAccountChanged),
+      () => powerMonitor.off("resume", this.onResume),
+      this.deps.store.onDidChange("audio", (next, previous) => {
+        if (next?.outputDeviceId !== previous?.outputDeviceId) void this.applyOutput();
+      }),
       this.deps.store.onDidChange("engine", (next, previous) => {
         if (next?.enabled !== previous?.enabled) void this.sync();
         if (next?.deviceName !== previous?.deviceName) {
@@ -151,6 +201,8 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
     await this.syncing.catch((): undefined => undefined);
     this.destroyWindow();
   }
@@ -183,7 +235,17 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       this.destroyWindow();
       return this.setStatus({ state: "needsConsent", message: "Sign in again to enable the built-in player." });
     }
-    if (this.window) return;
+    if (this.window) {
+      // Signing in again (or a setting change) after a fatal sign-in/account error: try once more.
+      const { state, error } = this.currentStatus;
+      if (state === "error" && (error === "authentication" || error === "account")) {
+        this.authRetries = [];
+        this.lastAuthErrorAt = 0;
+        this.setStatus({ state: "starting", deviceName: this.deviceName() });
+        this.command({ type: "reconnect", recreate: true });
+      }
+      return;
+    }
     this.createWindow();
   }
 
@@ -199,6 +261,8 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       this.sessionConfigured = true;
     }
     this.readyDeviceId = null;
+    this.lastPlayerState = null;
+    this.sinkApplied = false;
     this.setStatus({ state: "starting", deviceName: this.deviceName() });
 
     const window = new BrowserWindow({
@@ -238,6 +302,10 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       if (scheme !== "https" && scheme !== "about") event.preventDefault();
     });
     contents.on("will-attach-webview", event => event.preventDefault());
+    // The SDK's iframe (re)loaded: route its media elements to the chosen output.
+    contents.on("did-frame-finish-load", (_event, isMainFrame) => {
+      if (!isMainFrame && this.window === window) void this.applyOutput();
+    });
     contents.on("render-process-gone", (_event, details) => {
       if (this.window !== window) return;
       log.warn("Engine renderer stopped", details.reason, details.exitCode);
@@ -258,7 +326,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     contents.on("did-fail-load", (_event, errorCode, errorDescription, _url, isMainFrame) => {
       if (!isMainFrame || errorCode === -3 || this.window !== window) return;
       log.warn("Engine page failed to load", errorDescription, errorCode);
-      this.setStatus({ state: "error", error: "initialization", message: "The built-in player could not start." });
+      this.setStatus({ state: "error", error: "initialization", message: ENGINE_UNAVAILABLE_MESSAGE });
     });
     window.once("closed", () => {
       if (this.window === window) this.window = null;
@@ -274,11 +342,14 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private destroyWindow(): void {
     const window = this.window;
     this.window = null;
-    for (const resolve of this.pendingOutputs.values()) resolve(null);
-    this.pendingOutputs.clear();
+    for (const resolve of this.pendingRequests.values()) resolve(false);
+    this.pendingRequests.clear();
     const deviceId = this.readyDeviceId;
+    const hadState = this.lastPlayerState !== null;
     this.readyDeviceId = null;
+    this.lastPlayerState = null;
     if (deviceId) this.emit("notReady", deviceId);
+    if (hadState) this.emit("playerState", null);
     if (window && !window.isDestroyed()) window.destroy();
   }
 
@@ -321,11 +392,9 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
 
   /** engine:getConfig */
   public getConfig(): EngineConfig {
-    const sink = this.deps.store.get("audio.outputDeviceId");
     return {
       deviceName: this.deviceName(),
-      volume: engineVolume(this.deps.store.get("engine.volume")),
-      sinkId: isEngineSinkId(sink) ? sink : ""
+      volume: engineVolume(this.deps.store.get("engine.volume"))
     };
   }
 
@@ -337,30 +406,39 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
         break;
       case "sdkReady":
         log.info("Engine: SDK ready");
+        // After a transient load failure (offline), the SDK is back: show "starting" until "ready".
+        if (this.currentStatus.state === "notReady" && !this.readyDeviceId) this.setStatus({ state: "starting", deviceName: this.deviceName() });
         break;
       case "ready":
         this.readyDeviceId = event.deviceId;
+        this.readyAt = Date.now();
         this.crashes = [];
         this.setStatus({ state: "ready", deviceId: event.deviceId, deviceName: this.deviceName() });
         log.info("Engine: registered as a Connect device");
         this.emit("ready", event.deviceId);
+        void this.applyOutput();
         break;
       case "notReady":
         if (this.readyDeviceId !== event.deviceId) break;
         this.readyDeviceId = null;
         this.setStatus({ state: "notReady", deviceName: this.deviceName() });
         this.emit("notReady", event.deviceId);
+        if (this.lastPlayerState) {
+          this.lastPlayerState = null;
+          this.emit("playerState", null);
+        }
         break;
       case "playerState":
+        this.lastPlayerState = event.state;
         this.emit("playerState", event.state);
         break;
       case "error":
         this.handleError(event.kind, event.message);
         break;
-      case "outputs": {
-        const resolve = this.pendingOutputs.get(event.requestId);
-        this.pendingOutputs.delete(event.requestId);
-        resolve?.(event.devices);
+      case "result": {
+        const resolve = this.pendingRequests.get(event.requestId);
+        this.pendingRequests.delete(event.requestId);
+        resolve?.(event.ok);
         break;
       }
     }
@@ -370,20 +448,58 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     log.warn(`Engine: ${kind} error`, message);
     switch (kind) {
       case "initialization":
-        this.setStatus({ state: "error", error: kind, message: "The built-in player is not supported here (initialization failed)." });
+        if (/^(sdk-load|connect-failed)/.test(message)) {
+          // Transient (offline, Spotify unreachable): the page keeps retrying with backoff. Never hides a real error.
+          if (!this.readyDeviceId && this.currentStatus.state !== "error") {
+            this.setStatus({ state: "notReady", deviceName: this.deviceName(), message: "Could not reach Spotify. Retrying..." });
+          }
+          break;
+        }
+        // The SDK cannot run here, typically because EME/Widevine failed (an unsigned build or a missing CDM).
+        this.setStatus({ state: "error", error: kind, message: ENGINE_UNAVAILABLE_MESSAGE });
         break;
       case "authentication":
-        // Usually a session without the streaming scope; signing in again grants it.
-        this.setStatus({ state: "error", error: kind, message: "Spotify rejected the built-in player's sign-in. Sign in again." });
+        this.handleAuthenticationError();
         break;
       case "account":
-        this.setStatus({ state: "error", error: kind, message: "The built-in player needs Spotify Premium." });
+        this.setStatus({ state: "error", error: kind, message: ENGINE_PREMIUM_MESSAGE });
+        break;
+      case "autoplay":
+        // Should not happen (autoplay is allowed without a gesture); activating the element is the SDK's remedy.
+        this.command({ type: "activateElement" });
         break;
       case "playback":
-      case "autoplay":
         // Not fatal: the device stays registered.
         break;
     }
+  }
+
+  /**
+   * authentication_error: without the engine scopes, sign in again (needsConsent). Otherwise the token may simply
+   * have been revoked or expired early: refresh it and recreate the player, twice per 10 minutes at most.
+   */
+  private handleAuthenticationError(): void {
+    const { account } = this.deps;
+    if (!account.isSignedIn() || !account.hasEngineScopes()) {
+      void this.sync();
+      return;
+    }
+    const now = Date.now();
+    // The SDK reports one rejected connection several times in a row; count it once.
+    if (now - this.lastAuthErrorAt < AUTH_ERROR_DEBOUNCE_MS) return;
+    this.lastAuthErrorAt = now;
+    this.authRetries = this.authRetries.filter(time => now - time < AUTH_RETRY_WINDOW_MS);
+    if (this.authRetries.length >= MAX_AUTH_RETRIES) {
+      this.setStatus({ state: "error", error: "authentication", message: ENGINE_AUTH_MESSAGE });
+      return;
+    }
+    this.authRetries.push(now);
+    this.readyDeviceId = null;
+    this.setStatus({ state: "starting", deviceName: this.deviceName() });
+    void account
+      .getAccessToken(true)
+      .catch((): undefined => undefined)
+      .then(() => this.command({ type: "reconnect", recreate: true }));
   }
 
   // ---------------------------------------------------------------- commands
@@ -395,21 +511,87 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     window.webContents.send("engine:command", command);
   }
 
-  /** Audio outputs as reported by the engine window (unvalidated; see audio-output.ts), or null without an engine. */
-  public listOutputs(timeoutMs = OUTPUTS_TIMEOUT_MS): Promise<unknown | null> {
-    if (!this.window || this.window.isDestroyed()) return Promise.resolve(null);
+  /**
+   * Runs an SDK player call (togglePlay, pause, resume, seek, nextTrack, previousTrack, setVolume) on the engine.
+   * Resolves false when the engine is not ready, the call failed or did not answer in time; callers then use the
+   * Web API. value: position in ms (seek) or volume 0..1 (setVolume).
+   */
+  public control(action: EnginePlayerAction, value?: number, timeoutMs = CONTROL_TIMEOUT_MS): Promise<boolean> {
+    const window = this.window;
+    if (!this.readyDeviceId || !window || window.isDestroyed()) return Promise.resolve(false);
+    let checked: number | undefined;
+    if (action === "seek") {
+      if (typeof value !== "number" || !Number.isFinite(value)) return Promise.resolve(false);
+      checked = Math.max(0, Math.floor(value));
+    } else if (action === "setVolume") {
+      if (typeof value !== "number" || !Number.isFinite(value)) return Promise.resolve(false);
+      checked = Math.max(0, Math.min(1, value));
+    }
     const requestId = this.nextRequestId++;
     return new Promise(resolve => {
       const timer = setTimeout(() => {
-        this.pendingOutputs.delete(requestId);
-        resolve(null);
+        this.pendingRequests.delete(requestId);
+        resolve(false);
       }, timeoutMs);
-      this.pendingOutputs.set(requestId, devices => {
+      this.pendingRequests.set(requestId, ok => {
         clearTimeout(timer);
-        resolve(devices);
+        resolve(ok);
       });
-      this.command({ type: "listOutputs", requestId });
+      this.command(checked === undefined ? { type: "player", requestId, action } : { type: "player", requestId, action, value: checked });
     });
+  }
+
+  /**
+   * The engine's device is missing from /me/player/devices although the SDK says it is ready (e.g. Spotify dropped
+   * it after sleep or a network change): recreate the player so it registers again. Throttled.
+   */
+  public recover(reason: string): void {
+    const deviceId = this.readyDeviceId;
+    if (!this.window || !deviceId) return;
+    const now = Date.now();
+    if (now - this.readyAt < RECOVER_GRACE_MS || now - this.lastRecoverAt < RECOVER_INTERVAL_MS) return;
+    this.lastRecoverAt = now;
+    log.info(`Engine: re-creating the player (${reason})`);
+    this.readyDeviceId = null;
+    this.setStatus({ state: "starting", deviceName: this.deviceName() });
+    this.emit("notReady", deviceId);
+    if (this.lastPlayerState) {
+      this.lastPlayerState = null;
+      this.emit("playerState", null);
+    }
+    this.command({ type: "reconnect", recreate: true });
+  }
+
+  /** Audio outputs as seen by the SDK's frame (unvalidated; see audio-output.ts), or null without one. */
+  public async listOutputs(timeoutMs = OUTPUTS_TIMEOUT_MS): Promise<unknown | null> {
+    const window = this.window;
+    if (!window || window.isDestroyed()) return null;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), timeoutMs);
+    });
+    try {
+      return await Promise.race([listFrameOutputs(window.webContents), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Applies setting audio.outputDeviceId to the SDK's frame (on change, after the frame loads and when ready). */
+  private async applyOutput(): Promise<void> {
+    const window = this.window;
+    if (!window || window.isDestroyed()) return;
+    const setting = this.deps.store.get("audio.outputDeviceId");
+    const sinkId = isEngineSinkId(setting) ? setting : "";
+    if (!sinkId && !this.sinkApplied) return;
+    try {
+      const result = await applySink(window.webContents, sinkId);
+      if (this.window !== window) return;
+      if (sinkId && result.frames) this.sinkApplied = true;
+      log.info(`Engine: audio output ${sinkId ? "selected" : "reset"} (${result.frames} frame(s), ${result.elements} element(s), ${result.failed} failed)`);
+    } catch (error) {
+      log.warn("Engine: could not apply the audio output", error instanceof Error ? error.message : error);
+    }
   }
 
   private deviceName(): string {

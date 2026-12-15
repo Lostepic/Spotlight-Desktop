@@ -4,7 +4,7 @@ import type { MediaItem, MediaItemKind, MediaSection } from "~shared/playback";
 import { formatDuration } from "~shared/small-display";
 import { installDragScroll } from "../drag-scroll";
 
-// Renders provider browse/search data (Connect mode). Track lists become rows, everything else
+// Renders provider browse/search data. Track lists become rows, everything else
 // becomes horizontally scrolling shelves of cards. Touch sizes stay at least 44px.
 
 defineProps<{

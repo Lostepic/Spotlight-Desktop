@@ -13,6 +13,9 @@ import type { PlaylistToolsResult, SleepTimerRequest, SleepTimerStatus } from "~
 
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
+/** What first-run onboarding needs to know (connect:getSetup). The Client ID is not a secret. */
+export type AccountSetup = { clientId: string; redirectUri: string };
+
 function subscribe<T>(channel: string, callback: (value: T) => void): () => void {
   const listener = (_event: Electron.IpcRendererEvent, value: T) => callback(value);
   ipcRenderer.on(channel, listener);
@@ -49,6 +52,19 @@ const api = {
   playlists: {
     listWritable: (): Promise<PlaylistToolsResult<MediaItem[]>> => ipcRenderer.invoke("playlists:listWritable"),
     addCurrent: (playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>> => ipcRenderer.invoke("playlists:addCurrent", playlistUri)
+  },
+  /**
+   * Spotify account setup for first-run onboarding in the main window (src/main/ipc/connect-ipc.ts,
+   * src/main/ipc/settings-ipc.ts). The refresh token never reaches this window; status arrives as memory key connectStatus.
+   */
+  account: {
+    getSetup: (): Promise<AccountSetup | null> => ipcRenderer.invoke("connect:getSetup"),
+    /** Validated with isValidClientId in the main process; resolves false when rejected. */
+    setClientId: (clientId: string): Promise<boolean> => ipcRenderer.invoke("connect:setClientId", clientId),
+    signIn: (): Promise<boolean> => ipcRenderer.invoke("connect:signIn"),
+    cancelSignIn: (): Promise<boolean> => ipcRenderer.invoke("connect:cancelSignIn"),
+    copyRedirectUri: (): Promise<boolean> => ipcRenderer.invoke("settings:copyRedirectUri"),
+    openDeveloperDashboard: () => ipcRenderer.send("settings:openHelpLink", "spotifyDeveloperDashboard")
   },
   smallDisplay: {
     sandboxed: process.sandboxed === true,

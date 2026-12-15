@@ -1,4 +1,4 @@
-import type { EnginePlayerState, EngineStatus } from "../../shared/engine";
+import type { EnginePlayerAction, EnginePlayerState, EngineStatus } from "../../shared/engine";
 import type { SpotifyAccount } from "../spotify-api/account";
 
 // OWNER: engine agent (shared with the provider through PlaybackProviderContext.engine).
@@ -16,8 +16,9 @@ export type EngineHostEvents = {
 
 /**
  * What the playback provider may use of the engine. Implemented by EngineHost; tests pass a fake.
- * The provider never talks to the engine window directly: it plays on the engine through the Web API
- * (device id = deviceId), exactly like on any other Connect device.
+ * The provider starts playback on the engine through the Web API (device id = deviceId), like on any other Connect
+ * device. While the engine is the active device it uses control() for instant play/pause/seek/skip/volume and
+ * playerState for instant state, and still polls the Web API (more slowly) for likes, devices and the full queue.
  */
 export interface EngineHandle {
   /** Setting engine.enabled. */
@@ -27,6 +28,15 @@ export interface EngineHandle {
   /** The engine's Connect device id while it is ready, otherwise null. */
   readonly deviceId: string | null;
   readonly status: EngineStatus;
+  /** The SDK's last player state while the engine is ready; null when playback is not on the engine. */
+  readonly playerState: EnginePlayerState | null;
+  /**
+   * An SDK player call on the engine. Resolves false when the engine is not ready, the call failed or timed out
+   * (callers fall back to the Web API). value: seek position in ms, or volume 0..1.
+   */
+  control(action: EnginePlayerAction, value?: number): Promise<boolean>;
+  /** The engine's device is missing from /me/player/devices: recreate the player (throttled inside). */
+  recover(reason: string): void;
   /**
    * Resolves with the device id once the engine is ready, or null after timeoutMs or right away when it cannot
    * become ready (disabled, unsupported, signed out, needs consent, account error).

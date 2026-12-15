@@ -29,7 +29,7 @@ Two build-only adapters in `config/` handle older packaging APIs. `glob-compat` 
 
 ### Widevine (castlabs Electron)
 
-Spotify's web player plays Widevine-protected streams, so `electron` is the [castlabs Electron for Content Security](https://github.com/castlabs/electron-releases) build (`v45.5.0+wvcus`), installed from its git tag. The `+wvcus` builds include the Widevine component; the app waits for `components.whenReady()` before creating the player view and logs each component's status (also in memory store key `widevineStatus`). `.yarnrc.yml` approves only that git repository.
+Spotify's Web Playback SDK (the built-in engine) plays Widevine-protected streams, so `electron` is the [castlabs Electron for Content Security](https://github.com/castlabs/electron-releases) build (`v45.5.0+wvcus`), installed from its git tag. The `+wvcus` builds include the Widevine component; the app waits for `components.whenReady()` before creating the engine window and logs each component's status (also in memory store key `widevineStatus`). `.yarnrc.yml` approves only that git repository.
 
 - `yarn install` downloads the Electron binary on first use. If `node_modules/electron/dist` is missing, run `node node_modules/electron/install.js`.
 - Development builds play content with the unsigned Widevine "development" VMP status. Spotify may refuse higher quality (or all playback) on unsigned builds. That's expected in development.

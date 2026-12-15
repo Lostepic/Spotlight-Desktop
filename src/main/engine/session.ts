@@ -58,9 +58,14 @@ export function configureEngineSession(
   isEnginePage: (url: string) => boolean
 ): void {
   session.setUserAgent(engineUserAgent());
-  session.setPermissionCheckHandler(
-    (contents, permission, origin) => isEngineContents(contents) && grantedPermissions.has(permission) && allowedOrigin(origin, isEnginePage)
-  );
+  session.setPermissionCheckHandler((contents, permission, origin, details) => {
+    if (!isEngineContents(contents) || !allowedOrigin(origin, isEnginePage)) return false;
+    if (grantedPermissions.has(permission)) return true;
+    // Audio output enumeration (output.ts): Chromium only reveals output device ids and labels when the "media"
+    // check passes for audio. This is a check, not a grant: getUserMedia requests still go to the request handler
+    // below and are denied, so nothing can record.
+    return permission === "media" && details.mediaType === "audio";
+  });
   session.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(isEngineContents(contents) && grantedPermissions.has(permission) && allowedOrigin(details.requestingUrl, isEnginePage));
   });

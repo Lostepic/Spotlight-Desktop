@@ -2,7 +2,7 @@ import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from "vue";
 import type { SmallDisplayPlayer } from "~shared/small-display";
 
 /**
- * Advances the displayed position between snapshots while playing. Connect mode polls the Web API,
+ * Advances the displayed position between snapshots while playing. Playback state is polled from the Web API,
  * so updates can be seconds apart; the next snapshot always wins.
  */
 export function useLiveProgress(player: () => SmallDisplayPlayer): ComputedRef<number> {

@@ -22,9 +22,10 @@ import { SPOTIFY_DEVELOPER_DASHBOARD_URL, type HelpLinkId, type SettingsSnapshot
 //   plugins:list
 //   settings:transferPlayback  invoke  (deviceId: string, play?: boolean) => boolean   Connect device picker
 //   settings:openSpotifyApp    invoke  () => boolean                                  opens the official app (spotify: URI)
-//   settings:openHelpLink      send    (id: HelpLinkId)                               fixed allow-list below, never a renderer URL
+//   settings:openHelpLink      send    (id: HelpLinkId)                               fixed allow-list below, never a renderer URL;
+//                                                                                    the main window may open spotifyDeveloperDashboard only
 //   settings:getRedirectUri    invoke  () => string                                   the loopback redirect URI to register (spotify-api/pkce.ts)
-//   settings:copyRedirectUri   invoke  () => boolean                                  copies that URI to the clipboard
+//   settings:copyRedirectUri   invoke  () => boolean                                  copies that URI to the clipboard (settings, main)
 //   audioOutput:list           (src/main/audio-output.ts)
 
 /** The only pages the settings window can open in the browser. */
@@ -116,14 +117,17 @@ export function registerSettingsIpc(context: AppContext): void {
   });
 
   ipcMain.on("settings:openHelpLink", (event, id: unknown) => {
-    if (!context.senderIs(event, "settings") || typeof id !== "string" || !Object.hasOwn(helpLinks, id)) return;
+    if (typeof id !== "string" || !Object.hasOwn(helpLinks, id)) return;
+    // The main window (first-run setup) may only open the developer dashboard.
+    const allowed = context.senderIs(event, "settings") || (context.senderIs(event, "main") && id === "spotifyDeveloperDashboard");
+    if (!allowed) return;
     void shell.openExternal(helpLinks[id as HelpLinkId]).catch(() => log.warn("Could not open help link"));
   });
 
   ipcMain.handle("settings:getRedirectUri", event => (context.senderIs(event, "settings") ? DEFAULT_REDIRECT_URI : null));
 
   ipcMain.handle("settings:copyRedirectUri", event => {
-    if (!context.senderIs(event, "settings")) return false;
+    if (!context.senderIs(event, "settings") && !context.senderIs(event, "main")) return false;
     clipboard.writeText(DEFAULT_REDIRECT_URI);
     return true;
   });

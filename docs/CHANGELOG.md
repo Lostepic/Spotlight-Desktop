@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 — 2026-12-15
+
+Spotlight is now a fully native, standalone app: every screen is its own interface, and it plays music itself.
+
+### Removed
+
+- **The embedded Spotify web page** ("Built-in web player" mode) is gone: no open.spotify.com view, no web-mode rail or layout, no playback-mode switch, and no custom CSS for Spotify's page (custom CSS now styles Spotlight's own main window). Old `playback.mode` settings are ignored.
+
+### New
+
+- **Built-in player.** Spotlight plays through Spotify's official Web Playback SDK in a hidden, sandboxed window and appears in your Spotify account as its own Connect device, **Spotlight Desktop** (name configurable). It streams what Spotify gives its web player (up to about 256 kbps AAC) and needs Spotify Premium and a VMP-signed build. Play, pause, skip, seek and volume go straight to the player while it is active, Up Next and Now Playing update instantly, the Windows media controls and media keys work through its media session, and **Settings → Audio → Output device** picks the speaker. It reconnects after sleep and network drops, and explains Premium, sign-in and protected-playback problems in plain words.
+- **First-run setup**: a three-step, full-window guide (welcome, create your free developer app with the redirect URI and a Copy button, paste the Client ID and sign in) replaces the old setup in Settings for new users.
+- **Play on**: a one-click device picker in the player bar, Small Display and command palette (**Play on…**), with the built-in player first, then the active device, then the rest. Computers, phones and tablets carry a **Lossless** hint for the official Spotify app. When nothing is playing anywhere, Spotlight makes itself the active device, unless your default device is available.
+- **Sign in again** prompt: sign-ins from before 0.3.0 lack the `streaming`, `user-read-email` and `user-read-private` permissions the built-in player needs. Spotlight detects this from the token response, keeps remote control working, and shows **Sign in again to enable the built-in player** in the main window, Play on and Settings.
+
+### Changed
+
+- Settings: **Spotify Connect** is now **Spotify account** (Client ID, sign in, sign in again); **Playback** has the built-in player switch, device name, play-here-when-idle, engine and Widevine status and the default device list; **Audio** explains quality (built-in up to 256 kbps AAC, lossless through the official app) and that a system-wide EQ such as Equalizer APO applies to both.
+- Developer apps now need **Web Playback SDK** ticked as well as **Web API**.
+- ListenBrainz reports `media_player` "Spotlight Desktop" while the built-in player plays and "Spotify" for other devices. The player reports the engine's quality instead of "Set by the Spotify app" when it plays.
+- Small Display: the volume slider keeps touch size on screens narrower than 380 px.
+
 ## 0.2.0 — 2026-12-15
 
 ### New

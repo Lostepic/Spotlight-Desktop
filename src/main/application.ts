@@ -704,7 +704,7 @@ function registerShortcuts() {
     memoryStore.set(failureKey, Boolean(accelerator) && !registered);
     if (accelerator) log.info(`${registered ? "Registered" : "Failed to register"} shortcut: ${name}`);
   }
-  // unregisterAll() above also removed the Connect mode media keys.
+  // unregisterAll() above also removed the media keys for other Connect devices.
   mediaKeys.sync();
 }
 

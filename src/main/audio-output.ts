@@ -7,10 +7,10 @@ import type { AudioOutputDevice, AudioOutputList } from "../shared/store/schema"
 //
 //   audioOutput:list   invoke () => AudioOutputList   settings window
 //
-// Chromium media device IDs are salted per origin and session, so the list has to come from the engine window
-// itself and the saved ID (setting audio.outputDeviceId) only works there. The engine enumerates and applies it
-// (EngineCommand "listOutputs" / "setSinkId", HTMLMediaElement.setSinkId); no audio is processed (Widevine output
-// cannot pass through Web Audio). The engine also reads the saved ID at start (engine:getConfig).
+// Chromium media device IDs are salted per origin and session, so the list has to come from the frame that plays:
+// the Web Playback SDK's own https://sdk.scdn.co iframe inside the engine window. EngineHost lists the outputs there
+// and applies the saved ID (setting audio.outputDeviceId, followed by the host itself) with HTMLMediaElement.setSinkId
+// (src/main/engine/output.ts). No audio is processed (Widevine output cannot pass through Web Audio).
 //
 // Other Connect devices (the official app, speakers) choose their output themselves.
 
@@ -50,17 +50,9 @@ export async function listAudioOutputs(context: AppContext): Promise<AudioOutput
   }
 }
 
-export function applyAudioOutput(context: AppContext): void {
-  context.engine.command({ type: "setSinkId", deviceId: sinkIdFor(context.store.get("audio.outputDeviceId")) });
-}
-
 export function registerAudioOutput(context: AppContext): void {
   ipcMain.handle("audioOutput:list", async event => {
     if (!context.senderIs(event, "settings")) return { available: false, devices: [] } satisfies AudioOutputList;
     return listAudioOutputs(context);
-  });
-
-  context.store.onDidChange("audio", (next, previous) => {
-    if (next?.outputDeviceId !== previous?.outputDeviceId) applyAudioOutput(context);
   });
 }

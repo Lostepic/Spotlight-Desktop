@@ -1,8 +1,8 @@
 # Integrations
 
-Every integration reads the provider-neutral `PlayerSnapshot` from `src/main/player-state-store`, so each one works the same in built-in (web) mode and Connect mode unless this page says otherwise. Code: `src/main/integrations/**`; shared types: `src/shared/integrations/**`; settings IPC: `src/main/ipc/integrations-ipc.ts`.
+Every integration reads the provider-neutral `PlayerSnapshot` from `src/main/player-state-store`, so each one works the same whether the built-in engine or another Spotify Connect device is playing, unless this page says otherwise. Code: `src/main/integrations/**`; shared types: `src/shared/integrations/**`; settings IPC: `src/main/ipc/integrations-ipc.ts`.
 
-| Integration | Setting(s) | Web mode | Connect mode |
+| Integration | Setting(s) | Built-in engine | Other Connect device |
 | --- | --- | --- | --- |
 | Companion server (Stream Deck) | `integrations.companionServerEnabled` | yes | yes |
 | Discord Rich Presence | `integrations.discordPresenceEnabled`, `discordShowPlaybackButton`, `discordActivityDisplay`, `discordShowPaused`, `discordClientId` | yes | yes |
@@ -10,8 +10,8 @@ Every integration reads the provider-neutral `PlayerSnapshot` from `src/main/pla
 | Last.fm | `integrations.lastFmEnabled` + API account + sign-in | yes | yes (see the double-scrobble note) |
 | Now-playing export (OBS) | `integrations.nowPlayingExportEnabled` | yes | yes |
 | Desktop notifications | `general.showNotificationOnSongChange` | yes | yes |
-| Custom CSS | `appearance.customCSSEnabled`, `customCSSPath` | yes | no (no web player) |
-| Media keys / SMTC | none (web), `integrations.connectMediaKeysEnabled` (Connect) | automatic | opt-in |
+| Custom CSS (main window) | `appearance.customCSSEnabled`, `customCSSPath` | yes | yes |
+| Media keys / SMTC | none (engine media session), `integrations.connectMediaKeysEnabled` (other devices) | automatic | opt-in |
 
 ## Companion server
 
@@ -19,7 +19,7 @@ Local REST + Socket.IO API on `127.0.0.1:9873` with pairing. See [COMPANION-API.
 
 ## Discord Rich Presence
 
-Code: `src/main/integrations/discord-presence/` (`index.ts` lifecycle and status, `activity.ts` payload, `throttle.ts` rate limit, `minimal-discord-client/` the IPC client). It behaves the same in web and Connect mode because it only reads the provider-neutral `PlayerSnapshot`.
+Code: `src/main/integrations/discord-presence/` (`index.ts` lifecycle and status, `activity.ts` payload, `throttle.ts` rate limit, `minimal-discord-client/` the IPC client). It behaves the same for every device because it only reads the provider-neutral `PlayerSnapshot`.
 
 ### Activity
 
@@ -34,7 +34,7 @@ A **Listening** activity (`type: 2`), like Spotify's own presence:
 | `assets.large_text` / `large_url` | album (or show) name / the album on open.spotify.com |
 | `assets.small_image` | the `spotlight` asset as a badge on the artwork ("Spotlight Desktop" or "Paused"); omitted when the large image is already the logo |
 | `timestamps` | `start`/`end` in Unix ms while playing, so Discord draws a progress bar. Progress is interpolated from `progressUpdatedAt`. A jump of more than 2 s (a seek) moves the bar; smaller sampling jitter does not resend anything. Omitted while paused |
-| `buttons` | **Open in Spotify** (`discordShowPlaybackButton`), only when the provider knows the real track or episode id. Web mode may not (Spotify's new markup only links the album), in which case there is no button and no `details_url` |
+| `buttons` | **Open in Spotify** (`discordShowPlaybackButton`), only when the provider knows the real track or episode id; otherwise there is no button and no `details_url` |
 
 Text fields are whitespace-collapsed, truncated to 128 characters with "…" (never splitting a surrogate pair), and 1-character strings are padded to Discord's 2-character minimum.
 
@@ -81,7 +81,7 @@ Both scrobblers use the same rule (`scrobbleThresholdReached` in `listening-sess
 
 ### ListenBrainz
 
-The user token is set through `listenBrainz:setToken` and stored with `safeStorage`. Listens include the open.spotify.com track and album URLs. `media_player` is "Spotify" in Connect mode (the official app plays the audio) and "Spotlight Desktop" in web mode.
+The user token is set through `listenBrainz:setToken` and stored with `safeStorage`. Listens include the open.spotify.com track and album URLs. `media_player` is "Spotlight Desktop" while the built-in engine plays (`device.isEngine`) and "Spotify" for any other Connect device.
 
 ### Last.fm
 
@@ -99,7 +99,7 @@ Last.fm needs an API account, and Spotlight Desktop does not ship one, so each u
 
 Scrobbles use the primary artist, as Spotify's own Last.fm scrobbler does, plus the track, album and duration. Failed scrobbles caused by network errors, service errors or rate limits are kept in memory (at most 200, none older than 14 days). They are sent in batches of 50 with the next scrobble, or after a 60-second retry. If Last.fm reports the session as invalid (access revoked), the session is cleared and the user has to sign in again.
 
-**Connect mode note.** The official Spotify app can scrobble to Last.fm itself (Spotify settings → Social → Connect to Last.fm). If both are on, every play is scrobbled twice. Settings should show `LASTFM_CONNECT_MODE_NOTE` next to the Last.fm option.
+**Official app note.** When playback is on the official Spotify app, it can scrobble to Last.fm itself (Spotify settings → Social → Connect to Last.fm). If both are on, every play is scrobbled twice. Settings should show `LASTFM_CONNECT_MODE_NOTE` next to the Last.fm option.
 
 ## Now-playing export (OBS)
 
@@ -124,14 +124,14 @@ How the files are written:
 
 ## Custom CSS
 
-`appearance.customCSSEnabled` and `customCSSPath` (an absolute local `.css` file, up to 2 MB) inject the stylesheet into the built-in open.spotify.com player view. The file is watched and reloaded when it changes. It only applies in web mode, because Connect mode has no web player. The app's own UI uses themes instead. The CSS is only inserted into pages that pass `isPlayerPage`, so it never reaches sign-in pages.
+`appearance.customCSSEnabled` and `customCSSPath` (an absolute local `.css` file, up to 2 MB) inject the stylesheet into Spotlight's own main window (`src/main/integrations/custom-css/`). The file is watched and reloaded when it changes, and re-inserted after each main-window load. Themes remain the supported way to restyle the app; custom CSS may break between releases.
 
 ## Media keys and Windows SMTC
 
-- **Web mode.** The Spotify web player publishes `navigator.mediaSession`. Chromium passes it to the system media controls: SMTC on Windows (title, artist, art, buttons), MPRIS on Linux, and Now Playing on macOS. Hardware media keys are routed back to the player. Nothing is registered by Spotlight, and the `HardwareMediaKeyHandling` feature must stay enabled.
-- **Connect mode.** Spotlight plays no audio itself. The official Spotify app already owns SMTC and the media keys, and its actions reach Spotlight through the Web API. Spotlight therefore leaves the keys alone by default, because taking them as well would toggle playback twice. With `integrations.connectMediaKeysEnabled` on, `MediaPlayPause`, `MediaNextTrack`, `MediaPreviousTrack` and `MediaStop` are registered as global shortcuts that send commands through the `PlaybackManager`. Use this when controlling a speaker or phone while the official app is not running on this computer.
-- **User shortcuts** (Settings → Shortcuts) work in both modes and take precedence. A media key that is already bound to one of them is left alone.
-- The taskbar thumbnail buttons and the taskbar progress bar (in `application.ts`) also work in both modes.
+- **Built-in engine.** The Web Playback SDK in the hidden engine window publishes `navigator.mediaSession` (`enableMediaSession`). Chromium passes it to the system media controls: SMTC on Windows (title, artist, art, buttons), MPRIS on Linux, and Now Playing on macOS. Hardware media keys are routed back to the SDK. Nothing is registered by Spotlight, and the `HardwareMediaKeyHandling` feature must stay enabled. The main window never plays media, so nothing competes with it.
+- **Other Connect devices.** The official Spotify app already owns SMTC and the media keys on its computer, and its actions reach Spotlight through the Web API. Spotlight therefore leaves the keys alone by default, because taking them as well would toggle playback twice. With `integrations.connectMediaKeysEnabled` on, `MediaPlayPause`, `MediaNextTrack`, `MediaPreviousTrack` and `MediaStop` are registered as global shortcuts that send commands through the `PlaybackManager`. Use this when controlling a speaker or phone while the official app is not running on this computer.
+- **User shortcuts** (Settings → Shortcuts) work for every device and take precedence. A media key that is already bound to one of them is left alone.
+- The taskbar thumbnail buttons and the taskbar progress bar (in `application.ts`) also work for every device.
 
 ## Settings window channels (`window.spotlight`)
 

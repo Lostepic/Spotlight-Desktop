@@ -8,7 +8,7 @@ import { isSpotifyUri, type MediaItem } from "../shared/playback";
 import type { PlaylistToolsResult } from "../shared/palette";
 
 // OWNER: power-features. "Add current song to playlist…" for the command palette, through the
-// Spotify Web API account used by Connect mode (works in either playback mode once signed in).
+// Spotify Web API account used for playback control (works once signed in).
 //
 // Endpoints (checked against the February 2026 Web API changes; available to Personal-tier apps):
 //   GET  /me/playlists                 list the user's playlists (owned + followed; filtered below)

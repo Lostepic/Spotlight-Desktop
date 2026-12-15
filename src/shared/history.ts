@@ -210,7 +210,7 @@ export function normaliseName(value: string): string {
   return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
 }
 
-/** Spotify track/episode URI or a key derived from the title and artists (web mode may not expose the id). */
+/** Spotify track/episode URI or a key derived from the title and artists (a provider may not expose the id). */
 export function trackKey(entry: Pick<HistoryEntry, "uri" | "title" | "artists">): string {
   if (/^spotify:(track|episode):[A-Za-z0-9]{22}$/.test(entry.uri)) return entry.uri;
   return `t:${normaliseName(entry.title)}|${entry.artists.map(normaliseName).join(",")}`;

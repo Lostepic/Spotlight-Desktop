@@ -134,7 +134,7 @@ export function describeApiError(code: string | undefined): string {
     case "UNAUTHENTICATED":
       return "Spotlight no longer accepts this plugin's token. Pair again.";
     case "PLAYER_UNAVAILABLE":
-      return "Spotlight has no active player (for example, Connect mode while signed out).";
+      return "Spotlight has no active player (for example, while signed out of Spotify).";
     case "RATE_LIMITED":
       return "Too many commands. Slow down a little.";
     case "UNREACHABLE":

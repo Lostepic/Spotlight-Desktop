@@ -8,7 +8,7 @@ import SleepTimerChip from "./SleepTimerChip.vue";
 const props = defineProps<{
   player: SmallDisplayPlayer;
   fullscreen: boolean;
-  /** Desktop (Connect mode) Now Playing view: no Small Display header, larger artwork. */
+  /** Desktop (main window) Now Playing view: no Small Display header, larger artwork. */
   embedded?: boolean;
 }>();
 const emit = defineEmits<{
@@ -147,7 +147,7 @@ function changeVolume() {
       >
         <span class="material-symbols-outlined" aria-hidden="true">{{ player.repeatMode === RepeatMode.Track ? "repeat_one" : "repeat" }}</span>
       </button>
-      <button v-if="player.provider === 'connect'" aria-label="Choose playback device" title="Choose playback device" @click="emit('devices')">
+      <button v-if="player.provider === 'connect'" aria-label="Play on" title="Play on: choose a device" @click="emit('devices')">
         <span class="material-symbols-outlined" aria-hidden="true">devices</span>
       </button>
       <SleepTimerChip large />
@@ -540,6 +540,13 @@ input[type="range"]:disabled {
   }
   .display-label {
     display: none;
+  }
+}
+/* Phones and 320 px panels: tighter spacing keeps the volume slider a usable touch target next to Play on. */
+@media (max-width: 380px) {
+  .utility-row,
+  .volume-control {
+    gap: 2px;
   }
 }
 /* A two-line title must leave space between the touch controls and the

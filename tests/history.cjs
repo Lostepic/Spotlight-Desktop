@@ -257,7 +257,7 @@ test("recorder counts plays from snapshots (connect interpolation, skips, web UR
   assert.equal(recorded[1].title, "Song 3");
   assert.ok(recorded[1].listenedMs >= 20_000 && recorded[1].listenedMs <= 22_000, String(recorded[1].listenedMs));
 
-  // Web mode: URI appears a moment after the title; seeking forward does not add listening time.
+  // The URI appears a moment after the title; seeking forward does not add listening time.
   const web = [];
   const webRecorder = new HistoryRecorder(
     e => web.push(e),

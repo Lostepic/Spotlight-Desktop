@@ -58,8 +58,9 @@ export type StoreSchema = {
   };
   audio: {
     /**
-     * Output device for the built-in engine (HTMLMediaElement.setSinkId id, as enumerated inside the engine window).
-     * null = system default. Applied by src/main/audio-output.ts through the engine. Other Connect devices ignore it.
+     * Output device for the built-in engine (HTMLMediaElement.setSinkId id, as enumerated in the SDK's sdk.scdn.co frame
+     * inside the engine window). null = system default. Applied by EngineHost (src/main/engine/output.ts), listed for
+     * Settings by src/main/audio-output.ts. Other Connect devices ignore it.
      */
     outputDeviceId: string | null;
   };

@@ -16,8 +16,8 @@ import {
 
 // OWNER: power-features. Sleep timer: pauses playback after N minutes or at the end of the current
 // song, fading the volume out over the last sleepTimer.fadeSeconds (default 30) and restoring it
-// after the pause. It only sends ordinary PlayerCommands through the PlaybackManager, so it works in
-// both playback modes and keeps running across a mode switch.
+// after the pause. It only sends ordinary PlayerCommands through the PlaybackManager, so it works on
+// every device (the built-in engine or any other Connect device) and keeps running if the provider restarts.
 //
 //   sleepTimer:start      send    (request: SleepTimerRequest)   main window
 //   sleepTimer:cancel     send    ()                             main window

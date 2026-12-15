@@ -1,4 +1,4 @@
-import { PlaybackState, pickArtwork, RepeatMode, type BrowsePage, type PlayerCommand, type PlayerSnapshot } from "./playback";
+import { PlaybackState, pickArtwork, RepeatMode, type BrowsePage, type PlaybackDevice, type PlayerCommand, type PlayerSnapshot } from "./playback";
 
 // OWNER: ui agent. Shared by the main process (src/main/small-display.ts) and the main window
 // renderer, which reuses the Small Display components at desktop scale.
@@ -197,6 +197,11 @@ export function smallDisplaySnapshot(state: PlayerSnapshot, now = Date.now()): S
 
 export type DeviceBadge = { label: string; icon: string; hint: string };
 
+/** Quality note for the built-in engine (Spotify's Web Playback SDK streams like Spotify's web player). */
+export const ENGINE_QUALITY_HINT = "Built-in player · up to 256 kbps AAC";
+/** Shown on Spotify app devices (desktop, phone, tablet): they keep their own quality setting. */
+export const APP_QUALITY_HINT = "Lossless with Premium in the Spotify app";
+
 const deviceIcons: Record<string, string> = {
   computer: "computer",
   smartphone: "smartphone",
@@ -212,13 +217,49 @@ const deviceIcons: Record<string, string> = {
   automobile: "directions_car",
   smartwatch: "watch"
 };
+/** Device types on which Spotify Connect devices are normally the official Spotify app. */
+const appDeviceTypes = new Set(["computer", "smartphone", "tablet"]);
 
-/** "This computer" for the built-in player, the Connect device otherwise, plus a quality hint. */
+export function deviceIcon(type: string | undefined): string {
+  return deviceIcons[(type ?? "").toLowerCase()] ?? "devices";
+}
+
+/** Current device for the player bar, Now Playing and the mini-player. */
 export function deviceBadge(player: Pick<SmallDisplayPlayer, "engine" | "device" | "deviceType" | "audioQuality">): DeviceBadge {
-  if (player.engine) return { label: "This computer", icon: "computer", hint: player.audioQuality || "Built-in player" };
+  if (player.engine) return { label: player.device || "Spotlight Desktop", icon: "graphic_eq", hint: player.audioQuality || "Built-in player" };
+  if (!player.device) return { label: "No active device", icon: "devices_off", hint: "Choose where to play" };
+  const app = appDeviceTypes.has((player.deviceType ?? "").toLowerCase());
   return {
-    label: player.device || "No active device",
-    icon: player.device ? (deviceIcons[(player.deviceType ?? "").toLowerCase()] ?? "devices") : "devices_off",
-    hint: player.audioQuality || "Lossless via Spotify app"
+    label: player.device,
+    icon: deviceIcon(player.deviceType),
+    hint: player.audioQuality || (app ? "Spotify app · up to lossless" : "Spotify Connect")
   };
+}
+
+export type DeviceRow = {
+  /** Display name; the engine gets " (this app)". */
+  name: string;
+  icon: string;
+  /** Second line. */
+  detail: string;
+  /** Short tag next to the name ("Built-in", "Lossless"), empty for none. */
+  tag: string;
+};
+
+/** How the "Play on" picker and Settings describe a Spotify Connect device. */
+export function describePlaybackDevice(device: Pick<PlaybackDevice, "name" | "type" | "active" | "restricted" | "isEngine">): DeviceRow {
+  const name = (device.name || "Unnamed device").slice(0, 120);
+  if (device.isEngine)
+    return { name: `${name} (this app)`, icon: "graphic_eq", detail: device.active ? "Playing here · built-in player" : ENGINE_QUALITY_HINT, tag: "Built-in" };
+  const type = (device.type ?? "").toLowerCase();
+  const app = appDeviceTypes.has(type);
+  const state = device.restricted ? "Cannot be controlled" : device.active ? "Playing now" : "";
+  const kind = app ? APP_QUALITY_HINT : device.type || "Spotify Connect device";
+  return { name, icon: deviceIcon(device.type), detail: state ? `${state} · ${kind}` : kind, tag: app ? "Lossless" : "" };
+}
+
+/** The built-in engine first, then the active device, then the rest by name. */
+export function sortPlaybackDevices<T extends Pick<PlaybackDevice, "name" | "active" | "isEngine">>(devices: readonly T[]): T[] {
+  const rank = (device: T) => (device.isEngine ? 0 : device.active ? 1 : 2);
+  return [...devices].sort((a, b) => rank(a) - rank(b) || (a.name ?? "").localeCompare(b.name ?? ""));
 }

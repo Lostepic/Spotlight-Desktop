@@ -174,12 +174,12 @@ Rate limit: 10 per second per token. Body limit: 4 KB. The body is one `PlayerCo
 { "type": "toggleLike" }
 { "type": "playQueueIndex", "index": 3, "uri": "spotify:track:..." }   // uri optional, guards against a changed queue
 { "type": "playUri", "uri": "spotify:track:...", "contextUri": "spotify:album:..." }   // contextUri optional
-{ "type": "transferToDevice", "deviceId": "...", "play": true }   // Connect mode
+{ "type": "transferToDevice", "deviceId": "...", "play": true }   // Play on
 ```
 
 ### `GET /api/v2/devices`
 
-Rate limit: 1 per 5 s per token. Returns `PlaybackDevice[]` (Spotify Connect devices in Connect mode, an empty list in web mode).
+Rate limit: 1 per 5 s per token. Returns `PlaybackDevice[]`: your Spotify Connect devices, with the built-in engine marked `isEngine: true` (an empty list while signed out).
 
 ### `GET /api/v2/playlists`
 
@@ -211,7 +211,7 @@ HTTP errors are JSON with `statusCode`, `code`, `error` and `message`.
 | `AUTHORIZATION_TOO_MANY`                                                                                          | 503    | Too many approval windows are open                                          |
 | `INVALID_VOLUME`, `INVALID_SEEK_POSITION`, `INVALID_REPEAT_MODE`, `INVALID_QUEUE_INDEX`, `INVALID_CHANGE_REQUEST` | 400    | v1 argument errors                                                          |
 | `INVALID_COMMAND`                                                                                                 | 400    | v2 command did not validate                                                 |
-| `PLAYER_UNAVAILABLE`                                                                                              | 503    | No playback provider is active (for example, Connect mode while signed out) |
+| `PLAYER_UNAVAILABLE`                                                                                              | 503    | No playback provider is active (for example, while signed out) |
 | `PLAYER_TIME_OUT`                                                                                                 | 504    | The provider did not answer within 30 s                                     |
 | (rate limit)                                                                                                      | 429    | Too many requests                                                           |
 
