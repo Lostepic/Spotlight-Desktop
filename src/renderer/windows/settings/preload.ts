@@ -3,8 +3,9 @@
 
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import Store from "../../store-ipc/store";
-import { ConnectStatus, MemoryStoreSchema, SettingsSnapshot } from "~shared/store/schema";
+import type { AudioOutputList, ConnectStatus, HelpLinkId, MemoryStoreSchema, SettingsSnapshot } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
+import type { LastFmSignInResult } from "~shared/integrations/lastfm";
 import type { PlaybackDevice } from "~shared/playback";
 import { WindowsEventArguments } from "~shared/types";
 import MemoryStore from "../../store-ipc/memory-store";
@@ -34,13 +35,29 @@ const api = {
     return () => ipcRenderer.removeListener("companions:changed", listener);
   },
   setListenBrainzToken: (value: string | null): Promise<boolean> => ipcRenderer.invoke("listenBrainz:setToken", value),
+  /** Last.fm scrobbling (src/main/ipc/integrations-ipc.ts). Pass null to forget the API account. */
+  lastFm: {
+    setCredentials: (apiKey: string | null, apiSecret?: string): Promise<boolean> => ipcRenderer.invoke("lastFm:setCredentials", apiKey, apiSecret),
+    signIn: (): Promise<LastFmSignInResult> => ipcRenderer.invoke("lastFm:signIn"),
+    cancelSignIn: () => ipcRenderer.send("lastFm:cancelSignIn"),
+    signOut: (): Promise<boolean> => ipcRenderer.invoke("lastFm:signOut")
+  },
   /** Spotify account for Connect mode (src/main/ipc/connect-ipc.ts). */
   connect: {
     getStatus: (): Promise<ConnectStatus | null> => ipcRenderer.invoke("connect:getStatus"),
     signIn: (): Promise<boolean> => ipcRenderer.invoke("connect:signIn"),
+    cancelSignIn: (): Promise<boolean> => ipcRenderer.invoke("connect:cancelSignIn"),
     signOut: (): Promise<boolean> => ipcRenderer.invoke("connect:signOut")
   },
   listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices"),
+  /** Connect mode only: move playback to a Spotify Connect device. */
+  transferPlayback: (deviceId: string, play?: boolean): Promise<boolean> => ipcRenderer.invoke("settings:transferPlayback", deviceId, play),
+  openSpotifyApp: (): Promise<boolean> => ipcRenderer.invoke("settings:openSpotifyApp"),
+  getRedirectUri: (): Promise<string | null> => ipcRenderer.invoke("settings:getRedirectUri"),
+  copyRedirectUri: (): Promise<boolean> => ipcRenderer.invoke("settings:copyRedirectUri"),
+  openHelpLink: (id: HelpLinkId) => ipcRenderer.send("settings:openHelpLink", id),
+  /** Output devices as seen by the built-in web player (web mode only). */
+  listAudioOutputs: (): Promise<AudioOutputList> => ipcRenderer.invoke("audioOutput:list"),
   restartApplication: () => ipcRenderer.send("settingsWindow:restartapplication"),
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate"),
   minimizeWindow: () => ipcRenderer.send("settingsWindow:minimize"),

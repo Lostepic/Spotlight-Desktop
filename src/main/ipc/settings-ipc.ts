@@ -1,11 +1,15 @@
-import { app, ipcMain } from "electron";
+import { app, clipboard, ipcMain, shell } from "electron";
+import log from "electron-log";
 import path from "path";
 import { individualSettings, mergeSettings, settingsSnapshot, validateIndividualSetting } from "../settings-access";
 import { playerViewSettings } from "../music-access";
 import { listCompanions, revokeCompanion } from "../integrations/companion-server/api-shared/auth";
 import { listPluginManifests } from "../plugin-manifests";
 import type { AppContext } from "../app-context";
-import type { SettingsSnapshot } from "../../shared/store/schema";
+import { registerAudioOutput } from "../audio-output";
+import { parsePlayerCommand } from "../../shared/playback";
+import { DEFAULT_REDIRECT_URI } from "../spotify-api/pkce";
+import { SPOTIFY_DEVELOPER_DASHBOARD_URL, type HelpLinkId, type SettingsSnapshot } from "../../shared/store/schema";
 
 // OWNER: settings-audio agent. Settings window channels.
 //
@@ -17,6 +21,22 @@ import type { SettingsSnapshot } from "../../shared/store/schema";
 //   memoryStore:subscribe send    -> reply memoryStore:stateChanged
 //   companions:list / companions:revoke / companions:changed
 //   plugins:list
+//   settings:transferPlayback  invoke  (deviceId: string, play?: boolean) => boolean   Connect device picker
+//   settings:openSpotifyApp    invoke  () => boolean                                  opens the official app (spotify: URI)
+//   settings:openHelpLink      send    (id: HelpLinkId)                               fixed allow-list below, never a renderer URL
+//   settings:getRedirectUri    invoke  () => string                                   the loopback redirect URI to register (spotify-api/pkce.ts)
+//   settings:copyRedirectUri   invoke  () => boolean                                  copies that URI to the clipboard
+//   audioOutput:list           (src/main/audio-output.ts)
+
+/** The only pages the settings window can open in the browser. */
+export const helpLinks: Readonly<Record<HelpLinkId, string>> = {
+  spotifyDeveloperDashboard: SPOTIFY_DEVELOPER_DASHBOARD_URL,
+  spotifyAudioQuality: "https://support.spotify.com/article/audio-quality/",
+  equalizerApo: "https://sourceforge.net/projects/equalizerapo/",
+  lastFmApiAccount: "https://www.last.fm/api/account/create",
+  listenBrainzToken: "https://listenbrainz.org/settings/",
+  discordDeveloperPortal: "https://discord.com/developers/applications"
+};
 
 export function registerSettingsIpc(context: AppContext): void {
   const { store, memoryStore } = context;
@@ -76,6 +96,45 @@ export function registerSettingsIpc(context: AppContext): void {
     if (!context.senderIs(event, "settings") || !memoryStore.get("safeStorageAvailable") || typeof id !== "string") return false;
     return revokeCompanion(store, id);
   });
+
+  ipcMain.handle("settings:transferPlayback", async (event, deviceId: unknown, play?: unknown) => {
+    if (!context.senderIs(event, "settings") || context.playback.mode !== "connect") return false;
+    const command = parsePlayerCommand({ type: "transferToDevice", deviceId, ...(play === undefined ? {} : { play }) });
+    if (!command) return false;
+    try {
+      await context.playback.execute(command);
+      return true;
+    } catch {
+      log.warn("Could not transfer playback");
+      return false;
+    }
+  });
+
+  ipcMain.handle("settings:openSpotifyApp", async event => {
+    if (!context.senderIs(event, "settings")) return false;
+    try {
+      await shell.openExternal("spotify:");
+      return true;
+    } catch {
+      log.warn("Could not open the Spotify app");
+      return false;
+    }
+  });
+
+  ipcMain.on("settings:openHelpLink", (event, id: unknown) => {
+    if (!context.senderIs(event, "settings") || typeof id !== "string" || !Object.hasOwn(helpLinks, id)) return;
+    void shell.openExternal(helpLinks[id as HelpLinkId]).catch(() => log.warn("Could not open help link"));
+  });
+
+  ipcMain.handle("settings:getRedirectUri", event => (context.senderIs(event, "settings") ? DEFAULT_REDIRECT_URI : null));
+
+  ipcMain.handle("settings:copyRedirectUri", event => {
+    if (!context.senderIs(event, "settings")) return false;
+    clipboard.writeText(DEFAULT_REDIRECT_URI);
+    return true;
+  });
+
+  registerAudioOutput(context);
 
   ipcMain.handle("plugins:list", async event => {
     if (!context.senderIs(event, "settings")) return [];

@@ -1,28 +1,60 @@
 # Spotlight Desktop
 
-An independent, open-source desktop client for Spotify on Windows, macOS and Linux. Use the full desktop player at your desk, switch to a touch-friendly layout for a tablet or a small second screen, and control it from a Stream Deck.
+An independent, open-source desktop client for Spotify on Windows, macOS and Linux. Play at your desk, shrink it to a mini-player, put a touch-friendly layout on a small second screen such as an Echo Show 5, and control it all from a Stream Deck.
 
-**Spotlight Desktop is not affiliated with, endorsed by or sponsored by Spotify.** Spotify is a trademark of Spotify AB. You need your own Spotify account; Spotify Premium is required for full-quality playback and for remote control through Spotify Connect.
+**Spotlight Desktop is not affiliated with, endorsed by or sponsored by Spotify.** Spotify is a trademark of Spotify AB. You need your own Spotify account. Some features need Spotify Premium (see below).
 
-[User guide](docs/USER-GUIDE.md) · [Changelog](docs/CHANGELOG.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
+[User guide](docs/USER-GUIDE.md) · [Changelog](docs/CHANGELOG.md) · [Integrations](docs/INTEGRATIONS.md) · [Companion API](docs/COMPANION-API.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
 
-> Status: 0.1.0 is a foundation release for development. Playback providers are being built; expect missing features.
+> Status: 0.1.0 is the first development release. It has been checked in automated tests and a packaged startup run, but not yet in long-term everyday use. Expect rough edges, especially in the built-in web player, which depends on the layout of Spotify's web page.
 
-## What it does
+## Two ways to play
 
-- **Two ways to play.** *Web player mode* runs Spotify's own web player inside a Widevine-enabled Electron build, at the highest quality Spotify offers that player for your account. *Connect mode* remote-controls the official Spotify app or another Spotify Connect device through the Spotify Web API.
-- **Use a smaller screen.** Small Display mode gives you large playback controls, browsing and search, and a pageable Up Next queue, for example on an Echo Show 5 connected as a Windows display.
-- **Connect your desktop tools.** Pair a compatible Stream Deck connector through the local companion server, export now-playing data for OBS, or enable Discord Rich Presence, ListenBrainz or Last.fm scrobbling.
-- **Make it your own.** Themes, a compact mini-player, global shortcuts and custom CSS.
+You choose a playback mode in **Settings → Playback**. Both modes use the same window, mini-player, Small Display, shortcuts and integrations.
 
-What it will never do: download, decrypt or record streams; use unofficial playback libraries such as librespot; circumvent DRM; or block Spotify's ads.
+| | Built-in web player | Spotify Connect |
+| --- | --- | --- |
+| What plays the audio | Spotify's own web player (open.spotify.com), running inside Spotlight | The official Spotify app on this computer, or any Spotify Connect device (speaker, phone, console) |
+| Audio quality | Whatever Spotify serves its web player: up to about 256 kbps AAC with Premium, lower on Free | Whatever the playing device supports, including **lossless** in the official desktop app where your plan offers it |
+| Equalizer | No in-app EQ (see below) | System-wide EQ such as Equalizer APO applies to the official app |
+| Output device | Selectable in **Settings → Audio** | Chosen in the official app or device |
+| Account | Free or Premium | Premium, plus your own free Spotify developer app (a Client ID) |
+
+### The honest quality explanation
+
+Spotlight cannot make Spotify sound better than Spotify allows, and it does not try to:
+
+- The built-in mode plays exactly the stream Spotify's web player receives. That stream is protected with Widevine DRM, which is why the app uses the [castlabs Electron for Content Security](https://github.com/castlabs/electron-releases) build. Protected audio cannot be passed through an in-app equalizer or effects chain, so there is no in-app EQ in this mode.
+- For the best quality, use **Connect mode**. Spotlight then becomes a remote control for the official Spotify app, which keeps its own quality settings (including lossless) and works with system-wide EQ.
+
+What Spotlight will never do: use librespot or other unofficial playback libraries, download, decrypt or record streams, circumvent DRM, or block or skip Spotify's ads.
+
+## Features
+
+- **Desktop player** with four themes (Midnight, Graphite, Aurora, Daylight), optional colour tint from the album artwork, custom CSS for the web player, and interface scaling.
+- **Compact mini-player** with artwork, transport controls, like and seek.
+- **Small Display mode** for an Echo Show 5 connected as a Windows display through spacedesk, or any small touch screen: large Now Playing controls, Up Next with a paged queue, Browse (Home, Search, Library), a display picker, and landscape or portrait layouts.
+- **Stream Deck and other companions** through a local REST and Socket.IO server on `127.0.0.1:9873` with pairing. The v1 API is compatible with plugins written for YTM Desktop (change the port); v2 exposes Spotify-native state and commands. See [COMPANION-API.md](docs/COMPANION-API.md).
+- **Integrations**: Discord Rich Presence, ListenBrainz and Last.fm scrobbling, now-playing export (text, JSON and cover art) for OBS, and desktop notifications.
+- **Desktop conveniences**: global shortcuts, media keys and Windows media controls, tray icon, start with your computer, resume your session on launch, taskbar progress, and update plumbing.
+- **Connect extras**: device picker, a preferred device, automatic transfer when nothing is playing, and launching the official app when needed.
 
 ## Install
 
-There are no public builds yet. See [Development](docs/DEVELOPMENT.md) to build from source.
+There are no public builds yet. To build from source you need Node.js 24.22 or newer with Corepack:
+
+```sh
+corepack enable
+yarn install --immutable
+yarn start          # run in development
+yarn package        # unpacked app in out/
+yarn make --arch x64  # installer for this platform in out/make
+```
+
+Distributed builds should be VMP-signed with castlabs EVS so that Widevine playback works reliably. See [DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## License and credits
 
-The app source is open source under [GPL-3.0-only](LICENSE). It is derived from the YTM Desktop / YouTube Music Desktop App project and its contributors.
+Spotlight Desktop is free software under [GPL-3.0-only](LICENSE). It is based on [YTM Desktop](https://github.com/ytmdesktop/ytmdesktop) (YouTube Music Desktop App) and owes its desktop shell, companion server, Small Display work and much more to that project and its contributors.
 
-This is not an official Spotify, Amazon, spacedesk or Elgato product. Spotify's service, software and content are not licensed by this repository.
+This is not an official Spotify, Amazon, spacedesk, Elgato, Discord or Last.fm product. Spotify's service, software and content are not licensed by this repository.

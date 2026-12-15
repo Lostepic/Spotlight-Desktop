@@ -36,8 +36,64 @@ renderer ──playback:execute──▶ PlaybackManager ──execute()──�
 - **Store**: `src/main/player-state-store/index.ts` holds one frozen `PlayerSnapshot`: `getState()`, `update(partial)` (sets `progressUpdatedAt` when `progressMs` is given), `reset(provider)`, `addEventListener(fn)` / `removeEventListener(fn)`. Only the `PlaybackManager` writes to it.
 - **Provider contract**: `src/main/playback/provider.ts`: `PlaybackProvider { id; usesPlayerView; start(); stop(); execute(command); on/off("snapshot"); search?(query); browse?(page); listDevices?(); listPlaylists?(); playerViewChanged?() }`. Extend `BasePlaybackProvider` and call `this.emitSnapshot(partial)`. The `PlaybackProviderContext` gives `store`, `memoryStore`, `getPlayerView()`, `isPlayerViewSender(event)`.
 - **Manager**: `src/main/playback/index.ts` (`PlaybackManager`). Follows setting `playback.mode`, stops the old provider, resets the store, starts the new one, sets memory key `playbackMode` and emits `providerChanged` (the shell then creates or disposes the player view). It normalises `volumeUp`/`volumeDown` to `setVolume` (step from `shortcuts.volumeDelta`) and `cycleRepeat` to `setRepeat` before calling the provider. Optional capabilities default to `null` / `[]`.
-- **Web player provider** (`src/main/playback/web-player-provider.ts`, stub): talks to `src/renderer/spotifyview/preload.ts`. Reserved channels: `playerView:execute` (main → view, `PlayerCommand`), `playerView:snapshot` (view → main, `Partial<PlayerSnapshot>`; register in `start()`, check `isPlayerViewSender`). Audio output device: setting `playback.audioOutputDeviceId`, applied in the view with `setSinkId` (no Web Audio processing of Widevine audio).
-- **Connect provider** (`src/main/playback/connect-provider.ts`, stub): Spotify Web API with Authorization Code + PKCE, loopback redirect on `127.0.0.1`, the user's own `connect.clientId`, refresh token in `connect.refreshToken` (safeStorage). API client in `src/main/spotify-api/**`. Publishes memory key `connectStatus` (`ConnectStatus`).
+- **Web player provider** (`src/main/playback/web-player-provider.ts`): talks to `src/renderer/spotifyview/preload.ts`, which reads `navigator.mediaSession`, a main-world hook (`scripts/page-hook.script.js`, CustomEvents with a random token) and the DOM (`selectors.ts`, ordered fallbacks; misses are logged once a minute as "Web player: no element matched selector set"). Channels (types in `src/renderer/spotifyview/protocol.ts`): `playerView:execute` (main → view, `PlayerCommand`), `playerView:snapshot` / `playerView:status` / `playerView:selectorMiss` (view → main), `playerView:request` / `playerView:response` (queue, output devices), `playerView:navigate`, `playerView:inputRequest` (allow-listed trusted shortcuts sent with `sendInputEvent`). All are registered in `start()`, removed in `stop()`, sender-checked with `isPlayerViewSender`, and every value is re-validated in main. Search and browse navigate the web player instead of returning data. Audio output device: setting `playback.audioOutputDeviceId`, applied by `src/main/audio-output.ts` (settings-audio) with `HTMLMediaElement.setSinkId` (no Web Audio processing of Widevine audio). Device IDs are salted per origin and partition, so they are listed and applied inside the player view: audio-output runs short scripts in its own isolated world (id 1873, never the page's main world) that enumerate `audiooutput` devices and switch every media element in the document (plus a capture `play`/`loadedmetadata` listener). It also sends `playerView:setAudioOutput` (`deviceId: string`, `""` = system default) to the view on every load and change; the spotifyview preload should apply it to any media element the page keeps outside the document. Device labels need the view's session to allow device enumeration with labels (web-session); without labels the list falls back to "Output device N".
+- **Connect provider** (`src/main/playback/connect-provider.ts`): Spotify Web API with Authorization Code + PKCE, loopback redirect on `127.0.0.1`, the user's own `connect.clientId`, refresh token in `connect.refreshToken` (safeStorage). API client in `src/main/spotify-api/**`. Publishes memory key `connectStatus` (`ConnectStatus`). See [Connect](#connect).
+
+## Connect
+
+Connect mode controls the official Spotify app (or any Spotify Connect device) through the Spotify Web API. Spotlight plays no audio in this mode, so the official app keeps its own quality (up to lossless) and system-wide EQ (e.g. Equalizer APO) applies. No librespot, no streaming scope.
+
+### Setting up a Spotify developer app (user steps)
+
+1. Open https://developer.spotify.com/dashboard, sign in and choose **Create app**. Any name/description; tick **Web API**.
+2. Add the redirect URI **`http://127.0.0.1:4381/callback`** exactly. Spotify does not accept `localhost`; loopback redirects must use `127.0.0.1` (or `[::1]`) with an explicit port. (PKCE requests may use another loopback port with the same path, which Spotlight falls back to when 4381 is busy.)
+3. Copy the **Client ID** into Settings → Connect (`connect.clientId`). There is no client secret: PKCE never needs one.
+4. New apps start on the **Personal** tier (formerly Development Mode): the app owner needs Spotify Premium and only up to 5 users added under **User Management** can sign in. Add your own account there if sign-in returns 403.
+5. Press **Sign in** in Settings; the default browser opens accounts.spotify.com and returns to the loopback listener.
+
+Scopes: `user-read-playback-state user-modify-playback-state user-read-currently-playing user-library-read user-library-modify playlist-read-private user-read-recently-played user-top-read`.
+
+### Endpoints used (all available to new Personal-tier apps, checked against the 2024-2026 changelogs)
+
+- Player: `GET /me/player` (`additional_types=track,episode`), `GET /me/player/queue`, `GET /me/player/devices`, `PUT /me/player` (transfer), `PUT /me/player/play|pause|seek|volume|shuffle|repeat`, `POST /me/player/next|previous`, `GET /me/player/recently-played`.
+- Library: `GET /me/library/contains`, `PUT /me/library`, `DELETE /me/library` (February 2026 replacements for `/me/tracks/contains`, `PUT/DELETE /me/tracks`; max 40 URIs), `GET /me/playlists`, `GET /me/albums`.
+- Personalisation: `GET /me/top/tracks`, `GET /me/top/artists`. `GET /me` for the display name (Personal-tier apps no longer get `product`/`country`/`email`).
+- Search: `GET /search`, `limit` capped at 10 per type (February 2026).
+- Not used (restricted or removed for new apps): recommendations, related artists, audio features/analysis, featured/category playlists, `/browse/*`, artist top tracks, `/me/tracks/contains`, playlist `/tracks` paths (renamed to `/items`).
+
+### Modules (`src/main/spotify-api/`)
+
+| File | Purpose |
+| --- | --- |
+| `pkce.ts` | Pure: verifier/challenge (S256), state, `buildAuthorizeUrl`, `parseCallback`, `SPOTIFY_SCOPES`, `DEFAULT_REDIRECT_URI` (`http://127.0.0.1:4381/callback`), `isValidClientId` |
+| `tokens.ts` | Pure + fetch: `exchangeCode`, `refreshAccessToken`, `parseTokenResponse` (keeps the old refresh token when Spotify does not rotate it), `needsRefresh`/`refreshDelay` (refresh 60 s before expiry), `refreshRetryDelay` (5 s doubling, max 5 min) |
+| `loopback.ts` | One-shot HTTP listener bound to `127.0.0.1` only; accepts only `GET /callback` with the matching `state`; forged/unrelated requests do not end the sign-in; closes after the callback or 5 min |
+| `client.ts` | `SpotifyApiClient`: typed endpoints; on 401 forces one token refresh and retries; on 429 waits `Retry-After` (≤10 s, otherwise throws `RATE_LIMITED` with `retryAfterMs`); GETs retry once on 5xx/network errors |
+| `errors.ts` | `SpotifyApiError { code, status, reason, retryAfterMs }`, `mapApiError`, `describeError` (user-facing text). Codes: `NO_ACTIVE_DEVICE`, `PREMIUM_REQUIRED`, `UNAUTHORIZED`, `FORBIDDEN`, `RESTRICTED`, `NOT_FOUND`, `RATE_LIMITED`, `QUOTA_EXCEEDED`, `SERVER_ERROR`, `NETWORK`, `UNKNOWN` |
+| `mapping.ts` | Pure API → shared model: `mapPlaybackState`, `mapTrack`, `mapQueue`, `mapDevice`, `mapSearch`, media items, `estimateProgress`, `progressDrifted`, `likedSongsItem` (`spotify:user:<id>:collection`) |
+| `account.ts` | `SpotifyAccount` (one per app, `getSpotifyAccount(deps)`): sign-in, sign-out, token refresh timer, refresh token in `connect.refreshToken` (safeStorage hex), profile, memory key `connectStatus`. Changing `connect.clientId` signs out. A rejected refresh token (`invalid_grant`) signs out with a message |
+| `index.ts` | Re-exports plus the functions below |
+
+### Main-side API for other areas
+
+All take `deps = { store, memoryStore }` (the app singletons) and work in either playback mode:
+
+- `getConnectStatus(deps): ConnectStatus`
+- `signInToSpotify(deps): Promise<boolean>`: opens the browser, resolves when finished. Never throws.
+- `cancelSpotifySignIn(deps)`, `signOutOfSpotify(deps): boolean`
+- `listSpotifyDevices(deps): Promise<PlaybackDevice[]>`, `transferSpotifyPlayback(deps, deviceId, play?)`
+- `getSpotifyAccount(deps)` for anything else (`.api` is the typed client, `.on("status" | "signedIn" | "signedOut")`).
+
+`ConnectStatus` (`src/shared/store/schema.ts`): `state` `signedOut | signingIn | signedIn | error`, `displayName?`, `product?` (usually absent for Personal-tier apps), `message?` (user-facing), `issue?` while signed in: `noActiveDevice | launchingApp | premiumRequired | forbidden | rateLimited | quotaExceeded`. The UI should show `message` when `issue` is set (e.g. a "Pick a device" button for `noActiveDevice`).
+
+### ConnectProvider behaviour
+
+- Polls `GET /me/player`: 1 s while playing (or just after the track's end), 5 s paused, 5/10/20/30 s backoff while nothing plays or on errors, and waits out 429s. Progress is interpolated locally: progress is only republished when the track/state changes or the sample drifts > 1.5 s, and only changed fields are emitted.
+- Queue (`GET /me/player/queue`, current item at index 0) on track change and every 30 s while playing; `setQueueWatched(true)` (called through `PlaybackManager.setQueueWatched` when Small Display Up Next opens) raises that to 5 s. Liked status via `GET /me/library/contains` on track change.
+- Commands: every `PlayerCommand`. `mute`/`unmute` set device volume to 0 and restore it. `toggleLike` uses `PUT/DELETE /me/library`. `playQueueIndex` plays the current context with an offset when the item belongs to it, otherwise skips forward (≤ 20) or plays the URI. `playUri` plays contexts as contexts and tracks inside `contextUri` with an offset. `transferToDevice` also stores `connect.preferredDeviceId`.
+- No active device: if `connect.autoTransfer` (default true) a command transfers to `preferredDeviceId` → active → a Computer → any unrestricted device and retries (play endpoints target the device directly). If there is no device at all, play-type commands launch the official app (`shell.openExternal("spotify:")`) and transfer once it registers (up to 30 s). At start, with nothing playing, it transfers (autoTransfer) or launches the app (`connect.launchOfficialApp`, default false).
+- Search: tracks, artists, albums, playlists (10 each). Browse: `home` = recently played, on repeat (top tracks short term), top artists, your playlists; `explore` = top artists (recent), top songs 6 months, all-time favourites (Spotify's browse endpoints are unavailable to new apps); `library` = Liked Songs + playlists, saved albums. Signed out returns an empty result whose title asks the user to sign in.
+- `audioQuality` is "Set by the Spotify app (up to lossless)".
 
 ## IPC channels
 
@@ -47,11 +103,13 @@ Registered in `application.ts` (foundation) and `src/main/ipc/*.ts` (one module 
 | --- | --- |
 | `application.ts` | `mainWindow:minimize/maximize/restore/close/requestWindowState`, push `mainWindow:stateChanged`; `settingsWindow:open/minimize/maximize/restore/close/restartapplication`, push `settingsWindow:stateChanged`; `playerView:loaded`, `playerView:switchFocus` (`"main" \| "player"`), `playerView:navigateDefault`, `playerView:recreate`, `playerView:openCurrentSongInBrowser`, push to view `playerView:navigationStateChanged`; `app:getVersion`, `app:openRepository`, `app:openReleases`, `app:checkForUpdates`, `app:restartApplicationForUpdate` |
 | `ipc/playback-ipc.ts` | `playback:execute` (send, main), `playback:getState`, `playback:search` (≤200 chars), `playback:browse`, `playback:listDevices`, push `playback:state` |
-| `ipc/settings-ipc.ts` | `settings:get`, `settings:set` (individual keys only), `settings:setMany`, push `settings:stateChanged`; `memoryStore:subscribe`, `memoryStore:set` (only `companionServerAuthWindowEnabled`), push `memoryStore:stateChanged`; `companions:list`, `companions:revoke`, push `companions:changed`; `plugins:list` |
-| `ipc/connect-ipc.ts` | `connect:getStatus`, `connect:signIn`, `connect:signOut` |
-| `ipc/integrations-ipc.ts` | `listenBrainz:setToken`; Last.fm channels go here |
+| `ipc/settings-ipc.ts` | `settings:get`, `settings:set` (individual keys only), `settings:setMany`, push `settings:stateChanged`; `memoryStore:subscribe`, `memoryStore:set` (only `companionServerAuthWindowEnabled`), push `memoryStore:stateChanged`; `companions:list`, `companions:revoke`, push `companions:changed`; `plugins:list`; `settings:transferPlayback` (connect mode, via `PlaybackManager.execute({type: "transferToDevice"})`), `settings:openSpotifyApp` (`spotify:`), `settings:openHelpLink` (fixed `HelpLinkId` allow-list), `settings:getRedirectUri` / `settings:copyRedirectUri` (`DEFAULT_REDIRECT_URI` from `spotify-api/pkce.ts`) |
+| `audio-output.ts` (registered by settings-ipc) | `audioOutput:list` (settings → `AudioOutputList`); listens to `playerView:loaded`; sends `playerView:setAudioOutput` to the view |
+| `ipc/connect-ipc.ts` | `connect:getStatus`, `connect:signIn` (resolves when the browser sign-in finishes), `connect:cancelSignIn`, `connect:signOut` |
+| `ipc/integrations-ipc.ts` | `listenBrainz:setToken`, `lastFm:setCredentials`, `lastFm:signIn`, `lastFm:cancelSignIn` (send), `lastFm:signOut`; see `docs/INTEGRATIONS.md` |
+| `small-display.ts` (appearance) | `appearance:chooseTheme` (native theme menu), `appearance:setCompact(boolean)` (main window only); themes are defined in `src/shared/themes.ts` and `src/assets/themes.css` |
 | `small-display.ts` (`SmallDisplayController.register`) | `smallDisplay:getPresentation/getState/setMode/browse/browsePage/search/back/fullscreen/chooseDisplay/watchQueue/playQueueItem/command`, push `smallDisplay:state`, `smallDisplay:queue`, `smallDisplay:presentation`, `smallDisplay:browseResult` |
-| companion server | `companionAuthorization:*` (approval window) |
+| companion server | `companionAuthorization:*` (approval window); HTTP/Socket.IO API in `docs/COMPANION-API.md` |
 
 Add a channel by adding it to the owning module and preload; do not add `ipcMain` handlers to `application.ts` unless you own the foundation.
 
@@ -60,13 +118,13 @@ Add a channel by adding it to the owning module and preload; do not add `ipcMain
 Schema and defaults: `src/shared/store/schema.ts` (`StoreSchema`, `SettingsSnapshot`, `MemoryStoreSchema`) and `defaultSettings` in `application.ts`. Fresh schema, `metadata.version` 1, no migrations from YTM Desktop.
 
 - `playback`: `mode` (`"web" | "connect"`), `continueWhereYouLeftOff`, `continueWhereYouLeftOffPaused`, `enableSpeakerFill`, `progressInTaskbar`, `audioOutputDeviceId`
-- `connect`: `clientId`, `refreshToken` (encrypted, never sent to renderers), `preferredDeviceId`
-- `integrations`: companion server, Discord, `nowPlayingExportEnabled`, `listenBrainzEnabled`/`listenBrainzToken`, `lastFmEnabled`/`lastFmSessionKey` (encrypted)/`lastFmUsername`, plugin manager, `localTelemetryEnabled`
-- `appearance`: `customCSSEnabled`, `customCSSPath`, `zoom`, `trayIconStyle`, `themePreset`, `compactMode`, `smallDisplayMode`
+- `connect`: `clientId`, `refreshToken` (encrypted, never sent to renderers), `preferredDeviceId`, `autoTransfer` (connect provider: when nothing is active, play on `preferredDeviceId` or this computer's app), `launchOfficialApp` (connect provider: open `spotify:` when no device is available)
+- `integrations`: companion server, Discord (`discordClientId` optional override), `nowPlayingExportEnabled`, `listenBrainzEnabled`/`listenBrainzToken`, `lastFmEnabled`/`lastFmSessionKey` (encrypted)/`lastFmUsername`/`lastFmApiKey`/`lastFmApiSecret` (encrypted), `connectMediaKeysEnabled`, plugin manager, `localTelemetryEnabled`
+- `appearance`: `customCSSEnabled`, `customCSSPath`, `zoom`, `trayIconStyle`, `themePreset` (the theme), `compactMode`, `smallDisplayMode`, `artworkTint` (ui: tint main window / mini-player / Small Display from artwork)
 - `shortcuts`: `playPause`, `next`, `previous`, `toggleLike`, `volumeUp`, `volumeDown`, `volumeDelta`, `shuffle`, `repeat`, `navigateBack`, `navigateForward`
 - `state`: `lastUrl`, `lastTrackUri`, `lastContextUri`, `lastProgressMs`, `windowBounds`, `windowMaximized`
 
-`src/main/settings-access.ts` decides what renderers see and may write: `settingsSnapshot()` strips secrets and adds `hasRefreshToken`, `hasListenBrainzToken`, `hasLastFmSession`; `individualSettings` / `validateIndividualSetting()` cover `settings:set`; `mergeSettings()` validates `settings:setMany` (e.g. `playback.mode`, `connect.clientId`). The player view only receives `playerViewSettings()` from `music-access.ts`.
+`src/main/settings-access.ts` decides what renderers see and may write: `settingsSnapshot()` strips secrets and adds `hasRefreshToken`, `hasListenBrainzToken`, `hasLastFmSession`, `hasLastFmApiSecret`; `individualSettings` / `validateIndividualSetting()` cover `settings:set`; `mergeSettings()` validates `settings:setMany` (e.g. `playback.mode`, `connect.clientId`, `integrations.discordClientId`); numbers are only accepted for keys listed in `integerRanges` (zoom, tray icon style, theme preset, Discord headline, volume step) and must be integers in range, so add a range there when adding a numeric setting. The player view only receives `playerViewSettings()` from `music-access.ts`.
 
 ## Ownership
 
@@ -83,4 +141,4 @@ Changes outside your area should be small, additive and listed in your hand-off.
 
 ## Tests
 
-`yarn test:unit` (Node, no build): `tests/maintenance.cjs` (navigation, settings, store, commands, manager, small display, scrobbling, shortcuts), `tests/discord.cjs`, `tests/dependencies.cjs` (companion server; installer adapter needs Node 24), `tests/exports.cjs`. `yarn test:built` and `yarn test:ui` need `yarn package`.
+`yarn test:unit` (Node, no build): `tests/maintenance.cjs` (navigation, settings, store, commands, manager, small display, scrobbling, shortcuts), `tests/discord.cjs`, `tests/dependencies.cjs` (companion server; installer adapter needs Node 24), `tests/exports.cjs`, `tests/integrations.cjs`, `tests/spotify-api.cjs` (PKCE, tokens, client retry/429/401, error mapping, snapshot mapping, loopback receiver, ConnectProvider with a fake account). `yarn test:built` (bundles, Settings, Small Display) and `yarn test:ui` need `yarn package`; `yarn test:windows-startup` launches the packaged app with a temporary profile.

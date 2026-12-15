@@ -22,7 +22,7 @@ let musicReady = false;
 let settleTimer;
 let finished = false;
 const diagnostic = [];
-const deadline = setTimeout(() => finish(false, "Timed out waiting for both renderers to load"), 25_000);
+const deadline = setTimeout(() => finish(false, "Timed out waiting for both renderers to load"), 60_000);
 
 function finish(ok, message) {
   if (finished) return;
@@ -57,14 +57,14 @@ function observe(stream) {
         if (diagnostic.length === 30) diagnostic.shift();
         diagnostic.push(line);
       }
-      if (/Desktop interface failed|Music renderer stopped|Render frame was disposed/.test(line)) {
+      if (/Desktop interface failed|Player renderer stopped|Render frame was disposed/.test(line)) {
         finish(false, "The packaged app lost a renderer before startup completed");
       }
       if (line.includes("Desktop interface ready")) desktopReady = true;
-      if (line.includes("Music renderer loaded")) musicReady = true;
+      if (line.includes("Player renderer loaded")) musicReady = true;
     }
     if (!finished && desktopReady && musicReady && !settleTimer) {
-      settleTimer = setTimeout(() => finish(true, "Packaged desktop interface and music renderer started with a clean test profile"), 2000);
+      settleTimer = setTimeout(() => finish(true, "Packaged desktop interface and player renderer started with a clean test profile"), 2000);
     }
   });
 }

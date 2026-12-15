@@ -7,8 +7,20 @@ import {
   type SmallDisplayBrowsePage,
   type SmallDisplayPlayer
 } from "~shared/small-display";
+import type { BrowseResult, MediaItem } from "~shared/playback";
+import MediaResults from "./MediaResults.vue";
 
-const props = defineProps<{ player: SmallDisplayPlayer; fullscreen: boolean; theme: number }>();
+// Web mode: the Spotify web player view is laid out between the search bar and the tabs by the
+// main process. Connect mode: there is no view, so provider results are rendered here.
+
+const props = defineProps<{
+  player: SmallDisplayPlayer;
+  fullscreen: boolean;
+  /** Connect mode data, null while nothing has been requested. */
+  result?: BrowseResult;
+  loading?: boolean;
+  page?: SmallDisplayBrowsePage | "search" | null;
+}>();
 const emit = defineEmits<{
   back: [];
   search: [query: string];
@@ -16,13 +28,15 @@ const emit = defineEmits<{
   player: [];
   toggle: [];
   fullscreen: [];
+  play: [item: MediaItem];
 }>();
 const query = defineModel<string>("query", { required: true });
 const field = ref<HTMLInputElement | null>(null);
+const connect = computed(() => props.player.provider === "connect");
 const currentTitle = computed(() => (props.player.ready ? props.player.title : "Now playing"));
 const tabs: { label: string; icon: string; page: SmallDisplayBrowsePage }[] = [
   { label: "Home", icon: "home", page: "home" },
-  { label: "Explore", icon: "explore", page: "explore" },
+  { label: "Search", icon: "search", page: "explore" },
   { label: "Library", icon: "library_music", page: "library" }
 ];
 function submitSearch() {
@@ -31,10 +45,14 @@ function submitSearch() {
   emit("search", term);
   field.value?.blur();
 }
+function openTab(page: SmallDisplayBrowsePage) {
+  emit("page", page);
+  if (page === "explore") field.value?.focus();
+}
 </script>
 
 <template>
-  <div class="browse-shell" :data-theme="theme">
+  <div class="browse-shell" :class="{ connect }">
     <header class="search-bar" :style="{ height: SMALL_DISPLAY_SEARCH_HEIGHT + 'px' }">
       <button type="button" class="utility" aria-label="Back in Browse" @click="emit('back')">
         <span class="material-symbols-outlined" aria-hidden="true">arrow_back</span>
@@ -59,8 +77,24 @@ function submitSearch() {
         <span class="material-symbols-outlined" aria-hidden="true">{{ fullscreen ? "fullscreen_exit" : "fullscreen" }}</span>
       </button>
     </header>
+    <MediaResults
+      v-if="connect"
+      class="browse-results"
+      touch
+      :title="result?.title"
+      :sections="result?.sections ?? []"
+      :loading="loading"
+      empty-text="Search, or pick Home or Library below."
+      @play="emit('play', $event)"
+    />
     <nav class="browse-toolbar" aria-label="Small display navigation" :style="{ height: SMALL_DISPLAY_TABS_HEIGHT + 'px' }">
-      <button v-for="tab in tabs" :key="tab.page" :aria-label="tab.label" @click="emit('page', tab.page)">
+      <button
+        v-for="tab in tabs"
+        :key="tab.page"
+        :aria-label="tab.label"
+        :aria-current="connect && page === tab.page ? 'page' : undefined"
+        @click="openTab(tab.page)"
+      >
         <span class="material-symbols-outlined" aria-hidden="true">{{ tab.icon }}</span><span>{{ tab.label }}</span>
       </button>
       <button class="now-tab" aria-label="Now playing" :title="currentTitle" @click="emit('player')">
@@ -75,24 +109,19 @@ function submitSearch() {
 
 <style scoped>
 .browse-shell {
-  --accent: #ff8393;
-  --panel: #17151e;
+  --panel: var(--bg-elevated);
   height: 100%;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  color: #faf8fc;
+  color: var(--text);
 }
-.browse-shell[data-theme="1"] {
-  --panel: #080808;
+.browse-shell.connect {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 50%, var(--bg)), var(--bg) 220px);
 }
-.browse-shell[data-theme="2"] {
-  --accent: #83d5ff;
-  --panel: #10202a;
-}
-.browse-shell[data-theme="3"] {
-  --accent: #c5a2ff;
-  --panel: #1c1727;
+.browse-results {
+  flex: 1;
+  min-height: 0;
 }
 .search-bar,
 .browse-toolbar {
@@ -102,19 +131,19 @@ function submitSearch() {
   gap: 6px;
   padding: 0 clamp(6px, 2vw, 16px);
   background: var(--panel);
-  border-block-end: 1px solid #ffffff12;
+  border-block-end: 1px solid var(--border);
 }
 .browse-toolbar {
   border-block-end: 0;
-  border-block-start: 1px solid #ffffff12;
+  border-block-start: 1px solid var(--border);
 }
 form {
   flex: 1;
   min-width: 0;
   display: flex;
-  border: 1px solid #ffffff1c;
+  border: 1px solid var(--border-strong);
   border-radius: 25px;
-  background: #ffffff0b;
+  background: var(--surface);
 }
 form:focus-within {
   border-color: var(--accent);
@@ -132,7 +161,7 @@ input {
   font-size: 15px;
 }
 input::placeholder {
-  color: #bcb4c6;
+  color: var(--text-faint);
 }
 button {
   display: grid;
@@ -149,7 +178,7 @@ button {
   touch-action: manipulation;
 }
 button:not(:disabled):hover {
-  background: #ffffff12;
+  background: var(--surface-hover);
 }
 button:focus-visible {
   outline: 2px solid var(--accent);
@@ -158,6 +187,9 @@ button:focus-visible {
 button:disabled {
   opacity: 0.42;
   cursor: default;
+}
+button[aria-current="page"] {
+  color: var(--accent);
 }
 .search-submit {
   border-radius: 50%;
@@ -174,6 +206,6 @@ button:disabled {
 }
 .browse-play {
   border-radius: 50%;
-  background: #ffffff0d;
+  background: var(--surface);
 }
 </style>

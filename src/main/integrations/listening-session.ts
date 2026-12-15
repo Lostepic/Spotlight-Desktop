@@ -44,3 +44,12 @@ export class ListeningSession {
     this.wasPlaying = playing;
   }
 }
+
+/**
+ * Standard scrobbling rule (Last.fm and ListenBrainz): the track is longer than 30 seconds and has been
+ * listened to for half its length or four minutes, whichever comes first. Seconds.
+ */
+export function scrobbleThresholdReached(durationSeconds: number, listenedSeconds: number): boolean {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 30) return false;
+  return listenedSeconds >= Math.min(durationSeconds / 2, 240);
+}

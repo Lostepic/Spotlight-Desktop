@@ -2867,9 +2867,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"glob@workspace:config/glob-compat, ytmd-packaging-glob-compat@workspace:config/glob-compat":
+"glob@workspace:config/glob-compat, spotlight-packaging-glob-compat@workspace:config/glob-compat":
   version: 0.0.0-use.local
-  resolution: "ytmd-packaging-glob-compat@workspace:config/glob-compat"
+  resolution: "spotlight-packaging-glob-compat@workspace:config/glob-compat"
   dependencies:
     glob-modern: "npm:glob@^14.0.9"
   languageName: unknown
@@ -4262,6 +4262,12 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"spotlight-installer-temp@workspace:config/installer-temp, temp@workspace:config/installer-temp":
+  version: 0.0.0-use.local
+  resolution: "spotlight-installer-temp@workspace:config/installer-temp"
+  languageName: unknown
+  linkType: soft
+
 "stable-hash-x@npm:^0.2.0":
   version: 0.2.0
   resolution: "stable-hash-x@npm:0.2.0"
@@ -4353,12 +4359,6 @@ __metadata:
   checksum: 10c0/58a86ff76dc84a473b10fda1b42e1c52cf7813e48740ae864fe0468946f02cdab782a6cd1915d421b3a1ab23b3248bf62915ebcf22a843d50c17a8c4f117aa66
   languageName: node
   linkType: hard
-
-"temp@workspace:config/installer-temp, ytmd-installer-temp@workspace:config/installer-temp":
-  version: 0.0.0-use.local
-  resolution: "ytmd-installer-temp@workspace:config/installer-temp"
-  languageName: unknown
-  linkType: soft
 
 "terminal-size@npm:^4.0.1":
   version: 4.0.1

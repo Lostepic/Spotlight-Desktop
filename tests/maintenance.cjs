@@ -119,6 +119,30 @@ function state(progress, overrides = {}) {
   assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", { id: 1 }), undefined);
   assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a.b": ["player.read"] })["a.b"][0], "player.read");
   assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a b": [1] }), undefined);
+  const ranged = { ...current, appearance: { zoom: 100, themePreset: 0, artworkTint: true }, shortcuts: { volumeDelta: 10, playPause: "" } };
+  const rangeChange = mergeSettings(ranged, ranged, {
+    appearance: { zoom: 5000, themePreset: 2, artworkTint: false },
+    shortcuts: { volumeDelta: 1.5, playPause: "x".repeat(300) }
+  });
+  assert.deepEqual({ ...rangeChange.appearance }, { zoom: 100, themePreset: 2, artworkTint: false });
+  assert.deepEqual({ ...rangeChange.shortcuts }, { volumeDelta: 10, playPause: "" });
+  const { sanitizeAudioOutputs, sinkIdFor } = await load("audio-output.ts");
+  const outputs = sanitizeAudioOutputs([
+    { deviceId: "default", label: "Default" },
+    { deviceId: "a".repeat(64), label: "  Speakers   (Realtek) " },
+    { deviceId: "a".repeat(64), label: "duplicate" },
+    { deviceId: "bad id!", label: "x" },
+    { deviceId: "communications", label: "" },
+    null
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(outputs)), [
+    { deviceId: "a".repeat(64), label: "Speakers (Realtek)" },
+    { deviceId: "communications", label: "Communications device" }
+  ]);
+  assert.equal(sinkIdFor(null), "");
+  assert.equal(sinkIdFor("x\"y"), "");
+  assert.equal(sinkIdFor("b".repeat(64)), "b".repeat(64));
+  console.log("PASS: Settings ranges are enforced and audio outputs from the player view are sanitised");
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
   console.log("PASS: strict navigation, external links and limited player settings");
 
@@ -471,7 +495,7 @@ function state(progress, overrides = {}) {
     const callbacks = new Map(), failures = new Map(), sent = [];
     const context = {
       store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} }, isPlayerPage: url => url.startsWith("https://open.spotify.com/"),
-      playerView: null, runCommand: command => sent.push(command.type),
+      playerView: null, runCommand: command => sent.push(command.type), mediaKeys: { sync() {} },
       globalShortcut: {
         unregisterAll: () => callbacks.clear(),
         register(key, callback) {

@@ -46,6 +46,11 @@ const api = {
     onPresentation: (callback: (value: SmallDisplayPresentation) => void) => subscribe("smallDisplay:presentation", callback),
     onState: (callback: (value: SmallDisplayPlayer) => void) => subscribe("smallDisplay:state", callback)
   },
+  /** Main-window appearance (handled in src/main/small-display.ts). */
+  appearance: {
+    chooseTheme: () => ipcRenderer.send("appearance:chooseTheme"),
+    setCompact: (compact: boolean) => ipcRenderer.send("appearance:setCompact", compact)
+  },
   minimizeWindow: () => ipcRenderer.send("mainWindow:minimize"),
   maximizeWindow: () => ipcRenderer.send("mainWindow:maximize"),
   restoreWindow: () => ipcRenderer.send("mainWindow:restore"),

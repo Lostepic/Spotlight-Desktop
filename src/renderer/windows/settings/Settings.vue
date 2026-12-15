@@ -3,8 +3,9 @@ import { computed, nextTick, ref, watch } from "vue";
 import { useMemoryState } from "../../memory-state";
 import KeybindInput from "../../components/KeybindInput.vue";
 import AppSetting from "../../components/AppSetting.vue";
-import { ThemePreset, TrayIconStyle } from "~shared/store/schema";
+import { ThemePreset, TrayIconStyle, type AudioOutputDevice, type HelpLinkId } from "~shared/store/schema";
 import type { CompanionSummary } from "~shared/integrations/companion-server/types";
+import type { PlaybackDevice } from "~shared/playback";
 import logo from "~assets/icons/spotlight.png";
 
 declare const SPOTLIGHT_GIT_COMMIT_HASH: string;
@@ -15,6 +16,7 @@ const appBranch = SPOTLIGHT_GIT_BRANCH;
 
 const isDarwin = window.spotlight.isDarwin;
 const isLinux = window.spotlight.isLinux;
+const isWindows = window.spotlight.isWindows;
 const store = window.spotlight.store;
 const memory = useMemoryState();
 const safeStorageAvailable = computed(() => memory.safeStorageAvailable ?? false);
@@ -39,15 +41,40 @@ const [appVersion, general, appearance, playback, connect, integrations, shortcu
   store.get("shortcuts")
 ]);
 
-const currentTab = ref(1);
+enum Tab {
+  General = 1,
+  Appearance = 2,
+  Playback = 3,
+  Connect = 4,
+  Audio = 5,
+  Integrations = 6,
+  Shortcuts = 7,
+  About = 99
+}
+
+const tabs: Array<{ id: Tab; label: string; icon: string }> = [
+  { id: Tab.General, label: "General", icon: "settings_applications" },
+  { id: Tab.Appearance, label: "Appearance", icon: "brush" },
+  { id: Tab.Playback, label: "Playback", icon: "music_note" },
+  { id: Tab.Connect, label: "Spotify Connect", icon: "cast" },
+  { id: Tab.Audio, label: "Audio", icon: "speaker" },
+  { id: Tab.Integrations, label: "Integrations", icon: "wifi_tethering" },
+  { id: Tab.Shortcuts, label: "Shortcuts", icon: "keyboard" }
+];
+
+const currentTab = ref<Tab>(Tab.General);
 const settingsSearch = ref("");
-const tabMeta: Record<number, { title: string; description: string }> = {
-  1: { title: "General", description: "Startup, notifications, and desktop behaviour." },
-  2: { title: "Appearance", description: "Make the player feel at home on your desktop." },
-  3: { title: "Playback", description: "Control how music resumes, sounds, and appears." },
-  4: { title: "Plugins & devices", description: "Connect Stream Deck, companion apps, and music services." },
-  5: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." },
-  99: { title: "About", description: "Version details and application updates." }
+const searching = computed(() => settingsSearch.value.trim() !== "");
+const showTab = (tab: Tab) => currentTab.value === tab || searching.value;
+const tabMeta: Record<Tab, { title: string; description: string }> = {
+  [Tab.General]: { title: "General", description: "Startup, tray, resume and desktop behaviour." },
+  [Tab.Appearance]: { title: "Appearance", description: "Themes, mini-player and Small Display." },
+  [Tab.Playback]: { title: "Playback", description: "Choose the built-in web player or Spotify Connect." },
+  [Tab.Connect]: { title: "Spotify Connect", description: "Control the official Spotify app or any Connect device." },
+  [Tab.Audio]: { title: "Audio", description: "Output device, lossless and system-wide EQ." },
+  [Tab.Integrations]: { title: "Integrations", description: "Stream Deck, Discord, scrobbling, OBS and notifications." },
+  [Tab.Shortcuts]: { title: "Keyboard shortcuts", description: "Keep the music moving from anywhere." },
+  [Tab.About]: { title: "About", description: "Version details and application updates." }
 };
 const requiresRestart = ref(false);
 const disableHardwareAcceleration = ref<boolean>(general.disableHardwareAcceleration);
@@ -61,6 +88,7 @@ const customCSSPath = ref<string>(appearance.customCSSPath);
 const zoom = ref<number>(appearance.zoom);
 const trayIconStyle = ref<number>(appearance.trayIconStyle);
 const themePreset = ref<number>(appearance.themePreset ?? ThemePreset.Midnight);
+const artworkTint = ref<boolean>(appearance.artworkTint ?? true);
 const compactMode = ref<boolean>(appearance.compactMode ?? false);
 const smallDisplayMode = ref<boolean>(appearance.smallDisplayMode ?? false);
 function changeSmallDisplayMode() {
@@ -79,7 +107,24 @@ const progressInTaskbar = ref<boolean>(playback.progressInTaskbar);
 // AppSetting selects use numeric keys: 0 = built-in web player, 1 = Spotify Connect.
 const playbackModeIndex = ref<number>(playback.mode === "connect" ? 1 : 0);
 const playbackMode = computed(() => (playbackModeIndex.value === 1 ? "connect" : "web"));
+const audioOutputDeviceId = ref<string | null>(playback.audioOutputDeviceId ?? null);
+const widevineStatus = computed(() => memory.widevineStatus);
+
 const connectClientId = ref<string>(connect.clientId ?? "");
+const connectClientIdValid = computed(() => /^[A-Za-z0-9]{0,64}$/.test(connectClientId.value.trim()));
+const connectAutoTransfer = ref<boolean>(connect.autoTransfer ?? true);
+const connectLaunchOfficialApp = ref<boolean>(connect.launchOfficialApp ?? false);
+const preferredDeviceId = ref<string | null>(connect.preferredDeviceId ?? null);
+const hasRefreshToken = ref<boolean>(!!connect.hasRefreshToken);
+const connectStatus = computed(() => memory.connectStatus ?? { state: hasRefreshToken.value ? ("signedIn" as const) : ("signedOut" as const) });
+const connectBusy = ref(false);
+const connectError = ref("");
+const redirectUri = ref("");
+const redirectCopied = ref(false);
+const devices = ref<PlaybackDevice[]>([]);
+const devicesLoading = ref(false);
+const devicesError = ref("");
+const transferringTo = ref<string | null>(null);
 
 const companionServerEnabled = ref<boolean>(integrations.companionServerEnabled);
 const companions = ref<CompanionSummary[]>([]);
@@ -88,12 +133,24 @@ const companionServerCORSWildcardEnabled = ref<boolean>(integrations.companionSe
 const discordPresenceEnabled = ref<boolean>(integrations.discordPresenceEnabled);
 const discordShowPlaybackButton = ref<boolean>(integrations.discordShowPlaybackButton ?? true);
 const discordActivityDisplay = ref<number>(integrations.discordActivityDisplay ?? 1);
+const discordClientId = ref<string>(integrations.discordClientId ?? "");
+const discordClientIdValid = computed(() => /^(?:\d{17,20})?$/.test(discordClientId.value.trim()));
+const connectMediaKeysEnabled = ref<boolean>(integrations.connectMediaKeysEnabled ?? false);
 const nowPlayingExportEnabled = ref<boolean>(integrations.nowPlayingExportEnabled ?? false);
 const listenBrainzEnabled = ref<boolean>(integrations.listenBrainzEnabled ?? false);
 const listenBrainzToken = ref("");
 const hasListenBrainzToken = ref(!!integrations.hasListenBrainzToken);
 const savingToken = ref(false);
 const tokenSaveFailed = ref(false);
+const lastFmEnabled = ref<boolean>(integrations.lastFmEnabled ?? false);
+const lastFmUsername = ref<string>(integrations.lastFmUsername ?? "");
+const hasLastFmSession = ref<boolean>(!!integrations.hasLastFmSession);
+const lastFmApiKey = ref<string>(integrations.lastFmApiKey ?? "");
+const hasLastFmApiSecret = ref<boolean>(!!integrations.hasLastFmApiSecret);
+const lastFmApiKeyInput = ref<string>(integrations.lastFmApiKey ?? "");
+const lastFmApiSecretInput = ref("");
+const lastFmBusy = ref(false);
+const lastFmMessage = ref("");
 const pluginManagerEnabled = ref<boolean>(integrations.pluginManagerEnabled ?? false);
 const localTelemetryEnabled = ref<boolean>(integrations.localTelemetryEnabled ?? false);
 const plugins = ref<Array<{ id: string; name: string; permissions: string[] }>>([]);
@@ -123,6 +180,7 @@ store.onDidAnyChange(newState => {
   zoom.value = newState.appearance.zoom;
   trayIconStyle.value = newState.appearance.trayIconStyle;
   themePreset.value = newState.appearance.themePreset ?? ThemePreset.Midnight;
+  artworkTint.value = newState.appearance.artworkTint ?? true;
   compactMode.value = newState.appearance.compactMode ?? false;
   smallDisplayMode.value = newState.appearance.smallDisplayMode ?? false;
 
@@ -130,8 +188,16 @@ store.onDidAnyChange(newState => {
   continueWhereYouLeftOffPaused.value = newState.playback.continueWhereYouLeftOffPaused;
   enableSpeakerFill.value = newState.playback.enableSpeakerFill;
   progressInTaskbar.value = newState.playback.progressInTaskbar;
+  audioOutputDeviceId.value = newState.playback.audioOutputDeviceId ?? null;
+  const modeChanged = newState.playback.mode !== playbackMode.value;
   playbackModeIndex.value = newState.playback.mode === "connect" ? 1 : 0;
+  if (modeChanged) void refreshTabData(currentTab.value);
+
   connectClientId.value = newState.connect.clientId ?? "";
+  connectAutoTransfer.value = newState.connect.autoTransfer ?? true;
+  connectLaunchOfficialApp.value = newState.connect.launchOfficialApp ?? false;
+  preferredDeviceId.value = newState.connect.preferredDeviceId ?? null;
+  hasRefreshToken.value = !!newState.connect.hasRefreshToken;
 
   companionServerEnabled.value = newState.integrations.companionServerEnabled;
   hasListenBrainzToken.value = newState.integrations.hasListenBrainzToken;
@@ -139,8 +205,18 @@ store.onDidAnyChange(newState => {
   discordPresenceEnabled.value = newState.integrations.discordPresenceEnabled;
   discordShowPlaybackButton.value = newState.integrations.discordShowPlaybackButton ?? true;
   discordActivityDisplay.value = newState.integrations.discordActivityDisplay ?? 1;
+  discordClientId.value = newState.integrations.discordClientId ?? "";
+  connectMediaKeysEnabled.value = newState.integrations.connectMediaKeysEnabled ?? false;
   nowPlayingExportEnabled.value = newState.integrations.nowPlayingExportEnabled ?? false;
   listenBrainzEnabled.value = newState.integrations.listenBrainzEnabled ?? false;
+  lastFmEnabled.value = newState.integrations.lastFmEnabled ?? false;
+  lastFmUsername.value = newState.integrations.lastFmUsername ?? "";
+  hasLastFmSession.value = !!newState.integrations.hasLastFmSession;
+  hasLastFmApiSecret.value = !!newState.integrations.hasLastFmApiSecret;
+  if (lastFmApiKey.value !== (newState.integrations.lastFmApiKey ?? "")) {
+    lastFmApiKey.value = newState.integrations.lastFmApiKey ?? "";
+    lastFmApiKeyInput.value = lastFmApiKey.value;
+  }
   pluginManagerEnabled.value = newState.integrations.pluginManagerEnabled ?? false;
   localTelemetryEnabled.value = newState.integrations.localTelemetryEnabled ?? false;
   pluginPermissionGrants.value = newState.integrations.pluginPermissionGrants ?? {};
@@ -177,6 +253,7 @@ async function settingsChanged() {
       zoom: zoom.value,
       trayIconStyle: trayIconStyle.value,
       themePreset: themePreset.value,
+      artworkTint: artworkTint.value,
       compactMode: compactMode.value,
       smallDisplayMode: smallDisplayMode.value
     },
@@ -188,7 +265,10 @@ async function settingsChanged() {
       enableSpeakerFill: enableSpeakerFill.value
     },
     connect: {
-      clientId: connectClientId.value.trim()
+      // Invalid input is ignored by the main process as well; only send what would be accepted.
+      ...(connectClientIdValid.value ? { clientId: connectClientId.value.trim() } : {}),
+      autoTransfer: connectAutoTransfer.value,
+      launchOfficialApp: connectLaunchOfficialApp.value
     },
     integrations: {
       companionServerEnabled: companionServerEnabled.value,
@@ -196,8 +276,11 @@ async function settingsChanged() {
       discordPresenceEnabled: discordPresenceEnabled.value,
       discordShowPlaybackButton: discordShowPlaybackButton.value,
       discordActivityDisplay: discordActivityDisplay.value,
+      ...(discordClientIdValid.value ? { discordClientId: discordClientId.value.trim() } : {}),
+      connectMediaKeysEnabled: connectMediaKeysEnabled.value,
       nowPlayingExportEnabled: nowPlayingExportEnabled.value,
       listenBrainzEnabled: listenBrainzEnabled.value,
+      lastFmEnabled: lastFmEnabled.value,
       pluginManagerEnabled: pluginManagerEnabled.value,
       localTelemetryEnabled: localTelemetryEnabled.value
     },
@@ -217,6 +300,170 @@ async function settingsChanged() {
   });
 }
 
+function openHelp(id: HelpLinkId) {
+  window.spotlight.openHelpLink(id);
+}
+
+//#region Spotify Connect
+const connectStatusText = computed(() => {
+  const status = connectStatus.value;
+  switch (status.state) {
+    case "signedIn":
+      return status.displayName ? `Connected as ${status.displayName}${status.product ? ` (${status.product})` : ""}` : "Connected";
+    case "signingIn":
+      return "Waiting for you to approve access in your browser…";
+    case "error":
+      return status.message || "Spotify sign-in failed.";
+    default:
+      return "Not connected";
+  }
+});
+
+async function connectSignIn() {
+  if (connectBusy.value || !connectClientId.value.trim() || !connectClientIdValid.value) return;
+  connectBusy.value = true;
+  connectError.value = "";
+  try {
+    if (!(await window.spotlight.connect.signIn())) connectError.value = "Sign-in did not complete. Check the Client ID and redirect URI, then try again.";
+    else void refreshDevices();
+  } catch {
+    connectError.value = "Sign-in did not complete. Try again.";
+  } finally {
+    connectBusy.value = false;
+  }
+}
+
+function connectCancelSignIn() {
+  void window.spotlight.connect.cancelSignIn();
+}
+
+async function connectSignOut() {
+  if (connectBusy.value) return;
+  connectBusy.value = true;
+  connectError.value = "";
+  try {
+    if (!(await window.spotlight.connect.signOut())) connectError.value = "Could not disconnect. Try again.";
+    devices.value = [];
+  } catch {
+    connectError.value = "Could not disconnect. Try again.";
+  } finally {
+    connectBusy.value = false;
+  }
+}
+
+async function loadRedirectUri() {
+  if (redirectUri.value) return;
+  try {
+    const uri = await window.spotlight.getRedirectUri();
+    if (typeof uri === "string") redirectUri.value = uri;
+  } catch {
+    // Shown as unavailable.
+  }
+}
+
+async function copyRedirectUri() {
+  try {
+    redirectCopied.value = !!(await window.spotlight.copyRedirectUri());
+  } catch {
+    redirectCopied.value = false;
+  }
+  if (redirectCopied.value) setTimeout(() => (redirectCopied.value = false), 2000);
+}
+
+let deviceRequest = 0;
+async function refreshDevices() {
+  if (playbackMode.value !== "connect") {
+    devices.value = [];
+    return;
+  }
+  const request = ++deviceRequest;
+  devicesLoading.value = true;
+  try {
+    const list = await window.spotlight.listDevices();
+    if (request !== deviceRequest) return;
+    devices.value = Array.isArray(list) ? list : [];
+    devicesError.value = "";
+  } catch {
+    if (request === deviceRequest) devicesError.value = "Could not load devices. Check that you are connected.";
+  } finally {
+    if (request === deviceRequest) devicesLoading.value = false;
+  }
+}
+
+async function transferTo(device: PlaybackDevice) {
+  if (transferringTo.value || device.restricted) return;
+  transferringTo.value = device.id;
+  devicesError.value = "";
+  try {
+    if (!(await window.spotlight.transferPlayback(device.id, true))) devicesError.value = `Could not move playback to ${device.name}.`;
+    await new Promise(resolve => setTimeout(resolve, 600));
+    await refreshDevices();
+  } catch {
+    devicesError.value = `Could not move playback to ${device.name}.`;
+  } finally {
+    transferringTo.value = null;
+  }
+}
+
+function setPreferredDevice(device: PlaybackDevice | null) {
+  preferredDeviceId.value = device?.id ?? null;
+  store.set("connect.preferredDeviceId", preferredDeviceId.value);
+}
+
+const deviceIcons: Record<string, string> = {
+  computer: "computer",
+  smartphone: "smartphone",
+  tablet: "tablet",
+  speaker: "speaker",
+  tv: "tv",
+  castvideo: "cast",
+  castaudio: "cast",
+  automobile: "directions_car",
+  gameconsole: "sports_esports",
+  avr: "speaker_group",
+  stb: "connected_tv"
+};
+const deviceIcon = (device: PlaybackDevice) => deviceIcons[device.type?.toLowerCase()] ?? "devices";
+
+async function openSpotifyApp() {
+  try {
+    if (!(await window.spotlight.openSpotifyApp())) devicesError.value = "Could not open the Spotify app. Is it installed?";
+  } catch {
+    devicesError.value = "Could not open the Spotify app. Is it installed?";
+  }
+}
+//#endregion
+
+//#region Audio output (built-in web player)
+const audioOutputs = ref<AudioOutputDevice[]>([]);
+const audioOutputsAvailable = ref(false);
+const audioOutputsLoading = ref(false);
+const savedOutputMissing = computed(() => !!audioOutputDeviceId.value && !audioOutputs.value.some(device => device.deviceId === audioOutputDeviceId.value));
+
+let audioRequest = 0;
+async function refreshAudioOutputs() {
+  const request = ++audioRequest;
+  audioOutputsLoading.value = true;
+  try {
+    const result = playbackMode.value === "web" ? await window.spotlight.listAudioOutputs() : null;
+    if (request !== audioRequest) return;
+    audioOutputsAvailable.value = !!result?.available;
+    audioOutputs.value = Array.isArray(result?.devices) ? result.devices : [];
+  } catch {
+    if (request === audioRequest) audioOutputsAvailable.value = false;
+  } finally {
+    if (request === audioRequest) audioOutputsLoading.value = false;
+  }
+}
+
+function changeAudioOutput(event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  audioOutputDeviceId.value = value || null;
+  store.set("playback.audioOutputDeviceId", audioOutputDeviceId.value);
+}
+//#endregion
+
+//#region Scrobbling
 async function saveListenBrainzToken(value: string | null) {
   if (savingToken.value || !safeStorageAvailable.value || value === "") return;
   savingToken.value = true;
@@ -234,7 +481,86 @@ async function saveListenBrainzToken(value: string | null) {
   }
 }
 
+const lastFmCredentialPattern = /^[0-9a-f]{32}$/i;
+const lastFmCredentialsReady = computed(() => lastFmCredentialPattern.test(lastFmApiKey.value) && hasLastFmApiSecret.value);
+const lastFmErrors: Record<string, string> = {
+  unavailable: "Secure storage is unavailable on this system.",
+  noCredentials: "Save your Last.fm API key and shared secret first.",
+  busy: "A Last.fm sign-in is already running.",
+  cancelled: "Last.fm sign-in was cancelled.",
+  timeout: "Last.fm approval was not given in time. Try again.",
+  failed: "Last.fm rejected the request. Check your API key and secret."
+};
+
+async function saveLastFmCredentials() {
+  const apiKey = lastFmApiKeyInput.value.trim();
+  const apiSecret = lastFmApiSecretInput.value.trim();
+  if (lastFmBusy.value) return;
+  if (!lastFmCredentialPattern.test(apiKey) || !lastFmCredentialPattern.test(apiSecret)) {
+    lastFmMessage.value = "Enter both the API key and the shared secret (32 hexadecimal characters each).";
+    return;
+  }
+  lastFmBusy.value = true;
+  try {
+    const saved = await window.spotlight.lastFm.setCredentials(apiKey, apiSecret);
+    lastFmMessage.value = saved ? "" : "Could not save the Last.fm credentials.";
+    if (saved) lastFmApiSecretInput.value = "";
+  } catch {
+    lastFmMessage.value = "Could not save the Last.fm credentials.";
+  } finally {
+    lastFmBusy.value = false;
+  }
+}
+
+async function lastFmSignIn() {
+  if (lastFmBusy.value) return;
+  lastFmBusy.value = true;
+  lastFmMessage.value = "Approve Spotlight Desktop in the Last.fm page that opened in your browser…";
+  try {
+    const result = await window.spotlight.lastFm.signIn();
+    lastFmMessage.value = result?.ok === true ? "" : (lastFmErrors[result && "error" in result ? result.error : "failed"] ?? lastFmErrors.failed);
+  } catch {
+    lastFmMessage.value = lastFmErrors.failed;
+  } finally {
+    lastFmBusy.value = false;
+  }
+}
+
+function lastFmCancelSignIn() {
+  window.spotlight.lastFm.cancelSignIn();
+}
+
+async function forgetLastFmCredentials() {
+  if (lastFmBusy.value) return;
+  lastFmBusy.value = true;
+  try {
+    if (await window.spotlight.lastFm.setCredentials(null)) {
+      lastFmApiKeyInput.value = "";
+      lastFmApiSecretInput.value = "";
+      lastFmMessage.value = "";
+    } else lastFmMessage.value = "Could not remove the Last.fm API account.";
+  } catch {
+    lastFmMessage.value = "Could not remove the Last.fm API account.";
+  } finally {
+    lastFmBusy.value = false;
+  }
+}
+
+async function lastFmSignOut() {
+  if (lastFmBusy.value) return;
+  lastFmBusy.value = true;
+  try {
+    if (!(await window.spotlight.lastFm.signOut())) lastFmMessage.value = "Could not disconnect Last.fm.";
+  } catch {
+    lastFmMessage.value = "Could not disconnect Last.fm.";
+  } finally {
+    lastFmBusy.value = false;
+  }
+}
+//#endregion
+
 watch(settingsSearch, async query => {
+  if (query.trim()) void refreshTabData("all");
   await nextTick();
   const normalized = query.trim().toLowerCase();
   document.querySelectorAll<HTMLElement>(".content .app-setting").forEach(setting => {
@@ -284,9 +610,9 @@ let companionRequest = 0;
 async function refreshCompanions() {
   const request = ++companionRequest;
   try {
-    const devices = safeStorageAvailable.value && companionServerEnabled.value ? await window.spotlight.listCompanions() : [];
+    const list = safeStorageAvailable.value && companionServerEnabled.value ? await window.spotlight.listCompanions() : [];
     if (request !== companionRequest) return;
-    companions.value = devices;
+    companions.value = list;
     companionError.value = "";
   } catch {
     if (request === companionRequest) companionError.value = "Could not read saved pairings. Reopen Integrations to retry.";
@@ -294,18 +620,41 @@ async function refreshCompanions() {
 }
 
 window.spotlight.onCompanionsChanged(() => {
-  if (currentTab.value === 4) void refreshCompanions();
+  if (showTab(Tab.Integrations)) void refreshCompanions();
 });
 watch([companionServerEnabled, safeStorageAvailable], () => {
-  if (currentTab.value === 4) void refreshCompanions();
+  if (showTab(Tab.Integrations)) void refreshCompanions();
 });
-
-async function changeTab(newTab: number) {
-  currentTab.value = newTab;
-  if (newTab === 4) {
-    void refreshCompanions();
-    plugins.value = await window.spotlight.listPlugins();
+watch(
+  () => connectStatus.value.state,
+  state => {
+    if (state === "signedIn" && showTab(Tab.Connect)) void refreshDevices();
   }
+);
+
+async function refreshTabData(tab: Tab | "all") {
+  const tasks: Promise<unknown>[] = [];
+  if (tab === Tab.Connect || tab === "all") tasks.push(loadRedirectUri(), refreshDevices());
+  if (tab === Tab.Audio || tab === "all") tasks.push(refreshAudioOutputs());
+  if (tab === Tab.Integrations || tab === "all") {
+    tasks.push(refreshCompanions());
+    tasks.push(refreshPlugins());
+  }
+  await Promise.all(tasks);
+}
+
+async function refreshPlugins(): Promise<void> {
+  try {
+    const list = await window.spotlight.listPlugins();
+    plugins.value = Array.isArray(list) ? list : [];
+  } catch {
+    plugins.value = [];
+  }
+}
+
+async function changeTab(newTab: Tab) {
+  currentTab.value = newTab;
+  await refreshTabData(newTab);
 }
 
 function pluginPermissionGranted(pluginId: string, permission: string) {
@@ -338,26 +687,14 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
     <div class="content-container">
       <ul class="sidebar">
         <li class="brand" aria-hidden="true"><span class="brand-mark material-symbols-outlined">graphic_eq</span><span>Spotlight Desktop</span></li>
-        <li>
-          <button :class="{ active: currentTab === 1 }" @click="changeTab(1)">
-            <span class="material-symbols-outlined">settings_applications</span>General
+        <li v-for="tab in tabs" :key="tab.id">
+          <button :class="{ active: currentTab === tab.id }" @click="changeTab(tab.id)">
+            <span class="material-symbols-outlined">{{ tab.icon }}</span>{{ tab.label }}
           </button>
-        </li>
-        <li>
-          <button :class="{ active: currentTab === 2 }" @click="changeTab(2)"><span class="material-symbols-outlined">brush</span>Appearance</button>
-        </li>
-        <li>
-          <button :class="{ active: currentTab === 3 }" @click="changeTab(3)"><span class="material-symbols-outlined">music_note</span>Playback</button>
-        </li>
-        <li>
-          <button :class="{ active: currentTab === 4 }" @click="changeTab(4)"><span class="material-symbols-outlined">wifi_tethering</span>Integrations</button>
-        </li>
-        <li>
-          <button :class="{ active: currentTab === 5 }" @click="changeTab(5)"><span class="material-symbols-outlined">keyboard</span>Shortcuts</button>
         </li>
         <li class="push"></li>
         <li>
-          <button :class="{ active: currentTab === 99 }" @click="changeTab(99)"><span class="material-symbols-outlined">info</span>About</button>
+          <button :class="{ active: currentTab === Tab.About }" @click="changeTab(Tab.About)"><span class="material-symbols-outlined">info</span>About</button>
         </li>
       </ul>
       <div class="content">
@@ -365,7 +702,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <span class="material-symbols-outlined">search</span>
           <input v-model="settingsSearch" type="search" placeholder="Search settings" aria-label="Search settings" />
         </div>
-        <header v-if="currentTab !== 99" class="page-heading">
+        <header v-if="currentTab !== Tab.About" class="page-heading">
           <h1>{{ tabMeta[currentTab].title }}</h1>
           <p>{{ tabMeta[currentTab].description }}</p>
         </header>
@@ -373,7 +710,9 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           <p class="message"><span class="material-symbols-outlined">autorenew</span> Restart app to apply changes</p>
           <button class="restart-button" @click="restartApplication">Restart</button>
         </div>
-        <div v-if="currentTab === 1 || settingsSearch.trim()" class="general-tab">
+
+        <!-- General -->
+        <div v-if="showTab(Tab.General)" class="settings-section general-tab">
           <AppSetting
             v-if="!isDarwin"
             v-model="hideToTrayOnClose"
@@ -382,19 +721,28 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Closing the window keeps your music running in the background."
             @change="settingsChanged"
           />
-          <AppSetting
-            v-model="showNotificationOnSongChange"
-            type="checkbox"
-            name="Now playing notifications"
-            description="Show the track and artist when the song changes."
-            @change="settingsChanged"
-          />
           <AppSetting v-model="startOnBoot" type="checkbox" name="Start with your computer" @change="settingsChanged" />
           <AppSetting
             v-model="startMinimized"
             type="checkbox"
             name="Start minimized"
             description="Launch quietly without opening the player window."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="continueWhereYouLeftOff"
+            name="Resume your session"
+            description="Reopen the last track, playlist or page where you left off."
+            type="checkbox"
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="continueWhereYouLeftOff"
+            v-model="continueWhereYouLeftOffPaused"
+            type="checkbox"
+            indented
+            name="Stay paused on launch"
+            description="Restore the track without starting playback."
             @change="settingsChanged"
           />
           <AppSetting
@@ -407,18 +755,26 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           />
         </div>
 
-        <div v-if="currentTab === 2 || settingsSearch.trim()" class="appearance-tab">
+        <!-- Appearance -->
+        <div v-if="showTab(Tab.Appearance)" class="settings-section appearance-tab">
           <AppSetting
             v-model="themePreset"
             :options-map="{
               [ThemePreset.Midnight]: 'Midnight',
-              [ThemePreset.OLED]: 'OLED black',
-              [ThemePreset.Ocean]: 'Ocean blue',
-              [ThemePreset.Violet]: 'Electric violet'
+              [ThemePreset.Graphite]: 'Graphite',
+              [ThemePreset.Aurora]: 'Aurora',
+              [ThemePreset.Daylight]: 'Daylight'
             }"
             type="select"
-            name="Theme preset"
-            description="Apply a polished built-in colour palette instantly."
+            name="Theme"
+            description="Colour palette for the player, mini-player and Small Display."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="artworkTint"
+            type="checkbox"
+            name="Tint with album artwork"
+            description="Blend colours from the current artwork into the player background."
             @change="settingsChanged"
           />
           <AppSetting
@@ -432,7 +788,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             v-model="smallDisplayMode"
             type="checkbox"
             name="Small display mode"
-            description="A touch-friendly now-playing view for Echo Show, spacedesk and small secondary screens. Also available from the tablet button in the title bar."
+            description="A touch-friendly layout for Echo Show, spacedesk and small secondary screens, with Now Playing, Up Next, Browse and Search. Also available from the tablet button in the title bar."
             @change="changeSmallDisplayMode"
           />
           <AppSetting
@@ -463,16 +819,25 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           />
         </div>
 
-        <div v-if="currentTab === 3 || settingsSearch.trim()" class="playback-tab">
-          <div class="quality-card">
-            <span class="material-symbols-outlined">high_quality</span>
-            <div>
-              <strong>Choose how Spotlight plays music</strong>
-              <p>
-                Built-in player: the official Spotify web player inside Spotlight (up to 256 kbps AAC with Premium). Spotify Connect: Spotlight controls the
-                official Spotify app or another Connect device, which keeps its own quality (including lossless) and works with system-wide EQ.
-              </p>
-            </div>
+        <!-- Playback -->
+        <div v-if="showTab(Tab.Playback)" class="settings-section playback-tab">
+          <div class="mode-cards">
+            <article :class="{ 'mode-card': true, 'selected': playbackMode === 'web' }">
+              <header><span class="material-symbols-outlined">web</span><strong>Built-in web player</strong></header>
+              <ul>
+                <li>The official Spotify web player, inside Spotlight. Nothing else to install.</li>
+                <li>Up to about 256 kbps AAC with Premium (160 kbps on Free). Spotify decides the quality.</li>
+                <li>Audio is protected (Widevine), so there is no in-app equalizer. You can still pick the output device.</li>
+              </ul>
+            </article>
+            <article :class="{ 'mode-card': true, 'selected': playbackMode === 'connect' }">
+              <header><span class="material-symbols-outlined">cast</span><strong>Spotify Connect</strong></header>
+              <ul>
+                <li>Spotlight remote-controls the official Spotify app (or a speaker, phone or TV) through your Spotify account.</li>
+                <li>The official app keeps its own quality, including Lossless with Premium.</li>
+                <li>System-wide EQ (for example Equalizer APO) applies to the official app. Needs a free Spotify developer Client ID.</li>
+              </ul>
+            </article>
           </div>
           <AppSetting
             v-model="playbackModeIndex"
@@ -482,31 +847,18 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Switching takes effect immediately."
             @change="settingsChanged"
           />
-          <AppSetting
-            v-if="playbackMode === 'connect'"
-            type="custom"
-            flex-column
-            indented
-            name="Spotify developer Client ID"
-            description="Create an app at developer.spotify.com and paste its Client ID. Spotlight uses PKCE, so no client secret is needed."
-          >
-            <input v-model="connectClientId" type="text" aria-label="Spotify Client ID" autocomplete="off" maxlength="64" @change="settingsChanged" />
-          </AppSetting>
-          <AppSetting
-            v-model="continueWhereYouLeftOff"
-            name="Resume your session"
-            description="Open Spotify where you left off."
-            type="checkbox"
-            @change="settingsChanged"
-          />
-          <AppSetting
-            v-if="continueWhereYouLeftOff"
-            v-model="continueWhereYouLeftOffPaused"
-            type="checkbox"
-            indented
-            name="Pause on application launch"
-            @change="settingsChanged"
-          />
+          <p v-if="playbackMode === 'connect' && connectStatus.state !== 'signedIn'" class="inline-note warning">
+            <span class="material-symbols-outlined">info</span>
+            <span>Connect mode needs your Spotify account. <a href="#" @click.prevent="changeTab(Tab.Connect)">Set up Spotify Connect</a></span>
+          </p>
+          <div v-if="playbackMode === 'web' && widevineStatus" :class="['inline-note', widevineStatus.state === 'ready' ? 'ok' : 'warning']" role="status">
+            <span class="material-symbols-outlined">{{ widevineStatus.state === "ready" ? "verified" : "shield" }}</span>
+            <span v-if="widevineStatus.state === 'ready'">Protected playback (Widevine {{ widevineStatus.version || "" }}) is ready.</span>
+            <span v-else-if="widevineStatus.state === 'pending'">Preparing protected playback (Widevine)…</span>
+            <span v-else
+              >Protected playback is unavailable{{ widevineStatus.message ? ": " + widevineStatus.message : "." }} Try Spotify Connect mode instead.</span
+            >
+          </div>
           <AppSetting
             v-model="progressInTaskbar"
             type="checkbox"
@@ -519,17 +871,202 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             type="checkbox"
             restart-required
             name="Speaker fill"
-            description="Use a wider channel mix for multi-speaker setups."
+            description="Use a wider channel mix for multi-speaker setups (built-in player)."
             @change="settingChangedRequiresRestart"
           />
         </div>
 
-        <div v-if="currentTab === 4 || settingsSearch.trim()" class="integrations-tab">
+        <!-- Spotify Connect -->
+        <div v-if="showTab(Tab.Connect)" class="settings-section connect-tab">
+          <div class="info-card">
+            <span class="material-symbols-outlined">key</span>
+            <div>
+              <strong>One-time setup: your own Spotify Client ID</strong>
+              <ol class="steps">
+                <li>
+                  Open the <a href="#" @click.prevent="openHelp('spotifyDeveloperDashboard')">Spotify developer dashboard</a> and sign in with your Spotify
+                  account.
+                </li>
+                <li>Choose <b>Create app</b>. Any name and description will do, for example "Spotlight Desktop".</li>
+                <li>
+                  Add this <b>Redirect URI</b> exactly:
+                  <span class="redirect-uri">
+                    <code>{{ redirectUri || "unavailable" }}</code>
+                    <button type="button" class="small-button" :disabled="!redirectUri" @click="copyRedirectUri">
+                      <span class="material-symbols-outlined">{{ redirectCopied ? "check" : "content_copy" }}</span>{{ redirectCopied ? "Copied" : "Copy" }}
+                    </button>
+                  </span>
+                </li>
+                <li>Under <b>Which API/SDKs are you planning to use?</b> tick <b>Web API</b>, accept the terms and save.</li>
+                <li>Open the app's <b>Settings</b>, copy the <b>Client ID</b> and paste it below. No client secret is needed (Spotlight uses PKCE).</li>
+                <li>Choose <b>Connect Spotify account</b> and approve access in your browser.</li>
+              </ol>
+              <small>New developer apps are in development mode: add your own Spotify account under User Management if Spotify asks.</small>
+            </div>
+          </div>
+          <AppSetting type="custom" flex-column name="Spotify Client ID" description="From your Spotify developer app. It is not a secret.">
+            <div class="field-row">
+              <input
+                v-model="connectClientId"
+                type="text"
+                aria-label="Spotify Client ID"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="64"
+                placeholder="32 characters, for example 0123456789abcdef0123456789abcdef"
+                @change="settingsChanged"
+              />
+            </div>
+            <p v-if="!connectClientIdValid" class="field-error" role="alert">A Client ID contains only letters and numbers.</p>
+          </AppSetting>
+          <AppSetting type="custom" flex-column name="Spotify account" :description="connectStatusText">
+            <div class="field-row">
+              <button
+                v-if="connectStatus.state !== 'signedIn'"
+                type="button"
+                class="primary-button"
+                :disabled="connectBusy || !connectClientId.trim() || !connectClientIdValid"
+                @click="connectSignIn"
+              >
+                <span class="material-symbols-outlined">login</span
+                >{{ connectStatus.state === "signingIn" ? "Waiting for browser…" : "Connect Spotify account" }}
+              </button>
+              <button v-if="connectStatus.state === 'signingIn'" type="button" @click="connectCancelSignIn">
+                <span class="material-symbols-outlined">close</span>Cancel
+              </button>
+              <button v-if="connectStatus.state === 'signedIn'" type="button" :disabled="connectBusy" @click="connectSignOut">
+                <span class="material-symbols-outlined">logout</span>Disconnect
+              </button>
+              <button type="button" @click="openSpotifyApp"><span class="material-symbols-outlined">open_in_new</span>Open Spotify app</button>
+            </div>
+            <p v-if="connectError" class="field-error" role="alert">{{ connectError }}</p>
+          </AppSetting>
+          <AppSetting
+            v-model="connectAutoTransfer"
+            type="checkbox"
+            name="Start playback on my preferred device"
+            description="When nothing is playing anywhere, Play sends playback to your preferred device (or this computer's Spotify app)."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="connectLaunchOfficialApp"
+            type="checkbox"
+            name="Open the Spotify app automatically"
+            description="In Connect mode, start the official Spotify app if no device is available."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="connectMediaKeysEnabled"
+            type="checkbox"
+            name="Answer media keys in Connect mode"
+            description="Only needed when the official app is not running on this computer; otherwise it already handles media keys."
+            @change="settingsChanged"
+          />
+          <AppSetting type="custom" flex-column name="Devices" description="Spotify Connect devices on your account. Play on one or mark it as preferred.">
+            <div class="field-row">
+              <button type="button" :disabled="devicesLoading || playbackMode !== 'connect'" @click="refreshDevices">
+                <span class="material-symbols-outlined">refresh</span>{{ devicesLoading ? "Refreshing…" : "Refresh" }}
+              </button>
+              <button v-if="preferredDeviceId" type="button" @click="setPreferredDevice(null)">
+                <span class="material-symbols-outlined">star_outline</span>Clear preferred device
+              </button>
+            </div>
+            <p v-if="playbackMode !== 'connect'" class="muted">Switch Playback mode to Spotify Connect to see your devices.</p>
+            <p v-else-if="connectStatus.state !== 'signedIn'" class="muted">Connect your Spotify account to see your devices.</p>
+            <p v-else-if="!devicesLoading && devices.length === 0" class="muted">
+              No devices found. Open the Spotify app on this computer or another device, then refresh.
+            </p>
+            <ul v-if="devices.length" class="device-list">
+              <li v-for="device in devices" :key="device.id" :class="{ active: device.active }">
+                <span class="material-symbols-outlined device-icon">{{ deviceIcon(device) }}</span>
+                <span class="device-name">
+                  <b>{{ device.name }}</b>
+                  <small>{{ device.type }}{{ device.active ? " · playing" : "" }}{{ device.restricted ? " · cannot be controlled" : "" }}</small>
+                </span>
+                <button
+                  type="button"
+                  :aria-label="(preferredDeviceId === device.id ? 'Preferred device: ' : 'Make preferred: ') + device.name"
+                  :title="preferredDeviceId === device.id ? 'Preferred device' : 'Make preferred'"
+                  @click="setPreferredDevice(device)"
+                >
+                  <span class="material-symbols-outlined">{{ preferredDeviceId === device.id ? "star" : "star_outline" }}</span>
+                </button>
+                <button type="button" :disabled="device.active || device.restricted || !!transferringTo" @click="transferTo(device)">
+                  <span class="material-symbols-outlined">play_circle</span>{{ transferringTo === device.id ? "Moving…" : "Play here" }}
+                </button>
+              </li>
+            </ul>
+            <p v-if="devicesError" class="field-error" role="alert">{{ devicesError }}</p>
+          </AppSetting>
+        </div>
+
+        <!-- Audio -->
+        <div v-if="showTab(Tab.Audio)" class="settings-section audio-tab">
+          <AppSetting
+            type="custom"
+            flex-column
+            name="Output device"
+            :description="
+              playbackMode === 'web'
+                ? 'Where the built-in web player plays. Other apps are not affected.'
+                : 'In Connect mode the official Spotify app or device chooses its own output.'
+            "
+          >
+            <div v-if="playbackMode === 'web'" class="field-row">
+              <select aria-label="Output device" :value="audioOutputDeviceId ?? ''" :disabled="audioOutputsLoading" @change="changeAudioOutput">
+                <option value="">System default</option>
+                <option v-for="device in audioOutputs" :key="device.deviceId" :value="device.deviceId">{{ device.label }}</option>
+                <option v-if="savedOutputMissing" :value="audioOutputDeviceId">Saved device (not connected)</option>
+              </select>
+              <button type="button" :disabled="audioOutputsLoading" @click="refreshAudioOutputs">
+                <span class="material-symbols-outlined">refresh</span>Refresh
+              </button>
+            </div>
+            <p v-if="playbackMode === 'web' && !audioOutputsLoading && !audioOutputsAvailable" class="muted">
+              The device list appears once the web player has loaded. Open the player, then refresh.
+            </p>
+          </AppSetting>
+          <div class="info-card">
+            <span class="material-symbols-outlined">equalizer</span>
+            <div>
+              <strong>Equalizer</strong>
+              <p>
+                Spotlight has no built-in equalizer. The web player's audio is copy-protected and cannot be processed inside the app, and Spotlight never
+                decrypts or records streams.
+              </p>
+              <p v-if="isWindows">
+                For EQ, use Spotify Connect mode with the official app and a system-wide equalizer such as
+                <a href="#" @click.prevent="openHelp('equalizerApo')">Equalizer APO</a> (with a front end like Peace). It applies to every app on the output
+                device you choose, including the built-in player.
+              </p>
+              <p v-else>
+                For EQ, use a system-wide equalizer for your operating system. It applies to every app on that output, including the official Spotify app in
+                Connect mode. The official app also has its own equalizer in its settings.
+              </p>
+            </div>
+          </div>
+          <div class="info-card">
+            <span class="material-symbols-outlined">high_quality</span>
+            <div>
+              <strong>Best quality: Lossless in the official app</strong>
+              <ol class="steps">
+                <li>Set Playback mode to Spotify Connect and connect your account.</li>
+                <li>In the official Spotify app open <b>Settings</b>, <b>Audio quality</b>.</li>
+                <li>Set <b>Streaming quality</b> (and Download quality, if you like) to <b>Lossless</b>. Lossless needs Premium.</li>
+                <li>Control playback from Spotlight as usual. The official app does the playing at full quality.</li>
+              </ol>
+              <small><a href="#" @click.prevent="openHelp('spotifyAudioQuality')">About Spotify audio quality</a></small>
+            </div>
+          </div>
+        </div>
+
+        <!-- Integrations -->
+        <div v-if="showTab(Tab.Integrations)" class="settings-section integrations-tab">
           <div class="integration-intro">
             <span class="material-symbols-outlined">developer_board</span>
             <div>
               <strong>Stream Deck & companion API</strong>
-              <p>Local API available at <code>127.0.0.1:9863</code> while the companion server is enabled.</p>
+              <p>Local API available at <code>127.0.0.1:9873</code> while the companion server is enabled.</p>
             </div>
           </div>
           <AppSetting
@@ -541,12 +1078,115 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             @change="settingsChanged"
           />
           <AppSetting
-            v-model="nowPlayingExportEnabled"
+            v-if="companionServerEnabled && safeStorageAvailable"
+            v-model="companionServerCORSWildcardEnabled"
             type="checkbox"
-            name="Now-playing export"
-            description="Write now-playing.json and now-playing.txt locally for OBS, Stream Deck, and automation tools."
+            indented
+            name="Allow browser communication"
+            description="This setting could be dangerous as it allows any website you visit to communicate with the companion server"
             @change="settingsChanged"
           />
+          <AppSetting
+            v-if="companionServerEnabled && safeStorageAvailable"
+            v-model="companionServerAuthWindowEnabled"
+            type="checkbox"
+            indented
+            name="Pair a Stream Deck or companion"
+            description="Open pairing for five minutes, then start authorization from your Stream Deck plugin or companion app."
+          />
+          <AppSetting
+            v-if="companionServerEnabled && safeStorageAvailable"
+            type="custom"
+            flex-column
+            indented
+            name="Authorized companions"
+            description="This is a list of companions that currently have access to the companion server"
+          >
+            <table class="authorized-companions-table">
+              <thead>
+                <tr>
+                  <th class="companion">Companion</th>
+                  <th class="version">Version</th>
+                  <th class="controls"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="device in companions" :key="device.id">
+                  <td class="companion">
+                    <span class="name">{{ device.appName }}</span><br />
+                    <span class="id">{{ device.appId }}</span>
+                  </td>
+                  <td class="version">{{ device.appVersion }}</td>
+                  <td class="controls">
+                    <button :aria-label="'Remove ' + device.appName" @click="deleteCompanionAuthToken(device.id)">
+                      <span class="material-symbols-outlined">delete</span>
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-if="companionError" role="alert">{{ companionError }}</p>
+            <p v-else-if="companions.length === 0" class="no-authorized-companions">No authorized companions</p>
+          </AppSetting>
+          <AppSetting
+            v-model="showNotificationOnSongChange"
+            type="checkbox"
+            name="Now playing notifications"
+            description="Show a desktop notification with the track and artist when the song changes."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-model="nowPlayingExportEnabled"
+            type="checkbox"
+            name="Now-playing export for OBS"
+            description="Write now-playing.json and now-playing.txt locally for OBS text sources, Stream Deck and automation tools."
+            @change="settingsChanged"
+          />
+          <AppSetting v-model="discordPresenceEnabled" type="checkbox" name="Discord rich presence" @change="settingsChanged" />
+          <AppSetting
+            v-if="discordPresenceEnabled"
+            v-model="discordShowPlaybackButton"
+            type="checkbox"
+            indented
+            name="Show Discord playback button"
+            description="Include a Listen on Spotify button in your Discord activity."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="discordPresenceEnabled"
+            v-model="discordActivityDisplay"
+            type="select"
+            indented
+            name="Discord activity headline"
+            :options-map="{ 0: 'App name', 1: 'Artist', 2: 'Song title' }"
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="discordPresenceEnabled"
+            type="custom"
+            flex-column
+            indented
+            name="Discord application ID (optional)"
+            description="Use your own Discord application for the activity name and artwork. Leave empty for the built-in one."
+          >
+            <div class="field-row">
+              <input
+                v-model="discordClientId"
+                type="text"
+                inputmode="numeric"
+                aria-label="Discord application ID"
+                autocomplete="off"
+                maxlength="20"
+                @change="settingsChanged"
+              />
+              <button type="button" @click="openHelp('discordDeveloperPortal')"><span class="material-symbols-outlined">open_in_new</span>Portal</button>
+            </div>
+            <p v-if="!discordClientIdValid" class="field-error" role="alert">A Discord application ID is 17 to 20 digits.</p>
+          </AppSetting>
+          <div v-if="discordPresenceEnabled && memory.discordPresenceConnectionFailed" class="setting indented">
+            <p class="discord-failure">Discord is unavailable. Reconnecting automatically.</p>
+            <button @click="restartDiscordPresence">Retry</button>
+          </div>
           <AppSetting
             v-model="listenBrainzEnabled"
             type="checkbox"
@@ -577,6 +1217,67 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               <button v-if="hasListenBrainzToken" type="button" :disabled="savingToken" @click="saveListenBrainzToken(null)">Remove</button>
             </form>
             <p v-if="tokenSaveFailed" role="alert">Unable to update the token. Check your secure storage and try again.</p>
+            <p class="muted"><a href="#" @click.prevent="openHelp('listenBrainzToken')">Find your ListenBrainz user token</a></p>
+          </AppSetting>
+          <AppSetting
+            v-model="lastFmEnabled"
+            type="checkbox"
+            name="Last.fm scrobbling"
+            description="Scrobble tracks to Last.fm using your own Last.fm API account."
+            @change="settingsChanged"
+          />
+          <AppSetting
+            v-if="lastFmEnabled"
+            type="custom"
+            flex-column
+            indented
+            name="Last.fm account"
+            :description="hasLastFmSession ? `Connected as ${lastFmUsername || 'your Last.fm account'}.` : 'Not connected.'"
+            :disabled="!safeStorageAvailable"
+            disabled-message="Secure storage is unavailable on this system."
+          >
+            <template v-if="safeStorageAvailable">
+              <p class="muted">
+                <a href="#" @click.prevent="openHelp('lastFmApiAccount')">Create a Last.fm API account</a> (any application name; leave the callback URL empty),
+                then paste its API key and shared secret. The secret is encrypted on this device. Saving a new key signs you out.
+              </p>
+              <form class="token-controls lastfm-credentials" @submit.prevent="saveLastFmCredentials">
+                <input
+                  v-model="lastFmApiKeyInput"
+                  type="text"
+                  aria-label="Last.fm API key"
+                  placeholder="API key"
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="32"
+                  :disabled="lastFmBusy"
+                />
+                <input
+                  v-model="lastFmApiSecretInput"
+                  type="password"
+                  aria-label="Last.fm shared secret"
+                  :placeholder="hasLastFmApiSecret ? 'Shared secret saved' : 'Shared secret'"
+                  autocomplete="off"
+                  maxlength="32"
+                  :disabled="lastFmBusy"
+                />
+                <button type="submit" :disabled="lastFmBusy || !lastFmApiKeyInput.trim() || !lastFmApiSecretInput.trim()">Save</button>
+                <button v-if="lastFmApiKey || hasLastFmApiSecret" type="button" :disabled="lastFmBusy" @click="forgetLastFmCredentials">Remove</button>
+              </form>
+              <div class="field-row">
+                <button v-if="!hasLastFmSession" type="button" class="primary-button" :disabled="lastFmBusy || !lastFmCredentialsReady" @click="lastFmSignIn">
+                  <span class="material-symbols-outlined">login</span>Connect Last.fm
+                </button>
+                <button v-if="lastFmBusy && !hasLastFmSession" type="button" @click="lastFmCancelSignIn">Cancel</button>
+                <button v-if="hasLastFmSession" type="button" :disabled="lastFmBusy" @click="lastFmSignOut">
+                  <span class="material-symbols-outlined">logout</span>Disconnect
+                </button>
+              </div>
+              <p v-if="lastFmMessage" class="muted" role="status">{{ lastFmMessage }}</p>
+              <p v-if="playbackMode === 'connect'" class="muted">
+                In Connect mode the official Spotify app may already scrobble to Last.fm. Turn one of them off to avoid duplicate scrobbles.
+              </p>
+            </template>
           </AppSetting>
           <AppSetting
             v-model="pluginManagerEnabled"
@@ -609,82 +1310,10 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             description="Optionally store aggregate startup, buffering, and playback counters on this device. Nothing is transmitted."
             @change="settingsChanged"
           />
-          <AppSetting
-            v-if="companionServerEnabled && safeStorageAvailable"
-            v-model="companionServerCORSWildcardEnabled"
-            type="checkbox"
-            indented
-            name="Allow browser communication"
-            description="This setting could be dangerous as it allows any website you visit to communicate with the companion server"
-            @change="settingsChanged"
-          />
-          <AppSetting
-            v-if="companionServerEnabled && safeStorageAvailable"
-            v-model="companionServerAuthWindowEnabled"
-            type="checkbox"
-            indented
-            name="Pair a Stream Deck or companion"
-            description="Open pairing for five minutes, then start authorization from your Stream Deck plugin or companion app."
-          />
-          <AppSetting
-            v-if="companionServerEnabled && safeStorageAvailable"
-            type="custom"
-            flex-column
-            indented
-            name="Authorized companions"
-            description="This is a list of companions that currently have access to the companion server"
-            @change="settingsChanged"
-          >
-            <table class="authorized-companions-table">
-              <thead>
-                <tr>
-                  <th class="companion">Companion</th>
-                  <th class="version">Version</th>
-                  <th class="controls"></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="device in companions" :key="device.id">
-                  <td class="companion">
-                    <span class="name">{{ device.appName }}</span><br />
-                    <span class="id">{{ device.appId }}</span>
-                  </td>
-                  <td class="version">{{ device.appVersion }}</td>
-                  <td class="controls">
-                    <button :aria-label="'Remove ' + device.appName" @click="deleteCompanionAuthToken(device.id)">
-                      <span class="material-symbols-outlined">delete</span>
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <p v-if="companionError" role="alert">{{ companionError }}</p>
-            <p v-else-if="companions.length === 0" class="no-authorized-companions">No authorized companions</p>
-          </AppSetting>
-          <AppSetting v-model="discordPresenceEnabled" type="checkbox" name="Discord rich presence" @change="settingsChanged" />
-          <AppSetting
-            v-if="discordPresenceEnabled"
-            v-model="discordShowPlaybackButton"
-            type="checkbox"
-            name="Show Discord playback button"
-            description="Include a Listen on Spotify button in your Discord activity."
-            @change="settingsChanged"
-          />
-          <AppSetting
-            v-if="discordPresenceEnabled"
-            v-model="discordActivityDisplay"
-            type="select"
-            name="Discord activity headline"
-            :options-map="{ 0: 'App name', 1: 'Artist', 2: 'Song title' }"
-            @change="settingsChanged"
-          />
-          <div v-if="discordPresenceEnabled && memory.discordPresenceConnectionFailed" class="setting indented">
-            <p class="discord-failure">Discord is unavailable. Reconnecting automatically.</p>
-            <button @click="restartDiscordPresence">Retry</button>
-          </div>
         </div>
 
-        <div v-if="currentTab === 5 || settingsSearch.trim()" class="shortcuts-tab">
+        <!-- Shortcuts -->
+        <div v-if="showTab(Tab.Shortcuts)" class="settings-section shortcuts-tab">
           <div class="setting">
             <p class="shortcut-title">
               Play/Pause<span
@@ -695,24 +1324,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               >
             </p>
             <KeybindInput v-model="shortcutPlayPause" @change="settingsChanged" />
-          </div>
-          <div class="setting">
-            <p class="shortcut-title">
-              Shuffle<span v-if="memory.shortcutsShuffleRegisterFailed" class="material-symbols-outlined register-error">error</span>
-            </p>
-            <KeybindInput v-model="shortcutShuffle" @change="settingsChanged" />
-          </div>
-          <div class="setting">
-            <p class="shortcut-title">
-              Navigate back<span v-if="memory.shortcutsNavigateBackRegisterFailed" class="material-symbols-outlined register-error">error</span>
-            </p>
-            <KeybindInput v-model="shortcutNavigateBack" @change="settingsChanged" />
-          </div>
-          <div class="setting">
-            <p class="shortcut-title">
-              Navigate forward<span v-if="memory.shortcutsNavigateForwardRegisterFailed" class="material-symbols-outlined register-error">error</span>
-            </p>
-            <KeybindInput v-model="shortcutNavigateForward" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
@@ -748,12 +1359,18 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             <KeybindInput v-model="shortcutToggleLike" @change="settingsChanged" />
           </div>
           <div class="setting">
+            <p class="shortcut-title">
+              Shuffle<span v-if="memory.shortcutsShuffleRegisterFailed" class="material-symbols-outlined register-error">error</span>
+            </p>
+            <KeybindInput v-model="shortcutShuffle" @change="settingsChanged" />
+          </div>
+          <div class="setting">
             <p class="shortcut-title">Repeat<span v-if="memory.shortcutsRepeatRegisterFailed" class="material-symbols-outlined register-error">error</span></p>
             <KeybindInput v-model="shortcutRepeat" @change="settingsChanged" />
           </div>
           <div class="setting">
             <p class="shortcut-title">
-              Increase Volume<span
+              Increase volume<span
                 v-if="memory.shortcutsVolumeUpRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
@@ -764,7 +1381,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           </div>
           <div class="setting">
             <p class="shortcut-title">
-              Decrease Volume<span
+              Decrease volume<span
                 v-if="memory.shortcutsVolumeDownRegisterFailed"
                 class="material-symbols-outlined register-error"
                 title="Failed to register keybind. Does another application have this keybind?"
@@ -772,6 +1389,18 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
               >
             </p>
             <KeybindInput v-model="shortcutVolumeDown" @change="settingsChanged" />
+          </div>
+          <div class="setting">
+            <p class="shortcut-title">
+              Navigate back<span v-if="memory.shortcutsNavigateBackRegisterFailed" class="material-symbols-outlined register-error">error</span>
+            </p>
+            <KeybindInput v-model="shortcutNavigateBack" @change="settingsChanged" />
+          </div>
+          <div class="setting">
+            <p class="shortcut-title">
+              Navigate forward<span v-if="memory.shortcutsNavigateForwardRegisterFailed" class="material-symbols-outlined register-error">error</span>
+            </p>
+            <KeybindInput v-model="shortcutNavigateForward" @change="settingsChanged" />
           </div>
           <AppSetting
             v-model="shortcutsVolumeDelta"
@@ -785,10 +1414,11 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
           />
         </div>
 
-        <div v-if="currentTab === 99" class="about-tab">
-          <img class="icon" :src="logo" />
+        <!-- About -->
+        <div v-if="currentTab === Tab.About" class="about-tab">
+          <img class="icon" :src="logo" alt="" />
           <h2 class="app-name">Spotlight Desktop</h2>
-          <p class="made-by">An independent client for Spotify. Not affiliated with or endorsed by Spotify.</p>
+          <p class="made-by">An independent desktop client for Spotify. Not affiliated with or endorsed by Spotify.</p>
           <p class="made-by">Created and maintained by AaranCloud</p>
           <button class="repository-button" @click="openRepository"><span class="material-symbols-outlined">code</span>View source</button>
           <button v-if="updateState === 'ready'" class="update-button" @click="restartApplicationForUpdate">
@@ -1022,11 +1652,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   justify-content: space-between;
 }
 
-.general-tab,
-.appearance-tab,
-.playback-tab,
-.integrations-tab,
-.shortcuts-tab {
+.settings-section {
   max-width: 760px;
   padding: 4px 20px;
   background: rgba(255, 255, 255, 0.025);
@@ -1059,118 +1685,216 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   user-select: text;
 }
 
-.ad-controls > header {
-  padding: 16px 0 4px;
-  font-size: 14px;
-}
-.ad-controls > header p {
-  margin: 4px 0 0;
-  color: #c4bccc;
-  font-size: 12px;
-  line-height: 1.45;
-}
-.ad-controls:has(header) {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+.settings-section + .settings-section {
+  margin-top: 18px;
 }
 
-.equalizer {
-  margin-top: 22px;
-  padding-top: 12px;
-  border-top: 1px solid #35313c;
-}
-.eq-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin: 16px 0 22px;
-  flex-wrap: wrap;
-}
-.eq-toolbar label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.eq-toolbar select,
-.eq-toolbar button {
-  background: #25222c;
-  color: #f6f3fa;
-  border: 1px solid #49414f;
-  border-radius: 8px;
-  padding: 9px 12px;
-  font: inherit;
-}
-.eq-bands {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px 28px;
-  margin: 16px 0;
-}
-.eq-band {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.eq-band span {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 13px;
-}
-.eq-band output {
-  font-variant-numeric: tabular-nums;
-  color: #c4bccc;
-}
-.eq-band input {
-  width: 100%;
-  margin: 0;
-  accent-color: #ff4949;
-}
-.eq-status,
-.eq-note {
-  line-height: 1.5;
-  font-size: 13px;
-  color: #c4bccc;
-  margin-top: 14px;
-}
-.eq-note {
-  font-size: 12px;
-}
-@media (max-width: 800px) {
-  .eq-bands {
-    grid-template-columns: 1fr;
-  }
-}
-
-.quality-card {
+.info-card {
   display: flex;
   gap: 15px;
   margin: 16px 0 6px;
   padding: 17px 18px;
   border: 1px solid rgba(255, 49, 95, 0.24);
   border-radius: 12px;
-  background: linear-gradient(135deg, rgba(255, 0, 64, 0.12), rgba(106, 80, 255, 0.08));
+  background: linear-gradient(135deg, rgba(255, 0, 64, 0.1), rgba(106, 80, 255, 0.07));
+  user-select: text;
 }
-
-.quality-card > .material-symbols-outlined {
+.info-card > .material-symbols-outlined {
   color: #ff315f;
   font-size: 26px;
 }
-
-.quality-card strong {
+.info-card strong {
   display: block;
   margin-bottom: 5px;
   color: #fff;
   font-size: 14px;
 }
-
-.quality-card p,
-.quality-card small {
-  display: block;
-  margin: 0;
+.info-card p,
+.info-card small,
+.info-card li {
   color: #aaa6af;
   line-height: 1.5;
+  font-size: 13px;
+}
+.info-card p {
+  margin: 0 0 6px;
+}
+.info-card small {
+  display: block;
+  margin-top: 7px;
+  color: #8e8994;
+  font-size: 12px;
+}
+.steps {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+.steps li {
+  margin: 4px 0;
+}
+.steps b,
+.info-card b {
+  color: #e6e2ea;
+}
+.content a {
+  color: #ff7a86;
+}
+.redirect-uri {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.redirect-uri code {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #17151b;
+  color: #f1edf4;
+  user-select: all;
+}
+
+.mode-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin: 16px 0 6px;
+}
+.mode-card {
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+}
+.mode-card.selected {
+  border-color: rgba(255, 82, 97, 0.55);
+  background: linear-gradient(135deg, rgba(255, 0, 64, 0.12), rgba(106, 80, 255, 0.08));
+}
+.mode-card header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+}
+.mode-card header .material-symbols-outlined {
+  color: #ff5261;
+}
+.mode-card ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.mode-card li {
+  margin: 4px 0;
+  color: #aaa6af;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.inline-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #d8d3dc;
+  background: rgba(255, 255, 255, 0.04);
+}
+.inline-note.warning .material-symbols-outlined {
+  color: #ffb347;
+}
+.inline-note.ok .material-symbols-outlined {
+  color: #4fd18b;
+}
+
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+.field-row input,
+.field-row select {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 8px;
+  color: inherit;
+  background: #17151b;
+  border: 1px solid #45404d;
+  border-radius: 6px;
+  font: inherit;
+}
+.field-row button .material-symbols-outlined,
+.small-button .material-symbols-outlined {
+  margin-right: 4px;
+  font-size: 18px;
+}
+.small-button {
+  padding: 4px 8px;
+  margin: 0;
+}
+.primary-button {
+  background: #d83345;
+  color: #fff;
+}
+.primary-button:hover {
+  background: #ea4456;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.field-error {
+  margin: 6px 0 0;
+  color: #ff7a86;
+  font-size: 12px;
+}
+.muted {
+  margin: 6px 0 0;
+  color: #8e8994;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.device-list {
+  list-style: none;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.device-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin: 4px 0;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+}
+.device-list li.active {
+  border-color: rgba(79, 209, 139, 0.45);
+}
+.device-icon {
+  color: #aaa6af;
+}
+.device-name {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+.device-name b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-name small {
+  color: #8e8994;
+}
+.lastfm-credentials {
+  margin: 8px 0;
 }
 
 .token-controls {
@@ -1225,11 +1949,6 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
   gap: 9px;
   color: #aaa6af;
   font-size: 12px;
-}
-
-.quality-card small {
-  margin-top: 7px;
-  color: #817d86;
 }
 
 .setting.indented {

@@ -1,9 +1,39 @@
 # Changelog
 
-## 0.1.0 — Foundation
+## 0.1.0 — First development release
 
-- New application: Spotlight Desktop, an independent desktop client for Spotify. Not affiliated with or endorsed by Spotify.
-- Electron is the castlabs Electron for Content Security build (Widevine), so Spotify's web player can play protected content.
-- Playback is behind a provider interface with two modes: the in-app web player and Spotify Connect remote control.
-- Carries over the desktop shell, Small Display mode, Stream Deck companion server, Discord Rich Presence, ListenBrainz, now-playing export, themes, shortcuts and tray from YTM Desktop.
-- Removes all YouTube Music code, including ad blocking, ad skipping, SponsorBlock, the equalizer and volume ratio.
+Spotlight Desktop is a new, independent desktop client for Spotify, based on YTM Desktop 3.5.7. It is not affiliated with or endorsed by Spotify.
+
+### Playback
+
+- Two playback modes behind one provider interface, switchable in **Settings → Playback**:
+  - **Built-in web player**: Spotify's web player in a castlabs Widevine Electron build. Spotlight reads state and sends commands through the page's own controls, with the Widevine status and a friendly notice when protected playback is unavailable. Output-device selection; no in-app EQ (the stream is DRM-protected).
+  - **Spotify Connect**: controls the official Spotify app or any Connect device through the Spotify Web API, signed in with your own developer Client ID (Authorization Code + PKCE, loopback redirect on `127.0.0.1:4381`). Keeps the official app's quality, including lossless, and works with system-wide EQ. Device picker, preferred device, automatic transfer and optional launch of the official app.
+- Uses only Web API endpoints available to new developer apps as of 2026 (the new `/me/library` endpoints, search capped at 10 per type, no `/browse`, recommendations or audio features).
+
+### Interface
+
+- New main window design with four themes (Midnight, Graphite, Aurora, Daylight) and optional colour tint from the album artwork.
+- Native Connect-mode window: Home, Search, Your Library, Now Playing and Up Next.
+- Compact mini-player.
+- Small Display mode ported to the new player model: Now Playing, paged Up Next, Browse (Home, Search, Library), display picker, portrait and landscape, device picker in Connect mode.
+- Rebuilt Settings with General, Appearance, Playback, Spotify Connect, Audio, Integrations, Shortcuts and About tabs, including step-by-step developer-app setup and a copyable redirect URI.
+
+### Integrations
+
+- Companion server on `127.0.0.1:9873` with pairing. The v1 API stays compatible with YTM Desktop Stream Deck plugins (change the port); the new v2 API exposes Spotify-native state, commands, devices and playlists over REST and Socket.IO.
+- Discord Rich Presence as a Listening activity, with an optional user-supplied Discord application id.
+- ListenBrainz scrobbling, and new Last.fm scrobbling with your own API account.
+- Now-playing export for OBS now also writes the cover art.
+- Notifications include the album and replace the previous one.
+- Optional media keys in Connect mode.
+
+### Removed
+
+- All YouTube Music code, including ad blocking, ad skipping, SponsorBlock, the equalizer and the volume ratio. Spotlight never blocks or skips Spotify's ads, never uses librespot and never downloads or decrypts streams.
+
+### Known limitations
+
+- The web-player integration depends on the markup of open.spotify.com and has not yet been exercised while signed in.
+- Unsigned (non-EVS) builds may be refused Widevine playback or limited in quality by Spotify.
+- The built-in Discord application id is not set yet.

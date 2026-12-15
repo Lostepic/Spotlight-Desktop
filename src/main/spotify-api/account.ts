@@ -1,0 +1,342 @@
+import { EventEmitter } from "events";
+import { net, safeStorage, shell } from "electron";
+import log from "electron-log";
+import type Conf from "conf";
+import type MemoryStore from "../memory-store";
+import type { ConnectStatus, MemoryStoreSchema, StoreSchema } from "../../shared/store/schema";
+import { SpotifyApiClient } from "./client";
+import { describeError, isSpotifyApiError, SpotifyApiError } from "./errors";
+import { startLoopbackReceiver, type LoopbackReceiver } from "./loopback";
+import { buildAuthorizeUrl, createCodeChallenge, createCodeVerifier, createState, isValidClientId } from "./pkce";
+import { exchangeCode, FetchLike, needsRefresh, refreshAccessToken, refreshDelay, refreshRetryDelay, TokenSet } from "./tokens";
+
+export type SpotifyAccountDeps = {
+  store: Conf<StoreSchema>;
+  memoryStore: MemoryStore<MemoryStoreSchema>;
+  /** Defaults to Electron net.fetch (follows system proxy settings). */
+  fetch?: FetchLike;
+  /** Defaults to shell.openExternal. */
+  openExternal?: (url: string) => Promise<void>;
+};
+
+export type SpotifyProfile = { id: string; displayName: string; product?: string };
+
+export type SpotifyAccountEvents = {
+  status: [ConnectStatus];
+  /** A usable session exists (after sign-in or a successful start-up refresh). */
+  signedIn: [];
+  signedOut: [];
+};
+
+const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * The Spotify account behind Connect mode: PKCE sign-in, token refresh and storage, the shared API client and
+ * the memory-store key "connectStatus". It lives for the whole app session regardless of playback mode, so the
+ * user can sign in from Settings before switching to Connect mode.
+ *
+ * Secrets: the refresh token is stored safeStorage-encrypted (hex) in connect.refreshToken; access tokens stay in
+ * memory. Neither is ever sent to a renderer.
+ */
+export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
+  public readonly api: SpotifyApiClient;
+  private readonly fetchImpl: FetchLike;
+  private readonly openExternal: (url: string) => Promise<void>;
+  private token: TokenSet | null = null;
+  private refreshing: Promise<TokenSet> | null = null;
+  private refreshTimer: NodeJS.Timeout | null = null;
+  private refreshFailures = 0;
+  private pendingSignIn: LoopbackReceiver | null = null;
+  private profile: SpotifyProfile | null = null;
+  private currentStatus: ConnectStatus = { state: "signedOut" };
+  private generation = 0;
+  private restoring: Promise<void> | null = null;
+
+  constructor(private readonly deps: SpotifyAccountDeps) {
+    super();
+    this.fetchImpl = deps.fetch ?? ((input, init) => net.fetch(input, init));
+    this.openExternal = deps.openExternal ?? (url => shell.openExternal(url));
+    this.api = new SpotifyApiClient({ fetch: this.fetchImpl, getAccessToken: force => this.getAccessToken(force) });
+
+    deps.store.onDidChange("connect", (current, previous) => {
+      // A refresh token only works with the Client ID that issued it.
+      if (current?.clientId !== previous?.clientId && (this.token || this.readRefreshToken())) {
+        log.info("Spotify Client ID changed, signing out of the previous app");
+        this.signOut();
+      }
+    });
+  }
+
+  public get status(): ConnectStatus {
+    return this.currentStatus;
+  }
+
+  public get userProfile(): SpotifyProfile | null {
+    return this.profile;
+  }
+
+  public get clientId(): string {
+    return (this.deps.store.get("connect.clientId") ?? "").trim();
+  }
+
+  /** True when a refresh token is stored (the session may still turn out to be revoked). */
+  public hasSession(): boolean {
+    return !!this.token || !!this.readRefreshToken();
+  }
+
+  public isSignedIn(): boolean {
+    return this.currentStatus.state === "signedIn";
+  }
+
+  /** Restores a stored session. Safe to call more than once. */
+  public restore(): Promise<void> {
+    this.restoring ??= this.restoreSession().finally(() => (this.restoring = null));
+    return this.restoring;
+  }
+
+  private async restoreSession(): Promise<void> {
+    if (this.currentStatus.state === "signedIn" || this.currentStatus.state === "signingIn") return;
+    if (!this.readRefreshToken()) {
+      this.setStatus({ state: "signedOut" });
+      return;
+    }
+    if (!isValidClientId(this.clientId)) {
+      this.setStatus({ state: "error", message: "Enter your Spotify app's Client ID in Settings." });
+      return;
+    }
+    try {
+      await this.getAccessToken(true);
+      await this.loadProfile();
+      this.setStatus(this.signedInStatus());
+      this.emit("signedIn");
+    } catch (error) {
+      if (!this.readRefreshToken()) return; // refresh() already signed out
+      log.warn("Could not restore the Spotify session", error instanceof Error ? error.message : error);
+      this.setStatus({ state: "error", message: describeError(error) });
+      this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++));
+    }
+  }
+
+  /**
+   * Starts PKCE sign-in in the user's default browser and waits for the loopback redirect.
+   * Resolves true when signed in. Never throws; failures are reported through connectStatus.
+   */
+  public async signIn(): Promise<boolean> {
+    const clientId = this.clientId;
+    if (!isValidClientId(clientId)) {
+      this.setStatus({ state: "error", message: "Enter your Spotify app's Client ID in Settings first." });
+      return false;
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      this.setStatus({ state: "error", message: "Secure storage is unavailable on this system, so the sign-in cannot be saved." });
+      return false;
+    }
+    this.cancelSignIn();
+    const generation = ++this.generation;
+    const verifier = createCodeVerifier();
+    const state = createState();
+    let receiver: LoopbackReceiver;
+    try {
+      receiver = await startLoopbackReceiver(state, SIGN_IN_TIMEOUT_MS);
+    } catch (error) {
+      log.warn("Could not start the Spotify sign-in listener", error);
+      this.setStatus({ state: "error", message: "Could not listen for the Spotify sign-in on 127.0.0.1." });
+      return false;
+    }
+    this.pendingSignIn = receiver;
+    this.setStatus({ state: "signingIn", message: "Finish signing in in your browser." });
+    try {
+      await this.openExternal(buildAuthorizeUrl({ clientId, redirectUri: receiver.redirectUri, codeChallenge: createCodeChallenge(verifier), state }));
+      const callback = await receiver.result;
+      if (generation !== this.generation) return false;
+      if (!callback.ok || !callback.code) {
+        this.setStatus({
+          state: "error",
+          message: callback.error === "access_denied" ? "Spotify access was not granted." : `Sign-in failed (${callback.error}).`
+        });
+        return false;
+      }
+      const token = await exchangeCode(this.fetchImpl, { clientId, code: callback.code, redirectUri: receiver.redirectUri, codeVerifier: verifier });
+      if (generation !== this.generation) return false;
+      this.acceptToken(token);
+      await this.loadProfile().catch(error => log.warn("Could not load the Spotify profile", error instanceof Error ? error.message : error));
+      this.setStatus(this.signedInStatus());
+      log.info("Signed in to Spotify");
+      this.emit("signedIn");
+      return true;
+    } catch (error) {
+      if (generation !== this.generation) return false;
+      log.warn("Spotify sign-in failed", error instanceof Error ? error.message : error);
+      const message =
+        isSpotifyApiError(error, "UNAUTHORIZED") && /redirect/i.test(error.message)
+          ? "Spotify rejected the redirect URI. Add http://127.0.0.1:4381/callback to your Spotify app."
+          : error instanceof Error && /timed out|cancelled/.test(error.message)
+            ? `Sign-in ${error.message.includes("timed out") ? "timed out" : "was cancelled"}.`
+            : describeError(error);
+      this.setStatus(this.token ? { ...this.signedInStatus(), message } : { state: "error", message });
+      return false;
+    } finally {
+      if (this.pendingSignIn === receiver) this.pendingSignIn = null;
+      receiver.close();
+    }
+  }
+
+  public cancelSignIn(): void {
+    if (!this.pendingSignIn) return;
+    this.generation++;
+    this.pendingSignIn.close();
+    this.pendingSignIn = null;
+    this.setStatus(this.token ? this.signedInStatus() : { state: "signedOut" });
+  }
+
+  /** Forgets the session locally. Spotify has no token revocation endpoint; users can remove access at spotify.com/account/apps. */
+  public signOut(): boolean {
+    this.generation++;
+    this.pendingSignIn?.close();
+    this.pendingSignIn = null;
+    this.token = null;
+    this.profile = null;
+    this.refreshing = null;
+    this.refreshFailures = 0;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    try {
+      if (this.deps.store.get("connect.refreshToken") !== null) this.deps.store.set("connect.refreshToken", null);
+    } catch (error) {
+      log.warn("Could not clear the stored Spotify session", error);
+    }
+    this.setStatus({ state: "signedOut" });
+    this.emit("signedOut");
+    return true;
+  }
+
+  /** A valid access token, refreshing first when needed. force = the API rejected the current one. */
+  public async getAccessToken(force = false): Promise<string> {
+    if (!force && this.token && !needsRefresh(this.token, Date.now())) return this.token.accessToken;
+    return (await this.refresh()).accessToken;
+  }
+
+  /** Publishes a Connect playback issue (no device, Premium required ...) without changing sign-in state. */
+  public setIssue(issue: ConnectStatus["issue"] | undefined, message?: string): void {
+    if (this.currentStatus.state !== "signedIn") return;
+    if (this.currentStatus.issue === issue && this.currentStatus.message === message) return;
+    this.setStatus({ ...this.signedInStatus(), ...(issue ? { issue } : {}), ...(message ? { message } : {}) });
+  }
+
+  public dispose(): void {
+    this.cancelSignIn();
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+  }
+
+  private refresh(): Promise<TokenSet> {
+    if (this.refreshing) return this.refreshing;
+    const generation = this.generation;
+    const refreshToken = this.token?.refreshToken ?? this.readRefreshToken();
+    if (!refreshToken) return Promise.reject(new SpotifyApiError("UNAUTHORIZED", "Not signed in to Spotify"));
+    const clientId = this.clientId;
+    if (!isValidClientId(clientId)) return Promise.reject(new SpotifyApiError("UNAUTHORIZED", "No Spotify Client ID configured"));
+    this.refreshing = refreshAccessToken(this.fetchImpl, { clientId, refreshToken })
+      .then(token => {
+        if (generation !== this.generation) throw new SpotifyApiError("UNAUTHORIZED", "Signed out");
+        this.refreshFailures = 0;
+        this.acceptToken(token);
+        return token;
+      })
+      .catch(error => {
+        if (generation === this.generation && isSpotifyApiError(error, "UNAUTHORIZED") && error.status >= 400) {
+          // invalid_grant / invalid_client: the session is gone for good.
+          log.warn("Spotify rejected the stored session; signing out", error.reason ?? error.message);
+          this.signOut();
+          this.setStatus({ state: "signedOut", message: "Your Spotify session expired. Sign in again." });
+        }
+        throw error;
+      })
+      .finally(() => {
+        this.refreshing = null;
+      });
+    return this.refreshing;
+  }
+
+  private acceptToken(token: TokenSet): void {
+    const previousRefresh = this.token?.refreshToken ?? this.readRefreshToken();
+    this.token = token;
+    if (token.refreshToken !== previousRefresh) this.writeRefreshToken(token.refreshToken);
+    this.scheduleRefresh(refreshDelay(token.expiresAt, Date.now()));
+  }
+
+  private scheduleRefresh(delay: number): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      this.refresh()
+        .then(async () => {
+          // Recovering from a failed start-up restore (e.g. the PC was offline): announce the session now.
+          if (this.currentStatus.state === "signedIn" || this.currentStatus.state === "signingIn") return;
+          if (!this.profile) await this.loadProfile().catch((): undefined => undefined);
+          this.setStatus(this.signedInStatus());
+          this.emit("signedIn");
+        })
+        .catch(error => {
+          if (!this.hasSession()) return;
+          log.warn("Spotify token refresh failed, retrying", error instanceof Error ? error.message : error);
+          this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++));
+        });
+    }, delay);
+    this.refreshTimer.unref?.();
+  }
+
+  private async loadProfile(): Promise<void> {
+    const me = await this.api.getMe();
+    if (!me?.id) return;
+    this.profile = { id: me.id, displayName: me.display_name || me.id, ...(me.product ? { product: me.product } : {}) };
+  }
+
+  private signedInStatus(): ConnectStatus {
+    return {
+      state: "signedIn",
+      ...(this.profile?.displayName ? { displayName: this.profile.displayName } : {}),
+      ...(this.profile?.product ? { product: this.profile.product } : {})
+    };
+  }
+
+  private setStatus(status: ConnectStatus): void {
+    this.currentStatus = status;
+    this.deps.memoryStore.set("connectStatus", status);
+    this.emit("status", status);
+  }
+
+  private readRefreshToken(): string | null {
+    const encrypted = this.deps.store.get("connect.refreshToken");
+    if (typeof encrypted !== "string" || !encrypted || !safeStorage.isEncryptionAvailable()) return null;
+    try {
+      return safeStorage.decryptString(Buffer.from(encrypted, "hex")) || null;
+    } catch {
+      log.warn("Could not decrypt the stored Spotify session");
+      return null;
+    }
+  }
+
+  private writeRefreshToken(refreshToken: string): void {
+    if (!safeStorage.isEncryptionAvailable()) {
+      log.warn("safeStorage unavailable; the Spotify session will not survive a restart");
+      return;
+    }
+    try {
+      this.deps.store.set("connect.refreshToken", safeStorage.encryptString(refreshToken).toString("hex"));
+    } catch (error) {
+      log.warn("Could not store the Spotify session", error);
+    }
+  }
+}
+
+let account: SpotifyAccount | null = null;
+
+/** The app-wide account. The first caller's deps win (store and memoryStore are app singletons). */
+export function getSpotifyAccount(deps: SpotifyAccountDeps): SpotifyAccount {
+  if (!account) {
+    account = new SpotifyAccount(deps);
+    void account.restore();
+  }
+  return account;
+}

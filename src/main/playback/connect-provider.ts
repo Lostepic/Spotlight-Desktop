@@ -1,30 +1,725 @@
-import { BasePlaybackProvider } from "./provider";
-import type { PlayerCommand } from "../../shared/playback";
+import { shell } from "electron";
+import log from "electron-log";
+import { BasePlaybackProvider, type PlaybackProviderContext } from "./provider";
+import { PlaybackState } from "../../shared/playback";
+import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, Track } from "../../shared/playback";
+import type { ConnectStatus } from "../../shared/store/schema";
+import {
+  browseResult,
+  CONNECT_AUDIO_QUALITY,
+  describeError,
+  estimateProgress,
+  getSpotifyAccount,
+  isContextUri,
+  isSpotifyApiError,
+  likedSongsItem,
+  mapDevice,
+  mapPlaybackState,
+  mapQueue,
+  mapSearch,
+  playlistItem,
+  albumItem,
+  artistItem,
+  progressDrifted,
+  queuesEqual,
+  recentlyPlayedItems,
+  section,
+  toApiRepeat,
+  trackItem,
+  uriKind,
+  type ConnectPlaybackFields,
+  type SpotifyAccount
+} from "../spotify-api";
+import type { ApiDevice } from "../spotify-api/types";
+
+/** Poll intervals for GET /me/player. */
+export const POLL_PLAYING_MS = 1000;
+export const POLL_PAUSED_MS = 5000;
+export const POLL_IDLE_MAX_MS = 30_000;
+/** How often the queue is refreshed while playing (it is always refreshed on track changes). */
+const QUEUE_REFRESH_MS = 30_000;
+const QUEUE_REFRESH_WATCHED_MS = 5_000;
+/** How long to wait for the official app to register as a Connect device after launching it. */
+const APP_LAUNCH_WAIT_MS = 30_000;
+const APP_LAUNCH_POLL_MS = 2_000;
+
+/** Idle backoff: 5s, 10s, 20s, then 30s. */
+export function idleDelay(idleStreak: number): number {
+  return Math.min(POLL_IDLE_MAX_MS, POLL_PAUSED_MS * 2 ** Math.max(0, Math.min(3, idleStreak - 1)));
+}
+
+/** Picks the device to activate: the preferred one, then an active one, then a computer, then anything controllable. */
+export function pickDevice(devices: PlaybackDevice[], preferredId: string | null | undefined): PlaybackDevice | null {
+  const usable = devices.filter(device => !device.restricted);
+  return (
+    usable.find(device => device.id === preferredId) ??
+    usable.find(device => device.active) ??
+    usable.find(device => device.type.toLowerCase() === "computer") ??
+    usable[0] ??
+    null
+  );
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+type Sample = { trackUri: string; progressMs: number; progressUpdatedAt: number; state: PlaybackState; durationMs: number };
 
 /**
- * Connect mode: controls the official Spotify app (or any Spotify Connect device) through the
- * Spotify Web API. OAuth Authorization Code + PKCE with a loopback redirect on 127.0.0.1 and the
- * user's own Client ID (setting connect.clientId). Tokens live in safeStorage (connect.refreshToken).
+ * Connect mode: controls the official Spotify app (or any Spotify Connect device) through the Spotify Web API.
+ * Spotlight plays no audio itself here, so the official app keeps its full quality (up to lossless) and
+ * system-wide EQ applies to it.
  *
- * OWNER: connect agent. Stub only. The API client belongs in src/main/spotify-api/**.
- *  - start(): load/refresh tokens, begin polling GET /me/player (+ /me/player/queue), emit snapshots.
- *  - execute(): map commands to Web API calls (play/pause/next/previous/seek/volume/shuffle/repeat/queue/transfer).
- *  - listDevices(), search(), browse(), listPlaylists(): return data (non-null BrowseResult).
- *  - Publish sign-in state to memoryStore "connectStatus".
+ * - Polls GET /me/player: every 1s while playing, 5s while paused, 5s..30s backoff while nothing plays.
+ * - Progress is interpolated locally between polls; a new progress value is only published when the track or
+ *   state changes or the sample drifts more than 1.5s from the estimate, so consumers' own interpolation stays smooth.
+ * - The queue (GET /me/player/queue) is fetched on track changes and every 30s while playing (5s when watched).
+ * - Liked status comes from GET /me/library/contains (the per-type /me/tracks/contains was removed in February 2026).
+ * - When no device is active, commands transfer playback to the preferred device (connect.autoTransfer) and,
+ *   when there is no device at all, launch the official app (spotify: URI) and transfer once it appears.
  */
 export default class ConnectProvider extends BasePlaybackProvider {
   public readonly id = "connect" as const;
   public readonly usesPlayerView = false;
 
+  private readonly account: SpotifyAccount;
+  private running = false;
+  private pollTimer: NodeJS.Timeout | null = null;
+  private polling: Promise<void> | null = null;
+  private idleStreak = 0;
+  private errorStreak = 0;
+  private rateLimitedUntil = 0;
+  private startupDeviceCheckDone = false;
+
+  private fields: ConnectPlaybackFields | null = null;
+  private sample: Sample | null = null;
+  private track: Track | null = null;
+  private volume = 50;
+  private muted = false;
+  private volumeBeforeMute: number | null = null;
+  private queue: Queue | null = null;
+  private queueFetchedAt = 0;
+  private queueTrackUri = "";
+  private queueWatched = false;
+  private likedCache: { uri: string; liked: boolean } | null = null;
+  private ensuringDevice: Promise<string | null> | null = null;
+
+  private readonly onSignedIn = () => {
+    if (!this.running) return;
+    this.startupDeviceCheckDone = false;
+    this.schedulePoll(0);
+  };
+
+  private readonly onSignedOut = () => {
+    if (!this.running) return;
+    this.clearPoll();
+    this.resetLocalState();
+    this.emitSnapshot({ track: null, state: PlaybackState.Unknown, progressMs: 0, queue: null, context: null, device: null });
+  };
+
+  constructor(context: PlaybackProviderContext, account?: SpotifyAccount) {
+    super(context);
+    this.account = account ?? getSpotifyAccount({ store: context.store, memoryStore: context.memoryStore });
+  }
+
   public async start(): Promise<void> {
-    // Filled in by the connect agent.
+    this.running = true;
+    this.account.on("signedIn", this.onSignedIn);
+    this.account.on("signedOut", this.onSignedOut);
+    this.emitSnapshot({ audioQuality: CONNECT_AUDIO_QUALITY });
+    if (this.account.isSignedIn()) this.schedulePoll(0);
+    else if (this.account.hasSession()) void this.account.restore();
+    else log.info("Connect mode: not signed in to Spotify. Sign in from Settings.");
   }
 
   public async stop(): Promise<void> {
-    // Filled in by the connect agent.
+    this.running = false;
+    this.clearPoll();
+    this.account.off("signedIn", this.onSignedIn);
+    this.account.off("signedOut", this.onSignedOut);
+    this.account.setIssue(undefined);
+    await this.polling?.catch((): undefined => undefined);
+    this.resetLocalState();
   }
 
-  public async execute(command: PlayerCommand): Promise<void> {
-    void command;
+  /** Raise the queue refresh rate while a queue view (Small Display Up Next) is open. */
+  public setQueueWatched(watched: boolean): void {
+    this.queueWatched = watched;
+    if (watched && this.running) void this.refreshQueue(true);
   }
+
+  // ---------------------------------------------------------------- polling
+
+  private clearPoll(): void {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private schedulePoll(delay: number): void {
+    if (!this.running) return;
+    this.clearPoll();
+    const wait = Math.max(delay, this.rateLimitedUntil - Date.now(), 0);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      this.polling = this.poll().finally(() => (this.polling = null));
+    }, wait);
+  }
+
+  private nextDelay(): number {
+    if (!this.fields?.track) return idleDelay(this.idleStreak);
+    if (this.fields.state !== PlaybackState.Playing) return POLL_PAUSED_MS;
+    // Poll right after the track should end so the next track shows up promptly.
+    const remaining = (this.fields.track.durationMs || 0) - estimateProgress(this.sampleFor(this.fields), Date.now());
+    return remaining > 0 && remaining < POLL_PLAYING_MS ? remaining + 250 : POLL_PLAYING_MS;
+  }
+
+  private async poll(): Promise<void> {
+    if (!this.running) return;
+    if (!this.account.isSignedIn()) return; // resumed by the signedIn event
+    const startedAt = Date.now();
+    try {
+      const api = await this.account.api.getPlaybackState();
+      if (!this.running) return;
+      const sampledAt = Date.now();
+      this.errorStreak = 0;
+      const fields = mapPlaybackState(api, sampledAt, sampledAt - startedAt);
+      if (!api || !fields.track) {
+        this.idleStreak++;
+        if (!api) this.account.setIssue("noActiveDevice", "Nothing is playing on your Spotify devices. Press play or pick a device.");
+      } else {
+        this.idleStreak = 0;
+        this.account.setIssue(undefined);
+      }
+      this.apply(fields);
+      if (!api && !this.startupDeviceCheckDone) {
+        this.startupDeviceCheckDone = true;
+        void this.startupDeviceCheck();
+      }
+      if (fields.track) await this.afterPoll(fields.track);
+    } catch (error) {
+      this.handleError(error, "poll");
+      this.errorStreak++;
+    } finally {
+      if (this.running && this.account.isSignedIn()) this.schedulePoll(this.errorStreak ? idleDelay(this.errorStreak) : this.nextDelay());
+    }
+  }
+
+  private async afterPoll(track: Track): Promise<void> {
+    if (track.uri !== this.queueTrackUri) {
+      await Promise.all([this.refreshLiked(track), this.refreshQueue(true)]);
+    } else if (this.fields?.state === PlaybackState.Playing || this.queueWatched) {
+      await this.refreshQueue(false);
+    }
+  }
+
+  private sampleFor(fields: ConnectPlaybackFields): Sample {
+    return (
+      this.sample ?? {
+        trackUri: fields.track?.uri ?? "",
+        progressMs: fields.progressMs,
+        progressUpdatedAt: fields.progressUpdatedAt,
+        state: fields.state,
+        durationMs: fields.track?.durationMs ?? 0
+      }
+    );
+  }
+
+  /** Publishes only what changed since the last poll. */
+  private apply(fields: ConnectPlaybackFields): void {
+    const previous = this.fields;
+    const partial: Partial<PlayerSnapshot> = {};
+    const trackChanged = (previous?.track?.uri ?? "") !== (fields.track?.uri ?? "") || (!previous && !!fields.track);
+
+    if (trackChanged || (fields.track && this.track && fields.track.title !== this.track.title)) {
+      const liked = fields.track && this.likedCache?.uri === fields.track.uri ? this.likedCache.liked : null;
+      this.track = fields.track ? { ...fields.track, liked } : null;
+      partial.track = this.track;
+    }
+    if (!previous || previous.state !== fields.state) partial.state = fields.state;
+    if (!previous || previous.shuffle !== fields.shuffle) partial.shuffle = fields.shuffle;
+    if (!previous || previous.repeat !== fields.repeat) partial.repeat = fields.repeat;
+    if (!previous || (previous.context?.uri ?? "") !== (fields.context?.uri ?? "")) partial.context = fields.context;
+    if (!previous || !sameDevice(previous.device, fields.device)) partial.device = fields.device;
+
+    if (typeof fields.volume === "number" && fields.volume !== this.volume) {
+      this.volume = fields.volume;
+      partial.volume = fields.volume;
+    }
+    const muted = this.volumeBeforeMute !== null && this.volume === 0;
+    if (muted !== this.muted) {
+      this.muted = muted;
+      partial.muted = muted;
+    }
+    if (this.volume > 0) this.volumeBeforeMute = null;
+
+    // Progress: only publish when the local estimate is off, so consumers interpolate smoothly between polls.
+    const now = fields.progressUpdatedAt;
+    const estimate = this.sample && !trackChanged ? estimateProgress(this.sample, now) : null;
+    if (estimate === null || partial.state !== undefined || progressDrifted(estimate, fields.progressMs)) {
+      this.sample = {
+        trackUri: fields.track?.uri ?? "",
+        progressMs: fields.progressMs,
+        progressUpdatedAt: now,
+        state: fields.state,
+        durationMs: fields.track?.durationMs ?? 0
+      };
+      partial.progressMs = fields.progressMs;
+      partial.progressUpdatedAt = now;
+    } else if (this.sample) {
+      this.sample.state = fields.state;
+    }
+
+    if (!fields.track && this.queue) {
+      this.queue = null;
+      this.queueTrackUri = "";
+      partial.queue = null;
+    }
+
+    this.fields = fields;
+    if (Object.keys(partial).length) this.emitSnapshot(partial);
+  }
+
+  private async refreshLiked(track: Track): Promise<void> {
+    if (!/^spotify:(track|episode):/.test(track.uri)) return;
+    try {
+      const [liked] = await this.account.api.libraryContains([track.uri]);
+      if (typeof liked !== "boolean") return;
+      this.likedCache = { uri: track.uri, liked };
+      this.setLiked(track.uri, liked);
+    } catch (error) {
+      log.debug("Connect: liked status unavailable", error instanceof Error ? error.message : error);
+    }
+  }
+
+  private setLiked(uri: string, liked: boolean): void {
+    if (!this.track || this.track.uri !== uri || this.track.liked === liked) return;
+    this.track = { ...this.track, liked };
+    this.emitSnapshot({ track: this.track });
+  }
+
+  private async refreshQueue(force: boolean): Promise<void> {
+    const now = Date.now();
+    if (!force && now - this.queueFetchedAt < (this.queueWatched ? QUEUE_REFRESH_WATCHED_MS : QUEUE_REFRESH_MS)) return;
+    if (now < this.rateLimitedUntil) return;
+    this.queueFetchedAt = now;
+    try {
+      const queue = mapQueue(await this.account.api.getQueue());
+      if (!this.running) return;
+      this.queueTrackUri = this.fields?.track?.uri ?? "";
+      if (queuesEqual(queue, this.queue)) return;
+      this.queue = queue;
+      this.emitSnapshot({ queue });
+    } catch (error) {
+      this.handleError(error, "queue");
+    }
+  }
+
+  // ---------------------------------------------------------------- devices
+
+  /** On start: transfer to the preferred device / launch the app when configured to. */
+  private async startupDeviceCheck(): Promise<void> {
+    const { store } = this.context;
+    const autoTransfer = store.get("connect.autoTransfer") !== false;
+    const launch = store.get("connect.launchOfficialApp") === true;
+    if (!autoTransfer && !launch) return;
+    try {
+      const devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
+      const device = pickDevice(devices, store.get("connect.preferredDeviceId"));
+      if (device && autoTransfer) {
+        if (!device.active) await this.account.api.transferPlayback(device.id, false);
+        this.schedulePoll(500);
+      } else if (!device && launch) {
+        const id = await this.ensureDevice(true);
+        if (id) this.schedulePoll(500);
+      }
+    } catch (error) {
+      this.handleError(error, "devices");
+    }
+  }
+
+  /**
+   * Returns a device id to play on: an existing usable device, or (launchApp) the official app after starting
+   * it. Concurrent callers share one attempt.
+   */
+  private ensureDevice(launchApp: boolean): Promise<string | null> {
+    if (this.ensuringDevice) return this.ensuringDevice;
+    this.ensuringDevice = (async () => {
+      const preferred = this.context.store.get("connect.preferredDeviceId");
+      const find = async () =>
+        pickDevice(
+          (await this.account.api.getDevices()).map(mapDevice).filter((d): d is PlaybackDevice => !!d),
+          preferred
+        );
+      const existing = await find();
+      if (existing || !launchApp) return existing?.id ?? null;
+
+      log.info("Connect: no Spotify device available, launching the official app");
+      this.account.setIssue("launchingApp", "Starting the Spotify app...");
+      try {
+        await shell.openExternal("spotify:");
+      } catch (error) {
+        log.warn("Connect: could not launch the Spotify app", error instanceof Error ? error.message : error);
+        this.account.setIssue("noActiveDevice", "Could not start the Spotify app. Open it and try again.");
+        return null;
+      }
+      const deadline = Date.now() + APP_LAUNCH_WAIT_MS;
+      while (this.running && Date.now() < deadline) {
+        await sleep(APP_LAUNCH_POLL_MS);
+        const device = await find().catch((): null => null);
+        if (device) {
+          this.account.setIssue(undefined);
+          return device.id;
+        }
+      }
+      this.account.setIssue("noActiveDevice", "The Spotify app did not appear as a device. Make sure it is signed in to the same account.");
+      return null;
+    })().finally(() => (this.ensuringDevice = null));
+    return this.ensuringDevice;
+  }
+
+  public async listDevices(): Promise<PlaybackDevice[]> {
+    if (!this.account.isSignedIn()) return [];
+    try {
+      return (await this.account.api.getDevices()).map((device: ApiDevice) => mapDevice(device)).filter((device): device is PlaybackDevice => !!device);
+    } catch (error) {
+      this.handleError(error, "devices");
+      return [];
+    }
+  }
+
+  // ---------------------------------------------------------------- commands
+
+  public async execute(command: PlayerCommand): Promise<void> {
+    if (!this.running) return;
+    if (!this.account.isSignedIn()) {
+      log.info(`Connect: ignoring ${command.type}, not signed in to Spotify`);
+      return;
+    }
+    const api = this.account.api;
+    try {
+      switch (command.type) {
+        case "play":
+          await this.withDevice(deviceId => api.play(undefined, deviceId), true);
+          this.optimistic({ state: PlaybackState.Playing });
+          break;
+        case "pause":
+          await api.pause();
+          this.optimistic({ state: PlaybackState.Paused });
+          break;
+        case "playPause":
+          return this.execute({ type: this.fields?.state === PlaybackState.Playing ? "pause" : "play" });
+        case "next":
+          await this.withDevice(() => api.next());
+          break;
+        case "previous":
+          await this.withDevice(() => api.previous());
+          break;
+        case "seekTo": {
+          const duration = this.fields?.track?.durationMs;
+          const position = duration ? Math.min(command.positionMs, Math.max(0, duration - 500)) : command.positionMs;
+          await this.withDevice(() => api.seek(position));
+          this.optimisticProgress(position);
+          break;
+        }
+        case "setVolume":
+          this.volumeBeforeMute = null;
+          await this.withDevice(() => api.setVolume(command.volume));
+          this.optimisticVolume(command.volume, false);
+          break;
+        case "volumeUp":
+        case "volumeDown": {
+          // Normally normalised by the PlaybackManager; handled here too so the provider is self-contained.
+          const step = command.step ?? 10;
+          return this.execute({ type: "setVolume", volume: Math.max(0, Math.min(100, this.volume + (command.type === "volumeUp" ? step : -step))) });
+        }
+        case "mute":
+          if (this.muted || this.volume === 0) return;
+          this.volumeBeforeMute = this.volume;
+          await this.withDevice(() => api.setVolume(0));
+          this.optimisticVolume(0, true);
+          break;
+        case "unmute": {
+          const restore = this.volumeBeforeMute ?? (this.volume > 0 ? this.volume : 50);
+          this.volumeBeforeMute = null;
+          await this.withDevice(() => api.setVolume(restore));
+          this.optimisticVolume(restore, false);
+          break;
+        }
+        case "toggleShuffle":
+          return this.execute({ type: "setShuffle", shuffle: !(this.fields?.shuffle ?? false) });
+        case "setShuffle":
+          await this.withDevice(() => api.setShuffle(command.shuffle));
+          this.optimistic({ shuffle: command.shuffle });
+          break;
+        case "setRepeat":
+          await this.withDevice(() => api.setRepeat(toApiRepeat(command.repeat)));
+          this.optimistic({ repeat: command.repeat });
+          break;
+        case "cycleRepeat": {
+          const order = ["off", "context", "track"] as const;
+          const current = this.fields?.repeat ?? "off";
+          return this.execute({ type: "setRepeat", repeat: order[(order.indexOf(current) + 1) % order.length] as PlayerSnapshot["repeat"] });
+        }
+        case "toggleLike":
+          await this.toggleLike();
+          return;
+        case "playQueueIndex":
+          await this.playQueueIndex(command.index, command.uri);
+          break;
+        case "playUri":
+          await this.withDevice(deviceId => api.play(playBody(command.uri, command.contextUri), deviceId), true);
+          this.optimistic({ state: PlaybackState.Playing });
+          break;
+        case "transferToDevice":
+          await api.transferPlayback(command.deviceId, command.play);
+          this.context.store.set("connect.preferredDeviceId", command.deviceId);
+          this.account.setIssue(undefined);
+          break;
+      }
+    } catch (error) {
+      this.handleError(error, command.type);
+    }
+    this.schedulePoll(300);
+  }
+
+  /**
+   * Runs a player call. If Spotify reports no active device, picks one (launching the official app when there
+   * is none and connect.autoTransfer allows it) and retries. canTarget = the call accepts a device_id
+   * (play endpoints), otherwise playback is transferred first.
+   */
+  private async withDevice(run: (deviceId?: string) => Promise<void>, canTarget = false): Promise<void> {
+    try {
+      await run();
+      return;
+    } catch (error) {
+      if (!isSpotifyApiError(error, "NO_ACTIVE_DEVICE")) throw error;
+    }
+    if (this.context.store.get("connect.autoTransfer") === false) {
+      this.account.setIssue("noActiveDevice", "No active Spotify device. Pick a device or start playback in the Spotify app.");
+      return;
+    }
+    const deviceId = await this.ensureDevice(canTarget);
+    if (!deviceId) {
+      this.account.setIssue("noActiveDevice", "No Spotify device found. Open the Spotify app on this computer or another device.");
+      return;
+    }
+    if (canTarget) {
+      await run(deviceId);
+    } else {
+      await this.account.api.transferPlayback(deviceId, false);
+      await sleep(500);
+      await run();
+    }
+    this.account.setIssue(undefined);
+  }
+
+  private async toggleLike(): Promise<void> {
+    const track = this.track;
+    if (!track || !/^spotify:(track|episode):/.test(track.uri)) return;
+    let liked = track.liked;
+    if (typeof liked !== "boolean") {
+      [liked] = await this.account.api.libraryContains([track.uri]);
+      if (typeof liked !== "boolean") return;
+    }
+    if (liked) await this.account.api.removeFromLibrary([track.uri]);
+    else await this.account.api.saveToLibrary([track.uri]);
+    this.likedCache = { uri: track.uri, liked: !liked };
+    this.setLiked(track.uri, !liked);
+  }
+
+  /**
+   * The Web API cannot jump into the queue directly. Items from the current context are played with an
+   * offset into that context (keeps the context); anything else is reached by skipping forward.
+   */
+  private async playQueueIndex(index: number, uri?: string): Promise<void> {
+    const queue = this.queue;
+    const item = queue?.items[index];
+    if (!queue || !item || (uri && item.uri !== uri) || index === queue.currentIndex) return;
+    const contextUri = this.fields?.context?.uri;
+    if (contextUri && isContextUri(contextUri) && uriKind(contextUri) !== "artist" && !contextUri.endsWith(":collection")) {
+      try {
+        await this.account.api.play({ context_uri: contextUri, offset: { uri: item.uri } });
+        return;
+      } catch (error) {
+        if (!isSpotifyApiError(error) || error.status !== 404) throw error;
+        // Not part of the context (e.g. a manually queued song): fall through to skipping.
+      }
+    }
+    const skips = index - Math.max(0, queue.currentIndex);
+    if (skips <= 0 || skips > 20) {
+      await this.account.api.play({ uris: [item.uri] });
+      return;
+    }
+    for (let i = 0; i < skips; i++) {
+      await this.account.api.next();
+      if (i < skips - 1) await sleep(150);
+    }
+  }
+
+  private optimistic(partial: Partial<PlayerSnapshot>): void {
+    if (!this.fields) return;
+    if (partial.state !== undefined && partial.state !== this.fields.state && this.fields.track) {
+      const progress = estimateProgress(this.sampleFor(this.fields), Date.now());
+      this.fields = { ...this.fields, state: partial.state, progressMs: progress, progressUpdatedAt: Date.now() };
+      this.sample = { ...this.sampleFor(this.fields), progressMs: progress, progressUpdatedAt: Date.now(), state: partial.state };
+      partial = { ...partial, progressMs: progress, progressUpdatedAt: this.sample.progressUpdatedAt };
+    }
+    if (partial.shuffle !== undefined) this.fields = { ...this.fields, shuffle: partial.shuffle };
+    if (partial.repeat !== undefined) this.fields = { ...this.fields, repeat: partial.repeat };
+    this.emitSnapshot(partial);
+  }
+
+  private optimisticProgress(positionMs: number): void {
+    if (!this.fields?.track) return;
+    const now = Date.now();
+    this.fields = { ...this.fields, progressMs: positionMs, progressUpdatedAt: now };
+    this.sample = { ...this.sampleFor(this.fields), progressMs: positionMs, progressUpdatedAt: now, state: this.fields.state };
+    this.emitSnapshot({ progressMs: positionMs, progressUpdatedAt: now });
+  }
+
+  private optimisticVolume(volume: number, muted: boolean): void {
+    this.volume = volume;
+    this.muted = muted;
+    this.emitSnapshot({ volume, muted });
+  }
+
+  // ---------------------------------------------------------------- search / browse
+
+  public async search(query: string): Promise<BrowseResult> {
+    const trimmed = query.trim().slice(0, 200);
+    if (!trimmed) return browseResult("Search", []);
+    if (!this.account.isSignedIn()) return signedOutResult();
+    try {
+      return mapSearch(trimmed, await this.account.api.search(trimmed, ["track", "artist", "album", "playlist"]));
+    } catch (error) {
+      this.handleError(error, "search");
+      return browseResult(describeError(error), []);
+    }
+  }
+
+  public async browse(page: BrowsePage): Promise<BrowseResult> {
+    if (!this.account.isSignedIn()) return signedOutResult();
+    const api = this.account.api;
+    const settled = async <T>(promise: Promise<T>): Promise<T | null> => {
+      try {
+        return await promise;
+      } catch (error) {
+        this.handleError(error, "browse");
+        return null;
+      }
+    };
+    if (page === "home") {
+      const [recent, onRepeat, artists, playlists] = await Promise.all([
+        settled(api.getRecentlyPlayed(30)),
+        settled(api.getTopTracks("short_term", 20)),
+        settled(api.getTopArtists("medium_term", 20)),
+        settled(api.getMyPlaylists(20))
+      ]);
+      return browseResult("Home", [
+        section("Recently played", recentlyPlayedItems(recent?.items)),
+        section("On repeat", (onRepeat?.items ?? []).map(trackItem)),
+        section("Your top artists", (artists?.items ?? []).map(artistItem)),
+        section("Your playlists", (playlists?.items ?? []).map(playlistItem))
+      ]);
+    }
+    if (page === "explore") {
+      // Spotify's browse/new-releases/categories endpoints are not available to new apps (February 2026),
+      // so Explore is built from the listener's own top items over longer periods.
+      const [recentArtists, sixMonths, allTime] = await Promise.all([
+        settled(api.getTopArtists("short_term", 20)),
+        settled(api.getTopTracks("medium_term", 30)),
+        settled(api.getTopTracks("long_term", 30))
+      ]);
+      return browseResult("Explore", [
+        section("Artists you're into lately", (recentArtists?.items ?? []).map(artistItem)),
+        section("Your top songs, last 6 months", (sixMonths?.items ?? []).map(trackItem)),
+        section("All-time favourites", (allTime?.items ?? []).map(trackItem))
+      ]);
+    }
+    const [playlists, albums] = await Promise.all([settled(api.getMyPlaylists(50)), settled(api.getSavedAlbums(50))]);
+    return browseResult("Library", [
+      section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...(playlists?.items ?? []).map(playlistItem)]),
+      section(
+        "Albums",
+        (albums?.items ?? []).map(saved => albumItem(saved?.album))
+      )
+    ]);
+  }
+
+  public async listPlaylists(): Promise<MediaItem[]> {
+    if (!this.account.isSignedIn()) return [];
+    try {
+      const playlists = await this.account.api.getMyPlaylists(50);
+      return section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...(playlists?.items ?? []).map(playlistItem)])?.items ?? [];
+    } catch (error) {
+      this.handleError(error, "playlists");
+      return [];
+    }
+  }
+
+  // ---------------------------------------------------------------- errors
+
+  private handleError(error: unknown, operation: string): void {
+    if (!isSpotifyApiError(error)) {
+      log.warn(`Connect: ${operation} failed`, error instanceof Error ? error.message : error);
+      return;
+    }
+    const issue = issueFor(error.code);
+    switch (error.code) {
+      case "RATE_LIMITED":
+      case "QUOTA_EXCEEDED":
+        this.rateLimitedUntil = Date.now() + Math.max(1000, error.retryAfterMs ?? 5000);
+        break;
+      case "UNAUTHORIZED":
+        // The account signs out by itself when the refresh token is rejected.
+        break;
+    }
+    if (issue) this.account.setIssue(issue, describeError(error));
+    const level = error.code === "RESTRICTED" || error.code === "NETWORK" ? "debug" : "warn";
+    log[level](`Connect: ${operation} failed (${error.code}${error.reason ? `/${error.reason}` : ""})`, error.message);
+  }
+
+  private resetLocalState(): void {
+    this.fields = null;
+    this.sample = null;
+    this.track = null;
+    this.queue = null;
+    this.queueTrackUri = "";
+    this.queueFetchedAt = 0;
+    this.likedCache = null;
+    this.idleStreak = 0;
+    this.errorStreak = 0;
+  }
+}
+
+function issueFor(code: string): ConnectStatus["issue"] | undefined {
+  switch (code) {
+    case "NO_ACTIVE_DEVICE":
+      return "noActiveDevice";
+    case "PREMIUM_REQUIRED":
+      return "premiumRequired";
+    case "FORBIDDEN":
+      return "forbidden";
+    case "RATE_LIMITED":
+      return "rateLimited";
+    case "QUOTA_EXCEEDED":
+      return "quotaExceeded";
+    default:
+      return undefined;
+  }
+}
+
+function sameDevice(a: PlaybackDevice | null | undefined, b: PlaybackDevice | null | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return a.id === b.id && a.name === b.name && a.active === b.active && a.volume === b.volume && a.restricted === b.restricted && a.type === b.type;
+}
+
+/** PUT /me/player/play body for a URI: contexts play as contexts; tracks inside a context keep the context. */
+export function playBody(uri: string, contextUri?: string): { context_uri?: string; uris?: string[]; offset?: { uri: string } } {
+  if (isContextUri(uri)) return { context_uri: uri };
+  if (contextUri && isContextUri(contextUri) && uriKind(contextUri) !== "artist") return { context_uri: contextUri, offset: { uri } };
+  return { uris: [uri] };
+}
+
+function signedOutResult(): BrowseResult {
+  return browseResult("Sign in to Spotify in Settings to browse", []);
 }

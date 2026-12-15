@@ -1,3 +1,5 @@
+@import "./themes.css";
+
 @font-face {
   font-family: "Work Sans";
   src: url("./fonts/WorkSans-VariableFont_wght.ttf") format("truetype");
@@ -8,11 +10,10 @@ body,
 #app {
   margin: 0;
   height: 100%;
-  color: #f6f7fb;
+  color: var(--text);
   font-family: "Work Sans", sans-serif;
   overflow: hidden;
-  background: #0b0b10;
-  color-scheme: dark;
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -32,6 +33,10 @@ select {
 button:focus-visible,
 input:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid #ff5a66;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.material-symbols-outlined.filled {
+  font-variation-settings: "FILL" 1;
 }

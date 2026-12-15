@@ -41,7 +41,7 @@ function evsSign(outputPath: string): void {
 // electron-winstaller forwards additionalFiles to the NuGet template as metadata.
 const windowsInstaller = {
   // Squirrel needs a URL for the package icon. Replace once a release host serves the icon.
-  iconUrl: "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop/raw/branch/main/src/assets/icons/spotlight.ico",
+  iconUrl: "https://git.aaran.cloud/aaran/Spotlight-Desktop/raw/branch/main/src/assets/icons/spotlight.ico",
   additionalFiles: ["LICENSES.chromium.html", "version"].map(src => ({ src, target: `lib\\net45\\${src}` })),
   ...windowsCertificate
 };
@@ -73,6 +73,10 @@ const config: ForgeConfig = {
     ],
     appCategoryType: "public.app-category.music",
     asar: true,
+    // castlabs ECS (Widevine) builds are published on their own GitHub releases, not electron/electron.
+    download: {
+      mirrorOptions: { mirror: "https://github.com/castlabs/electron-releases/releases/download/" }
+    },
     ...(windowsCertificate ? { windowsSign: windowsCertificate } : {})
   },
   rebuildConfig: {},

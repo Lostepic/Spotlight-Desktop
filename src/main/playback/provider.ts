@@ -51,6 +51,8 @@ export interface PlaybackProvider {
   listPlaylists?(): Promise<MediaItem[]>;
   /** Called when the embedded player view was created or replaced (web provider only). */
   playerViewChanged?(): void;
+  /** A queue view (Small Display "Up Next") opened or closed; providers may refresh the queue more eagerly while watched. */
+  setQueueWatched?(watched: boolean): void;
 }
 
 /** Convenience base class with a typed emitter. Providers may extend it. */

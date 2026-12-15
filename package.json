@@ -16,7 +16,7 @@
     "lint": "eslint --ext .ts,.tsx,.vue .",
     "lint:fix": "eslint --ext .ts,.tsx,.vue . --fix",
     "typecheck": "vue-tsc --noEmit",
-    "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/dependencies.cjs && node tests/exports.cjs",
+    "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/integrations.cjs && node tests/dependencies.cjs && node tests/exports.cjs && node tests/spotify-api.cjs",
     "test:built": "node tests/bundles.cjs && node tests/settings-built.cjs && node tests/small-display.cjs",
     "test:windows-startup": "node tests/windows-packaged-startup.cjs",
     "test:windows-installer": "pwsh -NoProfile -File tests/windows-installer.ps1",
@@ -41,10 +41,10 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop.git"
+    "url": "https://git.aaran.cloud/aaran/Spotlight-Desktop.git"
   },
-  "bugs": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop/issues",
-  "homepage": "https://git.home.aaran.cloud/AaranCloud/spotlight-desktop",
+  "bugs": "https://git.aaran.cloud/aaran/Spotlight-Desktop/issues",
+  "homepage": "https://git.aaran.cloud/aaran/Spotlight-Desktop",
   "license": "GPL-3.0-only",
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",

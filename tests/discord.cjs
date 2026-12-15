@@ -149,8 +149,9 @@ async function load(file, mocks = {}, globals = {}) {
     attempts = 0;
     activities = [];
     clears = 0;
-    constructor() {
+    constructor(id) {
       super();
+      this.id = id;
       clients.push(this);
     }
     connect() {
@@ -225,6 +226,28 @@ async function load(file, mocks = {}, globals = {}) {
   assert.equal(clients[0].attempts, attempts);
   assert.equal(timers.size, 0);
   console.log("PASS: indefinite bounded Discord retries, current-track restore, button option and pause cleanup");
+
+  const override = "123456789012345678";
+  const custom = new Presence();
+  custom.provide(memory, true, 1, override);
+  custom.enable();
+  await advance(1000);
+  assert.equal(clients.at(-1).id, override, "a valid application id setting overrides the built-in id");
+  const activity = clients.at(-1).activities.at(-1);
+  assert.equal(activity.type, 2, "Spotify-style Listening activity");
+  assert.equal(activity.state, "Artist");
+  assert.equal(activity.details_url, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC");
+  assert.equal(activity.timestamps.end - activity.timestamps.start, 200000);
+  assert.equal(activity.buttons[0].url, "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC");
+  const overridden = clients.at(-1);
+  custom.provide(memory, true, 1, "");
+  assert.equal(clients.at(-1).id, "test-client", "clearing the setting reconnects with the built-in id");
+  assert.equal(overridden.listenerCount("connect"), 0, "the old client is released");
+  const count = clients.length;
+  custom.provide(memory, true, 1, "not-a-snowflake");
+  assert.equal(clients.length, count, "an invalid override is ignored without reconnecting");
+  custom.disable();
+  console.log("PASS: Discord application id override, Listening activity, Spotify links and timestamps");
 
   const { showAuxiliaryWindow } = await load("window-behavior.ts");
   const actions = [];

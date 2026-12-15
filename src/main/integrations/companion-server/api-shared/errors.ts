@@ -14,7 +14,8 @@ const errorCodes = [
   "AUTHORIZATION_DENIED",
   "AUTHORIZATION_TOO_MANY",
   "PLAYER_UNAVAILABLE",
-  "PLAYER_TIME_OUT"
+  "PLAYER_TIME_OUT",
+  "INVALID_COMMAND"
 ];
 
 // When adding an error make sure to include its code in the errorCodes array above so the API can return it to the client
@@ -35,6 +36,7 @@ export const AuthorizationDeniedError = createError<[]>("AUTHORIZATION_DENIED", 
 export const AuthorizationTooManyError = createError<[]>("AUTHORIZATION_TOO_MANY", "Too many authorization requests currently active", 503);
 export const PlayerUnavailableError = createError<[]>("PLAYER_UNAVAILABLE", "The player is currently unavailable", 503);
 export const PlayerTimeOutError = createError<[]>("PLAYER_TIME_OUT", "Response from the player took too long", 504);
+export const InvalidCommandError = createError<[]>("INVALID_COMMAND", "The command is not a valid player command", 400);
 
 export function isDefinedAPIError(error: FastifyError): boolean {
   if (errorCodes.includes(error.code)) return true;

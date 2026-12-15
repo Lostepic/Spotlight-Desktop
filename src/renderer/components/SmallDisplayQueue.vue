@@ -3,7 +3,14 @@ import { nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { QUEUE_PAGE_SIZE, type SmallDisplayQueue } from "~shared/small-display";
 import { installDragScroll } from "../drag-scroll";
 
-const props = defineProps<{ queue: SmallDisplayQueue; title: string; playing: boolean; disabled: boolean }>();
+const props = defineProps<{
+  queue: SmallDisplayQueue;
+  title: string;
+  playing: boolean;
+  disabled: boolean;
+  /** Desktop (Connect mode) view: the player bar below already shows the current track. */
+  embedded?: boolean;
+}>();
 const emit = defineEmits<{ back: []; browse: []; play: [index: number, id: string]; toggle: []; page: [start: number] }>();
 const list = ref<HTMLElement>(null);
 const atStart = ref(true);
@@ -46,7 +53,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="queue-view" aria-label="Up Next">
+  <main class="queue-view" :class="{ embedded }" aria-label="Up Next">
     <header>
       <button aria-label="Back to now playing" @click="emit('back')"><span aria-hidden="true" class="material-symbols-outlined">arrow_back</span></button>
       <h1>Up Next</h1>
@@ -55,7 +62,9 @@ onBeforeUnmount(() => {
     <div class="queue-content">
       <div ref="list" class="queue-scroll" aria-label="Track list" tabindex="0" @scroll.passive="updateScroll">
         <button v-if="queue.start > 0" class="queue-page" @click="emit('page', queue.start - QUEUE_PAGE_SIZE)">Earlier tracks</button>
-        <p v-if="!queue.items.length && !queue.start && !queue.hasMore" class="empty">No tracks queued. Browse music to start playing.</p>
+        <p v-if="!queue.items.length && !queue.start && !queue.hasMore" class="empty">
+          <span class="material-symbols-outlined" aria-hidden="true">queue_music</span>Nothing queued yet. Browse music to start playing.
+        </p>
         <button
           v-for="item in queue.items"
           :key="`${item.index}:${item.id}`"
@@ -89,7 +98,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <footer>
+    <footer v-if="!embedded">
       <button :aria-label="playing ? 'Pause' : 'Play'" :disabled="disabled" @click="emit('toggle')">
         <span aria-hidden="true" class="material-symbols-outlined">{{ playing ? "pause" : "play_arrow" }}</span></button
       ><span>{{ title }}</span>
@@ -104,7 +113,12 @@ onBeforeUnmount(() => {
   grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 8px;
   padding: 8px 14px;
-  background: #101019;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wash) 55%, var(--bg)) 0%, var(--bg) 160px);
+  color: var(--text);
+}
+.queue-view.embedded {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 16px clamp(16px, 3vw, 32px);
 }
 header,
 footer {
@@ -114,16 +128,17 @@ footer {
 }
 h1 {
   font-size: clamp(20px, 3vw, 30px);
+  letter-spacing: -0.02em;
   margin: 0;
   flex: 1;
 }
 button {
-  color: #f8f5fb;
+  color: var(--text);
   min-height: 44px;
   min-width: 44px;
-  border: 1px solid #ffffff20;
+  border: 1px solid var(--border);
   border-radius: 12px;
-  background: #ffffff09;
+  background: var(--surface);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -131,6 +146,9 @@ button {
   padding: 0 10px;
   cursor: pointer;
   touch-action: manipulation;
+}
+button:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 button:disabled {
   opacity: 0.4;
@@ -146,7 +164,7 @@ button:disabled {
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: auto;
-  scrollbar-color: #6a6177 transparent;
+  scrollbar-color: var(--border-strong) transparent;
   touch-action: pan-y;
   padding: 2px 5px 2px 2px;
   user-select: none;
@@ -163,17 +181,18 @@ button:disabled {
   margin: 0 0 4px;
   padding: 5px 8px;
   border-color: transparent;
+  background: transparent;
   touch-action: pan-y;
 }
 .track[aria-current="true"] {
-  background: #ff647721;
-  border-color: #ff647747;
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 .cover {
   width: 42px;
   height: 42px;
   flex: none;
-  background: #262431;
+  background: var(--surface-strong);
   border-radius: 8px;
   display: grid;
   place-items: center;
@@ -198,12 +217,23 @@ button:disabled {
 .track-copy span,
 .duration,
 .empty {
-  color: #c2bacd;
+  color: var(--text-muted);
   font-size: 12px;
 }
+.duration {
+  font-variant-numeric: tabular-nums;
+}
+.empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px 8px;
+  font-size: 14px;
+}
 .current {
-  color: #ffa1ac;
+  color: var(--accent);
   font-size: 12px;
+  font-weight: 600;
 }
 .page-buttons {
   display: flex;
@@ -212,7 +242,7 @@ button:disabled {
   gap: 8px;
 }
 footer {
-  border-top: 1px solid #ffffff18;
+  border-top: 1px solid var(--border);
   padding-top: 6px;
 }
 footer span:last-child {

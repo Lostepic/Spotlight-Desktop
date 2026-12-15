@@ -40,8 +40,8 @@ import { isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot, QueueItem, 
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
 
 // The v1 API keeps the JSON shape the YTMDesktop Stream Deck plugin understands. Values are mapped
-// from the provider-neutral snapshot: ids are Spotify URIs, times are seconds.
-// A v2 API exposing PlayerSnapshot directly is planned (integrations agent).
+// from the provider-neutral snapshot: ids are Spotify URIs, times are seconds. New clients should use
+// v2 (../v2), which exposes PlayerSnapshot and PlayerCommand directly. See docs/COMPANION-API.md.
 
 const legacyTrackState: Record<PlaybackState, number> = {
   [PlaybackState.Unknown]: -1,

@@ -1,9 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { SmallDisplayPlayer, SmallDisplayCommand } from "~shared/small-display";
+import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayPlayer, type SmallDisplayCommand } from "~shared/small-display";
 import { RepeatMode } from "~shared/playback";
+import { formatTime as time, useLiveProgress } from "./player-clock";
 
-const props = defineProps<{ player: SmallDisplayPlayer; theme: number; fullscreen: boolean }>();
+const props = defineProps<{
+  player: SmallDisplayPlayer;
+  fullscreen: boolean;
+  /** Desktop (Connect mode) Now Playing view: no Small Display header, larger artwork. */
+  embedded?: boolean;
+}>();
 const emit = defineEmits<{
   command: [command: SmallDisplayCommand, value?: number | string];
   browse: [];
@@ -11,34 +17,28 @@ const emit = defineEmits<{
   desktop: [];
   fullscreen: [];
   screen: [];
+  devices: [];
 }>();
 const failedArtwork = ref("");
 const seekDraft = ref<number | null>(null);
 const volumeDraft = ref<number | null>(null);
-const time = (value: number) => {
-  const seconds = Math.max(0, Math.floor(Number.isFinite(value) ? value : 0));
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-};
+const liveProgress = useLiveProgress(() => props.player);
 const seekable = computed(() => props.player.ready && props.player.duration > 0);
-const progress = computed(() => seekDraft.value ?? props.player.progress);
+const progress = computed(() => seekDraft.value ?? liveProgress.value);
 const volume = computed(() => volumeDraft.value ?? props.player.volume);
+const badge = computed(() => deviceBadge(props.player));
 const repeatLabels: Record<RepeatMode, string> = { [RepeatMode.Off]: "Repeat off", [RepeatMode.Context]: "Repeat all", [RepeatMode.Track]: "Repeat one" };
-const nextRepeat: Record<RepeatMode, RepeatMode> = {
-  [RepeatMode.Off]: RepeatMode.Context,
-  [RepeatMode.Context]: RepeatMode.Track,
-  [RepeatMode.Track]: RepeatMode.Off
-};
 const repeatLabel = computed(() => repeatLabels[props.player.repeatMode] ?? "Repeat off");
 const playbackStatus = computed(() => {
   if (props.player.buffering) return "BUFFERING";
   if (props.player.playing) return "NOW PLAYING";
-  return props.player.ready ? "PAUSED" : "YOUR MUSIC, WITH ROOM TO BREATHE";
+  return props.player.ready ? "PAUSED" : "YOUR MUSIC, IN THE SPOTLIGHT";
 });
 watch([() => props.player.title], () => {
   seekDraft.value = null;
 });
 function seek() {
-  if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", seekDraft.value);
+  if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", Math.min(seekDraft.value, props.player.duration));
   seekDraft.value = null;
 }
 function changeVolume() {
@@ -48,8 +48,8 @@ function changeVolume() {
 </script>
 
 <template>
-  <main class="small-player" :data-theme="theme" aria-label="Small display music player">
-    <header class="display-header">
+  <main class="small-player" :class="{ embedded, connect: player.provider === 'connect' }" aria-label="Small display music player">
+    <header v-if="!embedded" class="display-header">
       <span class="display-label">SPOTLIGHT <span> / SMALL DISPLAY</span></span>
       <nav aria-label="Display mode">
         <button aria-label="Choose display" title="Choose display" @click="emit('screen')">
@@ -91,6 +91,10 @@ function changeVolume() {
         <h1 :title="player.title">{{ player.title }}</h1>
         <p class="artist" :title="player.artist">{{ player.artist }}</p>
         <p v-if="player.album" class="album" :title="player.album">{{ player.album }}</p>
+        <p class="device-badge" :title="`${badge.label} — ${badge.hint}`">
+          <span class="material-symbols-outlined" aria-hidden="true">{{ badge.icon }}</span><span class="device-name">{{ badge.label }}</span
+          ><span class="device-hint">{{ badge.hint }}</span>
+        </p>
         <div class="transport" aria-label="Playback controls">
           <button aria-label="Previous track" :disabled="!player.ready" @click="emit('command', 'previous')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_previous</span>
@@ -118,6 +122,7 @@ function changeVolume() {
         step="1"
         aria-label="Playback position"
         :disabled="!seekable"
+        :style="{ '--fill': (seekable ? (progress / player.duration) * 100 : 0) + '%' }"
         @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
         @change="seek"
         @pointercancel="seekDraft = null"
@@ -133,9 +138,12 @@ function changeVolume() {
         :aria-label="repeatLabel"
         :aria-pressed="player.repeatMode !== RepeatMode.Off"
         :disabled="!player.ready"
-        @click="emit('command', 'repeatMode', nextRepeat[player.repeatMode] ?? RepeatMode.Off)"
+        @click="emit('command', 'repeatMode', NEXT_REPEAT_MODE[player.repeatMode] ?? RepeatMode.Off)"
       >
         <span class="material-symbols-outlined" aria-hidden="true">{{ player.repeatMode === RepeatMode.Track ? "repeat_one" : "repeat" }}</span>
+      </button>
+      <button v-if="player.provider === 'connect'" aria-label="Choose playback device" title="Choose playback device" @click="emit('devices')">
+        <span class="material-symbols-outlined" aria-hidden="true">devices</span>
       </button>
       <div class="volume-control">
         <button :aria-label="player.muted ? 'Unmute' : 'Mute'" @click="emit('command', player.muted ? 'unmute' : 'mute')">
@@ -148,6 +156,7 @@ function changeVolume() {
           max="100"
           step="1"
           aria-label="Volume"
+          :style="{ '--fill': (player.muted ? 0 : volume) + '%' }"
           @input="volumeDraft = Number(($event.target as HTMLInputElement).value)"
           @change="changeVolume"
           @pointercancel="volumeDraft = null"
@@ -170,9 +179,6 @@ function changeVolume() {
   }
 }
 .small-player {
-  --accent: #ff6477;
-  --accent-ink: #24080e;
-  --wash: #241522;
   height: 100%;
   min-height: 0;
   padding: 12px 24px 14px;
@@ -180,30 +186,21 @@ function changeVolume() {
   grid-template-rows: 44px minmax(130px, 1fr) 44px 44px;
   gap: 10px;
   overflow: auto;
-  background: radial-gradient(ellipse at 12% 60%, var(--wash), transparent 65%), #0d0e14;
-  color: #faf8fc;
+  background: radial-gradient(ellipse at 12% 60%, var(--wash), transparent 65%), radial-gradient(ellipse at 95% 0%, var(--glow), transparent 45%), var(--bg);
+  color: var(--text);
   user-select: none;
 }
-.small-player[data-theme="1"] {
-  --wash: #000;
-  background: #000;
-}
-.small-player[data-theme="2"] {
-  --accent: #83d5ff;
-  --accent-ink: #07243b;
-  --wash: #122c42;
-}
-.small-player[data-theme="3"] {
-  --accent: #c5a2ff;
-  --accent-ink: #23133e;
-  --wash: #2a1c3d;
+.small-player.embedded {
+  grid-template-rows: minmax(160px, 1fr) 44px 44px;
+  padding: clamp(16px, 4vh, 40px) clamp(20px, 5vw, 64px);
+  gap: 12px;
 }
 button {
   min-width: 44px;
   min-height: 44px;
-  border: 1px solid #ffffff15;
+  border: 1px solid var(--border);
   border-radius: 14px;
-  background: #ffffff07;
+  background: var(--surface);
   color: inherit;
   display: inline-flex;
   align-items: center;
@@ -212,9 +209,16 @@ button {
   padding: 0 12px;
   touch-action: manipulation;
   cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    transform 0.1s ease;
+}
+button:hover:not(:disabled) {
+  background: var(--surface-hover);
 }
 button:active:not(:disabled) {
-  background: #ffffff24;
+  background: var(--surface-strong);
+  transform: scale(0.97);
 }
 button:disabled {
   opacity: 0.35;
@@ -227,7 +231,8 @@ input:focus-visible {
 }
 button[aria-pressed="true"] {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 .display-header {
   display: flex;
@@ -244,7 +249,7 @@ button[aria-pressed="true"] {
 }
 .display-label span {
   font-size: 10px;
-  color: #a6a0b2;
+  color: var(--text-faint);
   letter-spacing: 0.12em;
 }
 nav {
@@ -274,8 +279,15 @@ nav {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(140deg, #ffffff12, #ffffff03);
-  border: 1px solid #ffffff13;
+  background: linear-gradient(140deg, var(--surface-strong), var(--surface));
+  border: 1px solid var(--border);
+  box-shadow: 0 18px 48px color-mix(in srgb, var(--wash) 70%, #0000 30%);
+}
+.embedded .artwork {
+  width: min(100%, 56vh, 460px);
+  height: auto;
+  max-height: none;
+  border-radius: 22px;
 }
 .artwork img {
   width: 100%;
@@ -295,10 +307,6 @@ nav {
   font-weight: 650;
   letter-spacing: 0.15em;
 }
-.playback-status.during-ad {
-  /* Keep the transport controls in place while the status moves to the timeline. */
-  visibility: hidden;
-}
 h1 {
   margin: 7px 0;
   font-size: clamp(20px, 3.9vw, 36px);
@@ -311,6 +319,9 @@ h1 {
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
 }
+.embedded h1 {
+  font-size: clamp(24px, 3.4vw, 44px);
+}
 .artist,
 .album {
   white-space: nowrap;
@@ -319,18 +330,47 @@ h1 {
   margin: 5px 0;
 }
 .artist {
-  color: #d6d0df;
+  color: var(--text-muted);
   font-size: clamp(14px, 2.1vw, 19px);
 }
 .album {
-  color: #918b9b;
+  color: var(--text-faint);
   font-size: 12px;
+}
+.device-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  max-width: 100%;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.device-badge .material-symbols-outlined {
+  font-size: 16px;
+  color: var(--accent);
+}
+.device-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.device-hint {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  color: var(--accent);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
 }
 .transport {
   display: flex;
   gap: 12px;
   align-items: center;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 .transport button {
   width: 56px;
@@ -347,6 +387,10 @@ h1 {
   color: var(--accent-ink);
   background: var(--accent);
   border: 0;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.transport .play:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, white);
 }
 .transport .play .material-symbols-outlined {
   font-size: 42px;
@@ -360,20 +404,6 @@ h1 {
 .like[aria-pressed="true"] .material-symbols-outlined {
   font-variation-settings: "FILL" 1;
 }
-.ad-status {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  font-size: clamp(13px, 3.5vw, 14px);
-}
-.ad-status strong {
-  white-space: nowrap;
-  padding: 3px 8px;
-  border-radius: 6px;
-  color: var(--accent-ink);
-  background: var(--accent);
-}
 .seek-row {
   display: grid;
   grid-template-columns: 46px minmax(0, 1fr) 46px;
@@ -381,19 +411,39 @@ h1 {
   gap: 10px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  color: #b0aabb;
+  color: var(--text-muted);
 }
 .seek-row span:last-child {
   text-align: right;
 }
 input[type="range"] {
+  --fill: 0%;
   margin: 0;
   width: 100%;
   height: 44px;
   min-width: 0;
-  accent-color: var(--accent);
+  background: transparent;
+  appearance: none;
   cursor: pointer;
   touch-action: pan-y;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent) var(--fill), var(--surface-strong) var(--fill));
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 1px 6px #0006;
+}
+input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .utility-row {
   display: flex;
@@ -406,13 +456,14 @@ input[type="range"] {
   align-items: center;
   gap: 12px;
   width: min(56%, 360px);
+  min-width: 0;
 }
 .volume-control output {
   width: 44px;
   flex-shrink: 0;
   text-align: right;
   font-size: 12px;
-  color: #b0aabb;
+  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 600px) {
@@ -446,7 +497,8 @@ input[type="range"] {
     font-size: 28px;
   }
   .volume-control {
-    width: calc(100% - 108px);
+    flex: 1;
+    width: auto;
     gap: 6px;
   }
   .volume-control output {
@@ -455,19 +507,37 @@ input[type="range"] {
   .utility-row {
     gap: 6px;
   }
-  .album {
+  .album,
+  .device-hint {
     display: none;
   }
   nav {
     gap: 4px;
   }
+  nav button {
+    padding: 0 4px;
+  }
+}
+@media (max-width: 420px) {
+  .display-header {
+    justify-content: flex-end;
+  }
+  .display-label {
+    display: none;
+  }
 }
 /* A two-line title must leave space between the touch controls and the
-   timeline or ad status, including with the desktop title bar visible. */
+   timeline, including with the desktop title bar visible. */
 @media (min-width: 601px) and (min-height: 401px) and (max-height: 480px) {
   h1 {
     font-size: clamp(23px, 6.5vh, 31px);
     margin: 4px 0;
+  }
+  .album {
+    display: none;
+  }
+  .device-badge {
+    margin-top: 4px;
   }
   .transport {
     margin-top: 10px;
@@ -488,7 +558,8 @@ input[type="range"] {
     margin: 4px 0;
   }
   .album,
-  .playback-status {
+  .playback-status,
+  .device-badge {
     display: none;
   }
   .transport {
@@ -520,7 +591,7 @@ input[type="range"] {
     grid-template-rows: 44px minmax(250px, 1fr) 44px 44px;
     padding: 12px 16px 16px;
     gap: 8px;
-    background: radial-gradient(ellipse at 50% 28%, var(--wash), transparent 72%), #0d0e14;
+    background: radial-gradient(ellipse at 50% 28%, var(--wash), transparent 72%), var(--bg);
   }
   .now-playing {
     grid-template-columns: minmax(0, 1fr);
@@ -534,6 +605,9 @@ input[type="range"] {
   }
   .track-panel {
     text-align: center;
+  }
+  .device-badge {
+    justify-content: center;
   }
   h1 {
     font-size: clamp(22px, 6vw, 32px);

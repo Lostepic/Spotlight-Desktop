@@ -9,6 +9,7 @@ import log from "electron-log";
 import { DiscordActivityType } from "./minimal-discord-client/types";
 
 import { DISCORD_CLIENT_ID } from "./client-id";
+import { isDiscordApplicationId } from "../../../shared/integrations/discord";
 
 function getHighestResThumbnail(thumbnails: Artwork[]): string {
   if (thumbnails.length === 0) return "";
@@ -73,6 +74,12 @@ export default class DiscordPresence implements IIntegration {
   private progress: number | null = null;
 
   private connectionRetries: number = 0;
+  private clientIdOverride = "";
+
+  /** The user's override (integrations.discordClientId) if valid, else the id built into the app. */
+  private get clientId(): string {
+    return isDiscordApplicationId(this.clientIdOverride) ? this.clientIdOverride : DISCORD_CLIENT_ID;
+  }
 
   private UpdateActivity() {
     if (this.activityDebounceTimeout) return;
@@ -165,8 +172,16 @@ export default class DiscordPresence implements IIntegration {
     }
   }
 
-  public provide(memoryStore: MemoryStore<MemoryStoreSchema>, showPlaybackButton = true, activityDisplay = 1): void {
+  public provide(memoryStore: MemoryStore<MemoryStoreSchema>, showPlaybackButton = true, activityDisplay = 1, clientIdOverride = ""): void {
     this.memoryStore = memoryStore;
+    const previousClientId = this.clientId;
+    this.clientIdOverride = typeof clientIdOverride === "string" ? clientIdOverride.trim() : "";
+    if (this.enabled && this.clientId !== previousClientId) {
+      // Activities belong to one application. Reconnect as the new one.
+      log.info("Discord application id changed, reconnecting");
+      this.disable();
+      this.enable();
+    }
     const display = [0, 1, 2].includes(activityDisplay) ? activityDisplay : 1;
     if (this.showPlaybackButton !== showPlaybackButton || this.activityDisplay !== display) {
       this.showPlaybackButton = showPlaybackButton;
@@ -191,11 +206,12 @@ export default class DiscordPresence implements IIntegration {
   public enable(): void {
     this.enabled = true;
     if (this.discordClient) return;
-    if (!DISCORD_CLIENT_ID) {
+    const clientId = this.clientId;
+    if (!clientId) {
       log.info("Discord presence has no application id configured");
       return;
     }
-    this.discordClient = new DiscordClient(DISCORD_CLIENT_ID);
+    this.discordClient = new DiscordClient(clientId);
 
     this.discordClient.on("connect", () => {
       if (!this.enabled) return;

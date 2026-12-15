@@ -38,6 +38,7 @@ import CustomCSS from "./integrations/custom-css";
 import DiscordPresence from "./integrations/discord-presence";
 import NowPlayingNotifications from "./integrations/notifications";
 import Enhancements from "./integrations/enhancements";
+import MediaKeys from "./integrations/media-keys";
 import { SMALL_DISPLAY_SEARCH_HEIGHT, SMALL_DISPLAY_TABS_HEIGHT } from "../shared/small-display";
 import { SmallDisplayController } from "./small-display";
 import { configureRendererIsolation, isolatedRendererPreferences } from "./renderer-isolation";
@@ -168,6 +169,7 @@ const customCss = new CustomCSS();
 const discordPresence = new DiscordPresence();
 const enhancements = new Enhancements();
 const nowPlayingNotifications = new NowPlayingNotifications();
+const mediaKeys = new MediaKeys();
 
 let mainWindow: BrowserWindow = null;
 let preCompactBounds: Electron.Rectangle | null = null;
@@ -311,7 +313,8 @@ const defaultSettings: StoreSchema = {
     trayIconStyle: TrayIconStyle.Auto,
     themePreset: ThemePreset.Midnight,
     compactMode: false,
-    smallDisplayMode: false
+    smallDisplayMode: false,
+    artworkTint: true
   },
   playback: {
     mode: "web",
@@ -324,7 +327,9 @@ const defaultSettings: StoreSchema = {
   connect: {
     clientId: "",
     refreshToken: null,
-    preferredDeviceId: null
+    preferredDeviceId: null,
+    autoTransfer: true,
+    launchOfficialApp: false
   },
   integrations: {
     companionServerEnabled: false,
@@ -333,12 +338,16 @@ const defaultSettings: StoreSchema = {
     discordPresenceEnabled: false,
     discordShowPlaybackButton: true,
     discordActivityDisplay: 1,
+    discordClientId: "",
     nowPlayingExportEnabled: false,
     listenBrainzEnabled: false,
     listenBrainzToken: null,
     lastFmEnabled: false,
     lastFmSessionKey: null,
     lastFmUsername: null,
+    lastFmApiKey: "",
+    lastFmApiSecret: null,
+    connectMediaKeysEnabled: false,
     pluginManagerEnabled: false,
     pluginPermissionGrants: {},
     localTelemetryEnabled: false
@@ -501,7 +510,12 @@ store.onDidAnyChange(async (newState, oldState) => {
   }
 
   if (newState.integrations.discordPresenceEnabled) {
-    discordPresence.provide(memoryStore, newState.integrations.discordShowPlaybackButton ?? true, newState.integrations.discordActivityDisplay ?? 1);
+    discordPresence.provide(
+      memoryStore,
+      newState.integrations.discordShowPlaybackButton ?? true,
+      newState.integrations.discordActivityDisplay ?? 1,
+      newState.integrations.discordClientId ?? ""
+    );
   }
   if (newState.integrations.discordPresenceEnabled && !oldState.integrations.discordPresenceEnabled) {
     discordPresence.enable();
@@ -676,6 +690,8 @@ function registerShortcuts() {
     memoryStore.set(failureKey, Boolean(accelerator) && !registered);
     if (accelerator) log.info(`${registered ? "Registered" : "Failed to register"} shortcut: ${name}`);
   }
+  // unregisterAll() above also removed the Connect mode media keys.
+  mediaKeys.sync();
 }
 
 // Functions which call to mainWindow renderer
@@ -1043,7 +1059,9 @@ function updatePlayerViewBounds(): void {
 
   const { width, height } = mainWindow.getContentBounds();
   const small = store.get("appearance.smallDisplayMode") === true;
-  playerView.setVisible(!small || smallDisplay.isBrowsing);
+  // The compact mini-player is drawn by the main window renderer; the web player keeps playing hidden.
+  const compact = !small && store.get("appearance.compactMode") === true;
+  playerView.setVisible(!compact && (!small || smallDisplay.isBrowsing));
   const browsing = small && smallDisplay.isBrowsing;
   const titleBarHeight = (mainWindow.isFullScreen() ? 0 : 36) + (browsing ? SMALL_DISPLAY_SEARCH_HEIGHT : 0);
   playerView.setBounds({
@@ -1529,6 +1547,9 @@ app.on("ready", async () => {
   // Integrations setup
   log.info("Starting enabled integrations");
 
+  mediaKeys.provide(store, playback);
+  mediaKeys.enable();
+
   if (store.get("general").showNotificationOnSongChange) {
     nowPlayingNotifications.enable();
     log.info("Integration enabled: Now playing notifications");
@@ -1547,7 +1568,12 @@ app.on("ready", async () => {
   }
 
   if (store.get("integrations").discordPresenceEnabled) {
-    discordPresence.provide(memoryStore, store.get("integrations.discordShowPlaybackButton") ?? true, store.get("integrations.discordActivityDisplay") ?? 1);
+    discordPresence.provide(
+      memoryStore,
+      store.get("integrations.discordShowPlaybackButton") ?? true,
+      store.get("integrations.discordActivityDisplay") ?? 1,
+      store.get("integrations.discordClientId") ?? ""
+    );
     discordPresence.enable();
     log.info("Integration enabled: Discord presence");
   }

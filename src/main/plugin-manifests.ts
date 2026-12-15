@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { readLocalText } from "./local-text";
 
 const maxBytes = 64 * 1024;
-const allowed = new Set(["player.read", "player.control", "nowPlaying.read", "network.sponsorblock", "network.listenbrainz"]);
+const allowed = new Set(["player.read", "player.control", "nowPlaying.read", "network.listenbrainz"]);
 type Manifest = { id: string; name: string; permissions: string[] };
 
 function parseManifest(json: string): Manifest | null {

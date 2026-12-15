@@ -154,4 +154,9 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
   public playerViewChanged(): void {
     this.active?.playerViewChanged?.();
   }
+
+  /** Small Display calls this when its "Up Next" queue view opens or closes. */
+  public setQueueWatched(watched: boolean): void {
+    this.active?.setQueueWatched?.(watched);
+  }
 }

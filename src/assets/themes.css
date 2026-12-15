@@ -1,0 +1,103 @@
+/*
+ * Spotlight Desktop UI themes. The ids match appearance.themePreset and src/shared/themes.ts.
+ * The main window sets <html data-theme="N">. When "Tint from album artwork" is on, the renderer
+ * overrides --accent, --accent-ink and --wash inline on <html> (src/renderer/components/artwork-color.ts).
+ */
+
+/* Registered so artwork tint changes cross-fade instead of jumping. */
+@property --accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ffb547;
+}
+@property --wash {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #2a2236;
+}
+
+:root,
+:root[data-theme="0"] {
+  /* Midnight: deep blue-black, warm amber spotlight. */
+  color-scheme: dark;
+  --bg: #0b0d14;
+  --bg-elevated: #131622;
+  --bg-sunken: #08090e;
+  --text: #f3f4f8;
+  --text-muted: #b7bac8;
+  --text-faint: #858a9b;
+  --accent: #ffb547;
+  --accent-ink: #2b1a00;
+  --wash: #2a2236;
+  --glow: #3b2a18;
+  --titlebar: linear-gradient(90deg, #0d0f17 0%, #151321 50%, #0d0f17 100%);
+}
+
+:root[data-theme="1"] {
+  /* Graphite: true black and neutral greys. */
+  color-scheme: dark;
+  --bg: #000000;
+  --bg-elevated: #111112;
+  --bg-sunken: #000000;
+  --text: #f2f2f2;
+  --text-muted: #b4b4b6;
+  --text-faint: #7d7d82;
+  --accent: #e9e9ec;
+  --accent-ink: #0a0a0a;
+  --wash: #17171a;
+  --glow: #1c1c1f;
+  --titlebar: #000000;
+}
+
+:root[data-theme="2"] {
+  /* Aurora: dark teal with a cool glow. */
+  color-scheme: dark;
+  --bg: #061317;
+  --bg-elevated: #0c1f25;
+  --bg-sunken: #040d10;
+  --text: #eefaf8;
+  --text-muted: #a8c9c4;
+  --text-faint: #779591;
+  --accent: #5eead4;
+  --accent-ink: #032420;
+  --wash: #123b45;
+  --glow: #231c45;
+  --titlebar: linear-gradient(90deg, #061317 0%, #0d1f2c 50%, #120f26 100%);
+}
+
+:root[data-theme="3"] {
+  /* Daylight: light paper tones. */
+  color-scheme: light;
+  --bg: #f5f3ef;
+  --bg-elevated: #ffffff;
+  --bg-sunken: #ebe7e0;
+  --text: #17151c;
+  --text-muted: #4c4855;
+  --text-faint: #7a7581;
+  --accent: #c2410c;
+  --accent-ink: #ffffff;
+  --wash: #f2dccb;
+  --glow: #efe3d4;
+  --titlebar: linear-gradient(90deg, #efebe4 0%, #f6efe6 50%, #efebe4 100%);
+}
+
+:root {
+  /* Derived tokens, valid for every theme. */
+  --surface: color-mix(in srgb, var(--text) 5%, transparent);
+  --surface-hover: color-mix(in srgb, var(--text) 9%, transparent);
+  --surface-strong: color-mix(in srgb, var(--text) 15%, transparent);
+  --border: color-mix(in srgb, var(--text) 10%, transparent);
+  --border-strong: color-mix(in srgb, var(--text) 18%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 32%, transparent);
+  --danger: #ef4444;
+  transition:
+    --accent 0.8s ease,
+    --wash 0.8s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    transition: none;
+  }
+}

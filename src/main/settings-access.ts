@@ -2,7 +2,7 @@ import type { SettingsSnapshot, StoreSchema } from "../shared/store/schema";
 
 // Keep credentials, playback history and internal state out of both IPC reads and change events.
 export function settingsSnapshot({ general, appearance, playback, shortcuts, connect, integrations }: Readonly<StoreSchema>): SettingsSnapshot {
-  const { listenBrainzToken, lastFmSessionKey, ...visible } = integrations;
+  const { listenBrainzToken, lastFmSessionKey, lastFmApiSecret, ...visible } = integrations;
   delete visible.companionServerAuthTokens;
   const { refreshToken, ...visibleConnect } = connect;
   return {
@@ -11,7 +11,7 @@ export function settingsSnapshot({ general, appearance, playback, shortcuts, con
     playback,
     shortcuts,
     connect: { ...visibleConnect, hasRefreshToken: !!refreshToken },
-    integrations: { ...visible, hasListenBrainzToken: !!listenBrainzToken, hasLastFmSession: !!lastFmSessionKey }
+    integrations: { ...visible, hasListenBrainzToken: !!listenBrainzToken, hasLastFmSession: !!lastFmSessionKey, hasLastFmApiSecret: !!lastFmApiSecret }
   };
 }
 
@@ -23,7 +23,7 @@ export const individualSettings = new Set([
   "connect.preferredDeviceId"
 ]);
 
-const derivedFields = new Set(["hasListenBrainzToken", "hasLastFmSession", "hasRefreshToken"]);
+const derivedFields = new Set(["hasListenBrainzToken", "hasLastFmSession", "hasLastFmApiSecret", "hasRefreshToken"]);
 
 /** Validates a value for one of the individualSettings. Returns undefined to reject. */
 export function validateIndividualSetting(key: string, value: unknown): unknown {
@@ -50,6 +50,18 @@ export function validateIndividualSetting(key: string, value: unknown): unknown 
   }
 }
 
+/** Integer settings and their allowed range. Other numbers from the settings window are rejected. */
+export const integerRanges: Readonly<Record<string, readonly [number, number]>> = {
+  "appearance.zoom": [50, 200],
+  "appearance.trayIconStyle": [0, 2],
+  "appearance.themePreset": [0, 3],
+  "integrations.discordActivityDisplay": [0, 2],
+  "shortcuts.volumeDelta": [1, 20]
+};
+
+/** Longest accepted string for ordinary string settings (accelerators and similar). */
+const MAX_SETTING_STRING = 256;
+
 // Merge only visible fields against current main-process data. An older settings
 // window must never write back its copy of the pairing list or service token.
 export function mergeSettings(current: StoreSchema, defaults: StoreSchema, changes: Partial<SettingsSnapshot>): Partial<StoreSchema> {
@@ -64,9 +76,20 @@ export function mergeSettings(current: StoreSchema, defaults: StoreSchema, chang
       const setting = key + "." + field;
       if (setting === "playback.mode") {
         if (input === "web" || input === "connect") next[field] = input;
+      } else if (setting === "integrations.discordClientId") {
+        if (typeof input === "string" && /^(?:\d{17,20})?$/.test(input.trim())) next[field] = input.trim();
+      } else if (setting === "integrations.lastFmApiKey" || setting === "integrations.lastFmUsername") {
+        // Written by the Last.fm IPC channels together with the secret and session.
       } else if (setting === "connect.clientId") {
         if (typeof input === "string" && /^[A-Za-z0-9]{0,64}$/.test(input.trim())) next[field] = input.trim();
-      } else if (!individualSettings.has(setting) && typeof input === typeof (fields as Record<string, unknown>)[field]) next[field] = input;
+      } else if (individualSettings.has(setting) || typeof input !== typeof (fields as Record<string, unknown>)[field]) {
+        continue;
+      } else if (typeof input === "number") {
+        const range = integerRanges[setting];
+        if (range && Number.isInteger(input) && input >= range[0] && input <= range[1]) next[field] = input;
+      } else if (typeof input === "string") {
+        if (input.length <= MAX_SETTING_STRING) next[field] = input;
+      } else if (typeof input === "boolean") next[field] = input;
     }
     sections.push([key, next]);
   }

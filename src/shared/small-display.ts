@@ -1,4 +1,7 @@
-import { RepeatMode, type BrowsePage } from "./playback";
+import { PlaybackState, pickArtwork, RepeatMode, type BrowsePage, type PlayerCommand, type PlayerSnapshot } from "./playback";
+
+// OWNER: ui agent. Shared by the main process (src/main/small-display.ts) and the main window
+// renderer, which reuses the Small Display components at desktop scale in Connect mode.
 
 /** A bounded snapshot for the local touch UI, not the full player queue. Times are in seconds. */
 export type SmallDisplayPlayer = {
@@ -17,10 +20,24 @@ export type SmallDisplayPlayer = {
   volume: number;
   muted: boolean;
   provider: "web" | "connect";
+  /** Name of the Connect device, empty when unknown. */
   device: string;
+  /** Spotify device type ("Computer", "Smartphone", "Speaker", ...), empty when unknown. */
+  deviceType: string;
+  /** Provider supplied, e.g. "AAC 256 kbps". Empty when unknown. */
+  audioQuality: string;
 };
 
-export type SmallDisplayPresentation = { enabled: boolean; browsing: boolean; theme: number };
+export type SmallDisplayPresentation = {
+  enabled: boolean;
+  browsing: boolean;
+  /** appearance.themePreset, see src/shared/themes.ts. */
+  theme: number;
+  /** appearance.compactMode (mini-player), only meaningful when enabled is false. */
+  compact: boolean;
+  /** Tint the accent colours from the current album artwork. */
+  artworkTint: boolean;
+};
 export type SmallDisplayBrowsePage = BrowsePage;
 // The desktop shell reserves these same CSS pixels around the player view.
 export const SMALL_DISPLAY_SEARCH_HEIGHT = 56;
@@ -58,7 +75,9 @@ export const EMPTY_SMALL_DISPLAY_PLAYER: SmallDisplayPlayer = {
   volume: 50,
   muted: false,
   provider: "web",
-  device: ""
+  device: "",
+  deviceType: "",
+  audioQuality: ""
 };
 
 const repeatModes = new Set<string>(Object.values(RepeatMode));
@@ -70,4 +89,131 @@ export function validSmallDisplayCommand(command: unknown, value: unknown, durat
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
   if (command === "setVolume") return value >= 0 && value <= 100;
   return command === "seekTo" && Number.isFinite(duration) && duration > 0 && value >= 0 && value <= duration;
+}
+
+/** Maps a validated Small Display command to the provider-neutral command. */
+export function toPlayerCommand(command: SmallDisplayCommand, value?: unknown): PlayerCommand | null {
+  switch (command) {
+    case "previous":
+    case "playPause":
+    case "next":
+    case "toggleLike":
+    case "mute":
+    case "unmute":
+      return { type: command };
+    case "shuffle":
+      return { type: "toggleShuffle" };
+    case "repeatMode":
+      return repeatModes.has(value as string) ? { type: "setRepeat", repeat: value as RepeatMode } : null;
+    case "seekTo":
+      return typeof value === "number" && Number.isFinite(value) && value >= 0 ? { type: "seekTo", positionMs: Math.round(value * 1000) } : null;
+    case "setVolume":
+      return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? { type: "setVolume", volume: value } : null;
+  }
+  return null;
+}
+
+export const NEXT_REPEAT_MODE: Readonly<Record<RepeatMode, RepeatMode>> = {
+  [RepeatMode.Off]: RepeatMode.Context,
+  [RepeatMode.Context]: RepeatMode.Track,
+  [RepeatMode.Track]: RepeatMode.Off
+};
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const total = Math.round(ms / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
+}
+
+const httpsUrl = (value: string | undefined) => (value && /^https:\/\//.test(value) ? value : "");
+
+/** A page of up to QUEUE_PAGE_SIZE items around requestedIndex (default: the current track). */
+export function smallDisplayQueue(state: Pick<PlayerSnapshot, "queue">, requestedIndex?: number): SmallDisplayQueue {
+  const queue = state.queue;
+  if (!queue || !queue.items.length) return { items: [], start: 0, hasMore: false };
+  const size = queue.items.length;
+  const current = queue.currentIndex;
+  const anchor = Math.max(0, Math.min(requestedIndex ?? Math.max(0, current), size - 1));
+  const start = Math.floor(anchor / QUEUE_PAGE_SIZE) * QUEUE_PAGE_SIZE;
+  const limit = Math.min(size, start + QUEUE_PAGE_SIZE);
+  const items: SmallDisplayQueue["items"] = [];
+  for (let index = start; index < limit; index++) {
+    const item = queue.items[index];
+    if (!item?.uri) continue;
+    items.push({
+      index,
+      id: item.uri,
+      title: item.title?.slice(0, 250) || "Untitled track",
+      artist: item.artists?.join(", ").slice(0, 180) ?? "",
+      artwork: httpsUrl(item.artworkUrl),
+      duration: formatDuration(item.durationMs),
+      current: index === current
+    });
+  }
+  return { items, start, hasMore: limit < size };
+}
+
+/**
+ * Converts a provider snapshot into the bounded touch UI model. While playing, progress is advanced
+ * from progressUpdatedAt to now so slow pollers (Connect) do not lag behind.
+ */
+export function smallDisplaySnapshot(state: PlayerSnapshot, now = Date.now()): SmallDisplayPlayer {
+  const track = state.track;
+  const finite = (value: number | undefined, fallback = 0) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+  const duration = Math.max(0, finite(track?.durationMs) / 1000);
+  const playing = state.state === PlaybackState.Playing;
+  const sampledAt = finite(state.progressUpdatedAt, NaN);
+  const elapsed = playing && Number.isFinite(sampledAt) ? Math.max(0, Math.min(now - sampledAt, 60_000)) : 0;
+  const provider = state.provider === "connect" ? "connect" : "web";
+  return {
+    title: track?.title?.slice(0, 500) || EMPTY_SMALL_DISPLAY_PLAYER.title,
+    artist: track?.artists?.join(", ").slice(0, 300) || EMPTY_SMALL_DISPLAY_PLAYER.artist,
+    album: track?.album?.slice(0, 300) ?? "",
+    artwork: pickArtwork(track?.artwork, 480) || httpsUrl(track?.artworkUrl),
+    ready: !!track?.uri,
+    playing,
+    buffering: state.state === PlaybackState.Buffering,
+    liked: track?.liked === true,
+    shuffle: state.shuffle === true,
+    repeatMode: repeatModes.has(state.repeat) ? state.repeat : RepeatMode.Off,
+    duration,
+    progress: Math.max(0, Math.min((finite(state.progressMs) + elapsed) / 1000, duration || Number.MAX_SAFE_INTEGER)),
+    volume: Math.max(0, Math.min(100, finite(state.volume, 50))),
+    muted: state.muted === true,
+    provider,
+    device: state.device?.name?.slice(0, 120) ?? "",
+    deviceType: state.device?.type?.slice(0, 40) ?? "",
+    audioQuality: state.audioQuality?.slice(0, 60) ?? ""
+  };
+}
+
+export type DeviceBadge = { label: string; icon: string; hint: string };
+
+const deviceIcons: Record<string, string> = {
+  computer: "computer",
+  smartphone: "smartphone",
+  tablet: "tablet",
+  speaker: "speaker",
+  tv: "tv",
+  avr: "speaker_group",
+  stb: "connected_tv",
+  audiodongle: "cast",
+  gameconsole: "sports_esports",
+  castvideo: "cast",
+  castaudio: "cast",
+  automobile: "directions_car",
+  smartwatch: "watch"
+};
+
+/** "This computer" for the built-in player, the Connect device otherwise, plus a quality hint. */
+export function deviceBadge(player: Pick<SmallDisplayPlayer, "provider" | "device" | "deviceType" | "audioQuality">): DeviceBadge {
+  if (player.provider !== "connect") return { label: "This computer", icon: "computer", hint: player.audioQuality || "Built-in player" };
+  return {
+    label: player.device || "No active device",
+    icon: player.device ? (deviceIcons[(player.deviceType ?? "").toLowerCase()] ?? "devices") : "devices_off",
+    hint: player.audioQuality || "Lossless via Spotify app"
+  };
 }

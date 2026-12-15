@@ -258,6 +258,30 @@ const EventEmitter = require("node:events");
     ]);
     console.log("PASS: companion playlists come from the active provider, playlists only");
 
+    response = await server.inject({ method: "GET", url: "/api/v2/state" });
+    assert.equal(response.statusCode, 401);
+    response = await server.inject({ method: "GET", url: "/api/v2/state", headers: { authorization: tokens[0] } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.ok(Object.hasOwn(response.json(), "provider") && Object.hasOwn(response.json(), "progressUpdatedAt") && Object.hasOwn(response.json(), "serverTime"));
+    const sendV2 = payload => server.inject({ method: "POST", url: "/api/v2/command", headers: { authorization: tokens[0] }, payload });
+    response = await sendV2({ type: "setRepeat", repeat: "context" });
+    assert.equal(response.statusCode, 204, response.body);
+    assert.deepEqual({ ...commands.at(-1) }, { type: "setRepeat", repeat: "context" });
+    response = await sendV2({ type: "transferToDevice", deviceId: "abc123", play: true });
+    assert.equal(response.statusCode, 204, response.body);
+    assert.equal(commands.at(-1).deviceId, "abc123");
+    for (const invalid of [{ type: "seekTo", positionMs: -1 }, { type: "setVolume", volume: 101 }, { type: "playUri", uri: "https://example.com" }, { type: "eval" }, []]) {
+      response = await sendV2(invalid);
+      assert.equal(response.statusCode, 400, JSON.stringify(invalid));
+      assert.equal(response.json().code, "INVALID_COMMAND");
+    }
+    response = await server.inject({ method: "GET", url: "/api/v2/playlists", headers: { authorization: tokens[0] } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().length, 2, "v2 returns every library item with its kind");
+    response = await server.inject({ method: "GET", url: "/metadata" });
+    assert.deepEqual(response.json().apiVersions, ["v1", "v2"]);
+    console.log("PASS: companion v2 exposes snapshots and validated player commands");
+
     const pause = () => new Promise(resolve => setTimeout(resolve, 150));
     const send = (token, payload) => server.inject({ method: "POST", url: "/api/v1/command", headers: { authorization: token }, payload });
     await pause();
@@ -271,12 +295,12 @@ const EventEmitter = require("node:events");
     assert.equal(commands.at(-1).type, "next");
     assert.equal((await send(tokens[2], { command: "playQueueIndex", data: 0.5 })).statusCode, 400);
     console.log("PASS: companion reports an unavailable player and recovers when a provider is active");
-    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "attacker.example:9863" } });
+    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "attacker.example:9873" } });
     assert.equal(response.statusCode, 403, "a rebound DNS name must not reach the API");
-    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "127.0.0.1:9863" } });
+    response = await server.inject({ method: "GET", url: "/metadata", headers: { host: "127.0.0.1:9873" } });
     assert.equal(response.statusCode, 200);
     const metadata = headers => server.inject({ method: "GET", url: "/metadata", headers });
-    for (const origin of ["file://", "null", "http://localhost:9863", "http://[::1]:9863", "https://127.0.0.1"]) {
+    for (const origin of ["file://", "null", "http://localhost:9873", "http://[::1]:9873", "https://127.0.0.1"]) {
       assert.equal((await metadata({ origin })).statusCode, 200, origin);
     }
     for (const origin of ["https://example.com", "custom://example.com", "file://example.com", "http://localhost/path"]) {
@@ -339,7 +363,7 @@ const EventEmitter = require("node:events");
       });
     assert.equal(await connect({ Origin: "https://attacker.example" }, { token: tokens[0] }), "rejected 400");
     assert.equal(await connect({ Origin: "custom://example.com" }, { token: tokens[0] }), "rejected 400");
-    assert.equal(await connect({ Host: "attacker.example:9863" }, { token: tokens[0] }), "rejected 400");
+    assert.equal(await connect({ Host: "attacker.example:9873" }, { token: tokens[0] }), "rejected 400");
     // A token that is not a string used to throw inside the handshake and end the application.
     assert.equal(await connect({}, { token: { length: 1 } }), "refused");
     assert.equal(await connect({}, {}), "refused");
@@ -347,6 +371,36 @@ const EventEmitter = require("node:events");
     assert.equal(await connect({ Origin: "null" }, { token: tokens[0] }), "connected");
     assert.equal(await connect({ Origin: "file://" }, { token: tokens[0] }), "connected");
     console.log("PASS: companion rejects foreign hosts and website origins, malformed socket tokens and unsafe identifiers");
+    const connectV2 = (auth, command) =>
+      new Promise(resolve => {
+        const socket = new WebSocket(`ws://127.0.0.1:${server.server.address().port}/socket.io/?EIO=4&transport=websocket`);
+        const events = [];
+        socket.on("error", () => {});
+        socket.on("message", data => {
+          const packet = data.toString();
+          if (packet.startsWith("0{")) return socket.send(`40/api/v2/realtime,${JSON.stringify(auth)}`);
+          if (packet.startsWith("44/api/v2/realtime")) {
+            socket.close();
+            return resolve({ refused: true, events });
+          }
+          if (packet.startsWith("40/api/v2/realtime") && command) socket.send(`42/api/v2/realtime,1${JSON.stringify(["command", command])}`);
+          if (packet.startsWith("42/api/v2/realtime,")) events.push(JSON.parse(packet.slice("42/api/v2/realtime,".length)));
+          if (packet.startsWith("43/api/v2/realtime,1")) events.push(["ack", ...JSON.parse(packet.slice("43/api/v2/realtime,1".length))]);
+          if (events.some(event => event[0] === "state") && (!command || events.some(event => event[0] === "ack"))) {
+            socket.close();
+            resolve({ refused: false, events });
+          }
+        });
+      });
+    assert.equal((await connectV2({ token: "wrong" })).refused, true);
+    const live = await connectV2({ token: tokens[1] }, { type: "toggleShuffle" });
+    assert.equal(live.refused, false);
+    assert.ok(Object.hasOwn(live.events.find(event => event[0] === "state")[1], "provider"));
+    assert.equal(live.events.find(event => event[0] === "ack")[1].ok, true);
+    assert.equal(commands.at(-1).type, "toggleShuffle");
+    const rejected = await connectV2({ token: tokens[1] }, { type: "setVolume", volume: "loud" });
+    assert.deepEqual(rejected.events.find(event => event[0] === "ack")[1], { ok: false, error: "INVALID_COMMAND" });
+    console.log("PASS: companion v2 realtime sends the current state, acknowledges commands and rejects bad tokens");
     memoryStore.set("companionServerAuthWindowEnabled", true);
     ApprovalWindow.prototype.show = function () {
       setImmediate(() => {

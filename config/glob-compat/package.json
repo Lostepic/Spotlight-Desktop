@@ -1,5 +1,5 @@
 {
-  "name": "ytmd-packaging-glob-compat",
+  "name": "spotlight-packaging-glob-compat",
   "version": "1.0.0",
   "private": true,
   "main": "index.cjs",

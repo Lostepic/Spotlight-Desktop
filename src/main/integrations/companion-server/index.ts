@@ -1,6 +1,7 @@
 import IIntegration from "../integration";
 import Fastify, { FastifyError, FastifyInstance } from "fastify";
 import CompanionServerAPIv1 from "./api/v1";
+import CompanionServerAPIv2 from "./api/v2";
 import { MemoryStoreSchema, StoreSchema } from "~shared/store/schema";
 import Conf from "conf";
 import type { PlaybackManager } from "../../playback";
@@ -12,10 +13,14 @@ import log from "electron-log";
 import { isDefinedAPIError } from "./api-shared/errors";
 import { clearAuthTokenCache, readStoredAuthTokens } from "./api-shared/auth";
 import { isLocalHostHeader, isTrustedCompanionOrigin } from "./api-shared/origin";
+import { COMPANION_API_VERSIONS, COMPANION_SERVER_DEFAULT_PORT } from "../../../shared/integrations/companion-server/types";
+
+/** Authenticated Socket.IO namespaces. Revoking a pairing disconnects its sockets in all of them. */
+const REALTIME_NAMESPACES = ["/api/v1/realtime", "/api/v2/realtime"];
 
 export default class CompanionServer implements IIntegration {
   private listenIp = "127.0.0.1";
-  private listenPort = 9863;
+  private listenPort = COMPANION_SERVER_DEFAULT_PORT;
   private fastifyServer: FastifyInstance;
   private store: Conf<StoreSchema>;
   private memoryStore: MemoryStore<MemoryStoreSchema>;
@@ -59,18 +64,13 @@ export default class CompanionServer implements IIntegration {
     this.fastifyServer.addHook("onClose", async () => {
       await io.close();
     });
-    this.fastifyServer.register(CompanionServerAPIv1, {
-      prefix: "/api/v1",
-      getPlayback: () => {
-        return this.playback;
-      },
-      getStore: () => {
-        return this.store;
-      },
-      getMemoryStore: () => {
-        return this.memoryStore;
-      }
-    });
+    const apiOptions = {
+      getPlayback: () => this.playback,
+      getStore: () => this.store,
+      getMemoryStore: () => this.memoryStore
+    };
+    this.fastifyServer.register(CompanionServerAPIv1, { prefix: "/api/v1", ...apiOptions });
+    this.fastifyServer.register(CompanionServerAPIv2, { prefix: "/api/v2", ...apiOptions });
     this.fastifyServer.setErrorHandler((error: FastifyError, request, reply) => {
       if (!isDefinedAPIError(error)) {
         if (!error.statusCode || error.statusCode >= 500) {
@@ -84,7 +84,7 @@ export default class CompanionServer implements IIntegration {
     });
     this.fastifyServer.get("/metadata", (request, reply) => {
       reply.send({
-        apiVersions: ["v1"]
+        apiVersions: [...COMPANION_API_VERSIONS]
       });
     });
 
@@ -129,8 +129,10 @@ export default class CompanionServer implements IIntegration {
       }
       // The desktop server has one local authenticated namespace. Revoking a
       // device should take effect immediately, without waiting on other sockets.
-      for (const socket of server.io.of("/api/v1/realtime").sockets.values()) {
-        if (!validTokenIds.has(socket.data.tokenId)) socket.disconnect(true);
+      for (const namespace of REALTIME_NAMESPACES) {
+        for (const socket of server.io.of(namespace).sockets.values()) {
+          if (!validTokenIds.has(socket.data.tokenId)) socket.disconnect(true);
+        }
       }
     });
   }

@@ -1,98 +1,27 @@
 import { ipcMain, Menu, screen } from "electron";
 import playerStateStore from "./player-state-store";
 import type { AppContext } from "./app-context";
-import { PlaybackState, PlayerCommand, PlayerSnapshot, pickArtwork, RepeatMode } from "../shared/playback";
+import type { PlayerSnapshot } from "../shared/playback";
 import {
-  EMPTY_SMALL_DISPLAY_PLAYER,
-  QUEUE_PAGE_SIZE,
-  SmallDisplayPlayer,
   SmallDisplayPresentation,
-  SmallDisplayQueue,
   smallDisplayBrowsePage,
+  smallDisplayQueue,
   smallDisplaySearchQuery,
+  smallDisplaySnapshot,
+  toPlayerCommand,
   validSmallDisplayCommand
 } from "../shared/small-display";
+import { THEMES } from "../shared/themes";
 
-// OWNER: ui agent. Small Display (Echo Show 5 / spacedesk touch layout) main-process side.
+// OWNER: ui agent. Small Display (Echo Show 5 / spacedesk touch layout) main-process side, plus the
+// main-window appearance channels (theme menu, compact mini-player toggle).
+//
+//   smallDisplay:*            see docs/ARCHITECTURE.md
+//   appearance:chooseTheme    send  ()                 main window: native theme menu (presets + artwork tint)
+//   appearance:setCompact     send  (compact: boolean) main window: enter/leave the compact mini-player
 
-function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "";
-  const total = Math.round(ms / 1000);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = String(total % 60).padStart(2, "0");
-  return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}` : `${minutes}:${seconds}`;
-}
-
-export function smallDisplayQueue(state: PlayerSnapshot, requestedIndex?: number): SmallDisplayQueue {
-  const queue = state.queue;
-  if (!queue || !queue.items.length) return { items: [], start: 0, hasMore: false };
-  const size = queue.items.length;
-  const current = queue.currentIndex;
-  const anchor = Math.max(0, Math.min(requestedIndex ?? Math.max(0, current), size - 1));
-  const start = Math.floor(anchor / QUEUE_PAGE_SIZE) * QUEUE_PAGE_SIZE;
-  const limit = Math.min(size, start + QUEUE_PAGE_SIZE);
-  const items: SmallDisplayQueue["items"] = [];
-  for (let index = start; index < limit; index++) {
-    const item = queue.items[index];
-    if (!item?.uri) continue;
-    items.push({
-      index,
-      id: item.uri,
-      title: item.title?.slice(0, 250) || "Untitled track",
-      artist: item.artists?.join(", ").slice(0, 180) ?? "",
-      artwork: item.artworkUrl && /^https:\/\//.test(item.artworkUrl) ? item.artworkUrl : "",
-      duration: formatDuration(item.durationMs),
-      current: index === current
-    });
-  }
-  return { items, start, hasMore: limit < size };
-}
-
-export function smallDisplaySnapshot(state: PlayerSnapshot): SmallDisplayPlayer {
-  const track = state.track;
-  const finite = (value: number, fallback = 0) => (Number.isFinite(value) ? value : fallback);
-  const duration = Math.max(0, finite(track?.durationMs) / 1000);
-  return {
-    title: track?.title?.slice(0, 500) || EMPTY_SMALL_DISPLAY_PLAYER.title,
-    artist: track?.artists?.join(", ").slice(0, 300) || EMPTY_SMALL_DISPLAY_PLAYER.artist,
-    album: track?.album?.slice(0, 300) ?? "",
-    artwork: pickArtwork(track?.artwork, 480) || (track?.artworkUrl && /^https:\/\//.test(track.artworkUrl) ? track.artworkUrl : ""),
-    ready: !!track?.uri,
-    playing: state.state === PlaybackState.Playing,
-    buffering: state.state === PlaybackState.Buffering,
-    liked: track?.liked === true,
-    shuffle: state.shuffle === true,
-    repeatMode: state.repeat ?? RepeatMode.Off,
-    duration,
-    progress: Math.max(0, Math.min(finite(state.progressMs) / 1000, duration || Number.MAX_SAFE_INTEGER)),
-    volume: Math.max(0, Math.min(100, finite(state.volume, 50))),
-    muted: state.muted === true,
-    provider: state.provider,
-    device: state.device?.name?.slice(0, 120) ?? ""
-  };
-}
-
-function toPlayerCommand(command: string, value: unknown): PlayerCommand | null {
-  switch (command) {
-    case "previous":
-    case "playPause":
-    case "next":
-    case "toggleLike":
-    case "mute":
-    case "unmute":
-      return { type: command };
-    case "shuffle":
-      return { type: "toggleShuffle" };
-    case "repeatMode":
-      return { type: "setRepeat", repeat: value as RepeatMode };
-    case "seekTo":
-      return { type: "seekTo", positionMs: Math.round((value as number) * 1000) };
-    case "setVolume":
-      return { type: "setVolume", volume: value as number };
-  }
-  return null;
-}
+// The pure conversions live in src/shared/small-display.ts so the renderer can reuse them.
+export { smallDisplayQueue, smallDisplaySnapshot };
 
 export class SmallDisplayController {
   private browsing = false;
@@ -112,12 +41,25 @@ export class SmallDisplayController {
   }
 
   private presentation(): SmallDisplayPresentation {
-    return { enabled: this.enabled(), browsing: this.browsing, theme: this.context.store.get("appearance.themePreset") ?? 0 };
+    const appearance = this.context.store.get("appearance");
+    return {
+      enabled: appearance.smallDisplayMode === true,
+      browsing: this.browsing,
+      theme: appearance.themePreset ?? 0,
+      compact: appearance.compactMode === true && appearance.smallDisplayMode !== true,
+      artworkTint: appearance.artworkTint !== false
+    };
   }
 
   /** Called when the main window is (re)created. */
   public resetWindow(): void {
-    this.queueOpen = false;
+    this.setQueueOpen(false);
+  }
+
+  private setQueueOpen(open: boolean): void {
+    if (this.queueOpen === open) return;
+    this.queueOpen = open;
+    this.context.playback.setQueueWatched(open);
   }
 
   public sendPresentation(): void {
@@ -143,10 +85,16 @@ export class SmallDisplayController {
 
     store.onDidChange("appearance", (current, previous) => {
       if (!current || !previous) return;
-      if (current.smallDisplayMode === previous.smallDisplayMode && current.themePreset === previous.themePreset) return;
+      if (
+        current.smallDisplayMode === previous.smallDisplayMode &&
+        current.themePreset === previous.themePreset &&
+        current.compactMode === previous.compactMode &&
+        current.artworkTint === previous.artworkTint
+      )
+        return;
       if (current.smallDisplayMode !== previous.smallDisplayMode) {
         this.browsing = false;
-        this.queueOpen = false;
+        this.setQueueOpen(false);
         const mainWindow = this.context.getMainWindow();
         if (!current.smallDisplayMode && mainWindow?.isFullScreen()) mainWindow.setFullScreen(false);
       }
@@ -168,6 +116,7 @@ export class SmallDisplayController {
       if (!this.context.senderIs(event, "main") || typeof open !== "boolean") return;
       if (requestedIndex !== undefined && (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0)) return;
       this.queueOpen = open && this.enabled();
+      this.context.playback.setQueueWatched(this.queueOpen);
       if (!this.queueOpen) {
         this.previousQueue = undefined;
         this.queuePage = undefined;
@@ -248,6 +197,34 @@ export class SmallDisplayController {
           }
         }))
       ).popup({ window: mainWindow });
+    });
+    ipcMain.on("appearance:chooseTheme", event => {
+      const mainWindow = this.context.getMainWindow();
+      if (!this.context.senderIs(event, "main") || !mainWindow) return;
+      const appearance = store.get("appearance");
+      const update = (changes: Partial<typeof appearance>) => store.set("appearance", { ...store.get("appearance"), ...changes });
+      Menu.buildFromTemplate([
+        ...THEMES.map(theme => ({
+          label: theme.name,
+          sublabel: theme.description,
+          type: "radio" as const,
+          checked: (appearance.themePreset ?? 0) === theme.id,
+          click: () => update({ themePreset: theme.id })
+        })),
+        { type: "separator" as const },
+        {
+          label: "Tint from album artwork",
+          type: "checkbox" as const,
+          checked: appearance.artworkTint !== false,
+          click: () => update({ artworkTint: store.get("appearance.artworkTint") === false })
+        }
+      ]).popup({ window: mainWindow });
+    });
+    ipcMain.on("appearance:setCompact", (event, compact) => {
+      if (!this.context.senderIs(event, "main") || typeof compact !== "boolean") return;
+      const appearance = store.get("appearance");
+      if (appearance.compactMode === compact) return;
+      store.set("appearance", { ...appearance, compactMode: compact, smallDisplayMode: compact ? false : appearance.smallDisplayMode });
     });
     ipcMain.on("smallDisplay:command", (event, command, value) => {
       if (!this.context.senderIs(event, "main") || !this.enabled()) return;

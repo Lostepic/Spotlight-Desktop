@@ -4,40 +4,72 @@ import fs from "fs/promises";
 import path from "path";
 import log from "electron-log";
 import playerStateStore from "../../player-state-store";
-import { PlaybackState, PlayerSnapshot, pickArtwork } from "../../../shared/playback";
+import { PlaybackState, PlayerSnapshot, Track, pickArtwork } from "../../../shared/playback";
 import { spotifyWebLink } from "../../music-access";
 import { StoreSchema } from "~shared/store/schema";
-import { ListeningSession } from "../listening-session";
+import { ListeningSession, scrobbleThresholdReached } from "../listening-session";
+import { LastFmScrobbler } from "../lastfm";
+import { fetchArtwork } from "../artwork";
 
-/** Now-playing export (OBS), ListenBrainz scrobbling and local telemetry. */
+/** Folder in Documents with now-playing.txt, now-playing.json and now-playing-artwork.jpg (for OBS and similar). */
+export const NOW_PLAYING_EXPORT_FOLDER = "Spotlight Desktop";
+const ARTWORK_FILE = "now-playing-artwork.jpg";
+const EXPORT_INTERVAL_MS = 1_000;
+
+type ScrobbleType = "playing_now" | "single";
+
+/** Spotify serves podcast episodes too. Scrobblers only take music, as Spotify's own Last.fm link does. */
+function scrobblable(track: Track | null): track is Track {
+  return !!track?.uri && !!track.title && !!track.artists?.length && track.kind !== "episode";
+}
+
+/** Now-playing export (OBS), ListenBrainz and Last.fm scrobbling, and local telemetry. Works with both playback providers. */
 export default class Enhancements {
   private store: Conf<StoreSchema>;
   private integrationSettings: StoreSchema["integrations"];
   private currentUri = "";
   private lastExport = 0;
+  private exportTimer: NodeJS.Timeout | null = null;
   private lastExportText = "";
   private lastExportPayload = "";
   private exportInProgress = false;
   private exportDirectoryReady = false;
+  private exportedArtworkUrl: string | null = null;
+  private artworkInProgress: string | null = null;
   private lastTelemetryWrite = 0;
   private lastProgress = 0;
   private listeningSession = new ListeningSession();
   private listenSequence = 0;
   private listenSubmitted = false;
   private playingNowSent = false;
+  private lastFmSubmitted = false;
+  private lastFmNowPlayingSent = false;
+  private lastFm: LastFmScrobbler | null = null;
   private telemetry = { launches: 1, tracksPlayed: 0, bufferingEvents: 0, playbackSeconds: 0, lastUpdated: "" };
   private previousState: PlayerSnapshot | null = null;
 
   public provide(store: Conf<StoreSchema>): void {
     this.store = store;
+    this.lastFm = new LastFmScrobbler(store);
     this.integrationSettings = store.get("integrations");
     store.onDidChange("integrations", value => {
       if (!value) return;
-      if (value.listenBrainzEnabled !== this.integrationSettings.listenBrainzEnabled) {
-        this.listeningSession = new ListeningSession();
-        this.listenSequence = 0;
+      const previous = this.integrationSettings;
+      if (value.listenBrainzEnabled !== previous.listenBrainzEnabled) {
         this.listenSubmitted = false;
         this.playingNowSent = false;
+      }
+      if (value.lastFmEnabled !== previous.lastFmEnabled || value.lastFmSessionKey !== previous.lastFmSessionKey) {
+        this.lastFmSubmitted = false;
+        this.lastFmNowPlayingSent = false;
+      }
+      // Queued scrobbles belong to the account that was signed in when they were played.
+      if (value.lastFmApiKey !== previous.lastFmApiKey || (previous.lastFmSessionKey && value.lastFmSessionKey !== previous.lastFmSessionKey)) {
+        this.lastFm?.clear();
+      }
+      if (!value.nowPlayingExportEnabled && this.exportTimer) {
+        clearTimeout(this.exportTimer);
+        this.exportTimer = null;
       }
       this.integrationSettings = value;
     });
@@ -46,13 +78,16 @@ export default class Enhancements {
 
   private async onState(state: PlayerSnapshot): Promise<void> {
     const settings = this.integrationSettings;
-    const uri = state.track?.uri ?? "";
+    const track = state.track;
+    const uri = track?.uri ?? "";
     const progress = state.progressMs / 1000;
     this.listeningSession.update(state);
     if (this.listenSequence !== this.listeningSession.sequence) {
       this.listenSequence = this.listeningSession.sequence;
       this.listenSubmitted = false;
       this.playingNowSent = false;
+      this.lastFmSubmitted = false;
+      this.lastFmNowPlayingSent = false;
     }
 
     if (uri && uri !== this.currentUri) {
@@ -61,18 +96,30 @@ export default class Enhancements {
       this.telemetry.tracksPlayed++;
     }
 
-    if (settings.nowPlayingExportEnabled && Date.now() - this.lastExport >= 1_000) void this.exportNowPlaying(state);
+    if (settings.nowPlayingExportEnabled) this.scheduleExport(state);
 
-    const duration = (state.track?.durationMs ?? 0) / 1000;
-    if (settings.listenBrainzEnabled && uri && state.state === PlaybackState.Playing) {
-      if (!this.playingNowSent) {
-        this.playingNowSent = true;
-        void this.submitListen(state, "playing_now");
+    if (scrobblable(track) && state.state === PlaybackState.Playing) {
+      const duration = track.durationMs / 1000;
+      const reached = scrobbleThresholdReached(duration, this.listeningSession.listenedSeconds);
+      if (settings.listenBrainzEnabled) {
+        if (!this.playingNowSent) {
+          this.playingNowSent = true;
+          void this.submitListen(state, "playing_now");
+        }
+        if (reached && !this.listenSubmitted) {
+          this.listenSubmitted = true;
+          void this.submitListen(state, "single");
+        }
       }
-      const threshold = Math.min(duration / 2, 240);
-      if (Number.isFinite(duration) && duration > 30 && !this.listenSubmitted && this.listeningSession.listenedSeconds >= threshold) {
-        this.listenSubmitted = true;
-        void this.submitListen(state, "single");
+      if (settings.lastFmEnabled) {
+        if (!this.lastFmNowPlayingSent) {
+          this.lastFmNowPlayingSent = true;
+          void this.submitLastFm(state, "playing_now");
+        }
+        if (reached && !this.lastFmSubmitted) {
+          this.lastFmSubmitted = true;
+          void this.submitLastFm(state, "single");
+        }
       }
     }
 
@@ -89,21 +136,48 @@ export default class Enhancements {
     this.previousState = state;
   }
 
+  /** At most one export per interval, always followed by one for the latest state (e.g. a pause). */
+  private scheduleExport(state: PlayerSnapshot): void {
+    const wait = EXPORT_INTERVAL_MS - (Date.now() - this.lastExport);
+    if (wait <= 0 && !this.exportTimer) {
+      void this.exportNowPlaying(state);
+      return;
+    }
+    if (this.exportTimer) return;
+    this.exportTimer = setTimeout(
+      () => {
+        this.exportTimer = null;
+        if (this.integrationSettings?.nowPlayingExportEnabled) void this.exportNowPlaying(playerStateStore.getState());
+      },
+      Math.max(wait, 50)
+    );
+  }
+
+  private exportDirectory(): string {
+    return path.join(app.getPath("documents"), NOW_PLAYING_EXPORT_FOLDER);
+  }
+
   private async exportNowPlaying(state: PlayerSnapshot): Promise<void> {
     if (this.exportInProgress) return;
     this.lastExport = Date.now();
-    const directory = path.join(app.getPath("documents"), "Spotlight Desktop");
+    const directory = this.exportDirectory();
     const track = state.track;
+    const artworkUrl = pickArtwork(track?.artwork, 600) || track?.artworkUrl || "";
     const payload = {
       title: track?.title ?? "",
       artist: track?.artists?.join(", ") ?? "",
+      artists: track?.artists ?? [],
       album: track?.album ?? "",
       uri: track?.uri ?? "",
       url: (track?.uri && spotifyWebLink(track.uri)) || "",
-      artwork: pickArtwork(track?.artwork) || track?.artworkUrl || "",
+      artwork: artworkUrl,
+      artworkFile: artworkUrl ? path.join(directory, ARTWORK_FILE) : "",
       duration: Math.round((track?.durationMs ?? 0) / 1000),
       progress: Math.floor(state.progressMs / 1000),
-      playing: state.state === PlaybackState.Playing
+      playing: state.state === PlaybackState.Playing,
+      kind: track?.kind ?? "track",
+      provider: state.provider,
+      device: state.device?.name ?? ""
     };
     const signature = JSON.stringify(payload);
     if (signature === this.lastExportPayload) return;
@@ -114,14 +188,11 @@ export default class Enhancements {
         await fs.mkdir(directory, { recursive: true });
         this.exportDirectoryReady = true;
       }
-      const atomicWrite = async (name: string, value: string) => {
-        const destination = path.join(directory, name);
-        await fs.writeFile(destination + ".tmp", value, "utf8");
-        await fs.rename(destination + ".tmp", destination);
-      };
-      const writes: Array<Promise<void>> = [atomicWrite("now-playing.json", JSON.stringify({ ...payload, updatedAt: new Date().toISOString() }, null, 2))];
+      const writes: Array<Promise<void>> = [
+        this.atomicWrite(directory, "now-playing.json", JSON.stringify({ ...payload, updatedAt: new Date().toISOString() }, null, 2))
+      ];
       if (text !== this.lastExportText) {
-        writes.push(atomicWrite("now-playing.txt", text));
+        writes.push(this.atomicWrite(directory, "now-playing.txt", text));
       }
       const results = await Promise.allSettled(writes);
       const failed = results.find(result => result.status === "rejected");
@@ -133,6 +204,34 @@ export default class Enhancements {
       log.warn("Now-playing export failed", error);
     } finally {
       this.exportInProgress = false;
+    }
+    void this.exportArtwork(directory, artworkUrl);
+  }
+
+  private async atomicWrite(directory: string, name: string, value: string | Buffer): Promise<void> {
+    const destination = path.join(directory, name);
+    await fs.writeFile(destination + ".tmp", value, typeof value === "string" ? "utf8" : undefined);
+    await fs.rename(destination + ".tmp", destination);
+  }
+
+  /** Keeps now-playing-artwork.jpg in step with the track. Removed when there is no artwork, so OBS never shows a stale cover. */
+  private async exportArtwork(directory: string, url: string): Promise<void> {
+    if (url === this.exportedArtworkUrl || url === this.artworkInProgress) return;
+    this.artworkInProgress = url;
+    try {
+      if (!url) {
+        await fs.rm(path.join(directory, ARTWORK_FILE), { force: true });
+      } else {
+        const data = await fetchArtwork(url);
+        // A newer track may have started while this one downloaded.
+        if (this.artworkInProgress !== url) return;
+        await this.atomicWrite(directory, ARTWORK_FILE, data);
+      }
+      this.exportedArtworkUrl = url;
+    } catch (error) {
+      log.warn("Now-playing artwork export failed", error instanceof Error ? error.message : error);
+    } finally {
+      if (this.artworkInProgress === url) this.artworkInProgress = null;
     }
   }
 
@@ -146,20 +245,31 @@ export default class Enhancements {
     }
   }
 
-  private async submitListen(state: PlayerSnapshot, listenType: "playing_now" | "single"): Promise<void> {
+  private async submitLastFm(state: PlayerSnapshot, type: ScrobbleType): Promise<void> {
+    const track = state.track;
+    if (!this.lastFm || !track) return;
+    if (type === "playing_now") await this.lastFm.nowPlaying(track);
+    else await this.lastFm.scrobble(track, this.listeningSession.startedAt);
+  }
+
+  private async submitListen(state: PlayerSnapshot, listenType: ScrobbleType): Promise<void> {
     const token = this.getListenBrainzToken();
     const track = state.track;
     if (!token || !track?.title || !track.artists?.length) return;
+    const albumLink = track.albumId ? spotifyWebLink(`spotify:album:${track.albumId}`) : null;
     const listen = {
       track_metadata: {
         artist_name: track.artists.join(", "),
         track_name: track.title,
         release_name: track.album || undefined,
         additional_info: {
+          artist_names: track.artists,
           origin_url: spotifyWebLink(track.uri) ?? undefined,
           spotify_id: spotifyWebLink(track.uri) ?? undefined,
+          spotify_album_id: albumLink ?? undefined,
           duration_ms: track.durationMs || undefined,
-          media_player: "Spotlight Desktop",
+          // In Connect mode the official app plays the audio; Spotlight only observes it.
+          media_player: state.provider === "connect" ? "Spotify" : "Spotlight Desktop",
           music_service: "spotify.com",
           submission_client: "Spotlight Desktop",
           submission_client_version: app.getVersion()

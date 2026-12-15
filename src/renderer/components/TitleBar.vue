@@ -123,8 +123,9 @@ const memory = useMemoryState(props.isMainWindow);
   height: 36px;
   user-select: none;
   -webkit-app-region: drag;
-  background: linear-gradient(90deg, #11111a 0%, #16111b 50%, #11111a 100%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--titlebar, var(--bg));
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -182,7 +183,7 @@ const memory = useMemoryState(props.isMainWindow);
   font-size: 13px;
   font-weight: 550;
   letter-spacing: 0.01em;
-  color: #e7e4ea;
+  color: var(--text);
 }
 
 .app-button {
@@ -190,13 +191,13 @@ const memory = useMemoryState(props.isMainWindow);
   height: 28px;
   width: 28px;
   background: none;
-  color: #bbbbbb;
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
   -webkit-app-region: no-drag;
   border: none;
-  border-radius: 4px;
+  border-radius: 6px;
   font-variation-settings:
     "FILL" 0,
     "wght" 200,
@@ -206,12 +207,12 @@ const memory = useMemoryState(props.isMainWindow);
 }
 
 .app-button:hover {
-  background-color: rgba(255, 255, 255, 0.1);
+  background-color: var(--surface-hover);
+  color: var(--text);
 }
 
 .app-button > .material-symbols-outlined {
   font-size: 20px;
-  color: #b4b4b4;
 }
 
 .app-buttons .divider {
@@ -227,7 +228,7 @@ const memory = useMemoryState(props.isMainWindow);
 .app-buttons .divider:after {
   content: "";
   position: absolute;
-  border-left: 1px solid #666666;
+  border-left: 1px solid var(--border-strong);
   right: 0;
   height: 100%;
 }
@@ -236,7 +237,7 @@ const memory = useMemoryState(props.isMainWindow);
   width: 40px;
   height: 36px;
   background: none;
-  color: #bbbbbb;
+  color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -250,7 +251,8 @@ const memory = useMemoryState(props.isMainWindow);
 }
 
 .action-button:hover {
-  background-color: rgba(255, 255, 255, 0.1);
+  background-color: var(--surface-hover);
+  color: var(--text);
 }
 
 .action-button > .material-symbols-outlined {
@@ -268,10 +270,11 @@ const memory = useMemoryState(props.isMainWindow);
 
 .window-close:hover {
   background-color: #e81123;
+  color: #fff;
 }
 
 .update-button {
-  color: #f44336;
+  color: var(--accent);
   margin-right: 24px;
 }
 </style>

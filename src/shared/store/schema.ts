@@ -8,9 +8,9 @@ export enum TrayIconStyle {
 
 export enum ThemePreset {
   Midnight = 0,
-  OLED = 1,
-  Ocean = 2,
-  Violet = 3
+  Graphite = 1,
+  Aurora = 2,
+  Daylight = 3
 }
 
 export type StoreSchema = {
@@ -32,6 +32,8 @@ export type StoreSchema = {
     themePreset: ThemePreset;
     compactMode: boolean;
     smallDisplayMode: boolean;
+    /** Tint the desktop UI (main window, mini-player, Small Display) with colours from the current artwork. */
+    artworkTint: boolean;
   };
   playback: {
     /** "web" = built-in Spotify web player, "connect" = control the official app / a Connect device. */
@@ -40,7 +42,10 @@ export type StoreSchema = {
     continueWhereYouLeftOffPaused: boolean;
     enableSpeakerFill: boolean;
     progressInTaskbar: boolean;
-    /** Output device for the built-in web player (HTMLMediaElement.setSinkId id). null = system default. */
+    /**
+     * Output device for the built-in web player (HTMLMediaElement.setSinkId id, as enumerated inside the
+     * player view's origin). null = system default. Applied by src/main/audio-output.ts. Not used in connect mode.
+     */
     audioOutputDeviceId: string | null;
   };
   connect: {
@@ -50,6 +55,10 @@ export type StoreSchema = {
     refreshToken: string | null;
     /** Connect device to target when nothing is active. */
     preferredDeviceId: string | null;
+    /** When connect mode starts (or a command arrives) and no device is active, transfer playback to preferredDeviceId (or this computer's app). */
+    autoTransfer: boolean;
+    /** Launch the official Spotify app (spotify: URI) when connect mode starts and no device is available. */
+    launchOfficialApp: boolean;
   };
   integrations: {
     companionServerEnabled: boolean;
@@ -58,6 +67,8 @@ export type StoreSchema = {
     discordPresenceEnabled: boolean;
     discordShowPlaybackButton: boolean;
     discordActivityDisplay: number;
+    /** Discord application id override (digits). Empty uses DISCORD_CLIENT_ID from the build. */
+    discordClientId: string;
     nowPlayingExportEnabled: boolean;
     listenBrainzEnabled: boolean;
     listenBrainzToken: string | null;
@@ -65,6 +76,12 @@ export type StoreSchema = {
     /** safeStorage-encrypted (hex) Last.fm session key. Never exposed to renderers. */
     lastFmSessionKey: string | null;
     lastFmUsername: string | null;
+    /** API key of the user's own Last.fm API account. Public value. */
+    lastFmApiKey: string;
+    /** safeStorage-encrypted (hex) Last.fm shared secret. Never exposed to renderers. */
+    lastFmApiSecret: string | null;
+    /** Connect mode: also answer hardware media keys (for when the official app is not running on this PC). */
+    connectMediaKeysEnabled: boolean;
     pluginManagerEnabled: boolean;
     pluginPermissionGrants: Record<string, string[]>;
     localTelemetryEnabled: boolean;
@@ -96,12 +113,33 @@ export type StoreSchema = {
   };
 };
 
+/** Where the user creates the Spotify developer app whose Client ID is entered in Settings. */
+export const SPOTIFY_DEVELOPER_DASHBOARD_URL = "https://developer.spotify.com/dashboard";
+
+/** Help pages the settings window may open (settings:openHelpLink). The URLs live in src/main/ipc/settings-ipc.ts. */
+export type HelpLinkId =
+  "spotifyDeveloperDashboard" | "spotifyAudioQuality" | "equalizerApo" | "lastFmApiAccount" | "listenBrainzToken" | "discordDeveloperPortal";
+
+/** An audio output reported by the built-in web player view (settings: audioOutput:list). */
+export type AudioOutputDevice = {
+  /** Chromium media device ID, valid only inside the player view's origin and partition. */
+  deviceId: string;
+  label: string;
+};
+
+export type AudioOutputList = {
+  /** False when there is no player view to ask (connect mode, view not loaded yet). */
+  available: boolean;
+  devices: AudioOutputDevice[];
+};
+
 /** What the settings window may read. Secrets are replaced by has* flags. */
 export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts"> & {
   connect: Omit<StoreSchema["connect"], "refreshToken"> & { hasRefreshToken: boolean };
-  integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken" | "lastFmSessionKey"> & {
+  integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken" | "lastFmSessionKey" | "lastFmApiSecret"> & {
     hasListenBrainzToken: boolean;
     hasLastFmSession: boolean;
+    hasLastFmApiSecret: boolean;
   };
 };
 
@@ -112,6 +150,8 @@ export type ConnectStatus = {
   displayName?: string;
   product?: string;
   message?: string;
+  /** Connect mode, while signed in: why playback cannot be controlled right now (see spotify-api/account.ts). */
+  issue?: "noActiveDevice" | "launchingApp" | "premiumRequired" | "forbidden" | "rateLimited" | "quotaExceeded";
 };
 
 export type WidevineStatus = {
