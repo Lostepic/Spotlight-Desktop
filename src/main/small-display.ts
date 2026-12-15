@@ -69,7 +69,6 @@ export class SmallDisplayController {
     const mainWindow = this.context.getMainWindow();
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
     mainWindow.webContents.send("smallDisplay:presentation", this.presentation());
-    this.context.scheduleLayout();
   }
 
   public publishState(force = false): void {
@@ -171,11 +170,6 @@ export class SmallDisplayController {
       const query = smallDisplaySearchQuery(input);
       if (query) void playback.search(query).then(result => this.sendBrowseResult(result));
     });
-    ipcMain.on("smallDisplay:back", event => {
-      if (!this.context.senderIs(event, "main") || !this.browsing) return;
-      const history = this.context.getPlayerView()?.webContents.navigationHistory;
-      if (history?.canGoBack()) history.goBack();
-    });
     ipcMain.on("smallDisplay:fullscreen", event => {
       if (!this.context.senderIs(event, "main")) return;
       const mainWindow = this.context.getMainWindow();
@@ -200,7 +194,6 @@ export class SmallDisplayController {
             window.setBounds(connected.workArea);
             window.show();
             window.focus();
-            this.context.scheduleLayout();
           }
         }))
       ).popup({ window: mainWindow });
@@ -247,7 +240,7 @@ export class SmallDisplayController {
     });
   }
 
-  /** Connect mode returns browse/search results as data; the web player shows them in its own view (null). */
+  /** Browse/search results arrive as data (null = nothing to show, e.g. signed out). */
   private sendBrowseResult(result: Awaited<ReturnType<AppContext["playback"]["browse"]>>): void {
     const mainWindow = this.context.getMainWindow();
     if (!result || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;

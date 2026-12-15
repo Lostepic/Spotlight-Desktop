@@ -93,7 +93,10 @@ const apiTrack = (id = ID, name = "Song") => ({
   assert.equal(authorize.searchParams.get("redirect_uri"), "http://127.0.0.1:4381/callback");
   const scopes = authorize.searchParams.get("scope").split(" ");
   for (const scope of ["user-read-playback-state", "user-modify-playback-state", "user-library-modify", "user-top-read"]) assert.ok(scopes.includes(scope));
-  assert.ok(!scopes.includes("streaming"), "Connect mode never streams audio itself");
+  for (const scope of ["streaming", "user-read-email", "user-read-private"]) assert.ok(scopes.includes(scope), `engine scope ${scope}`);
+  assert.deepEqual([...pkce.missingScopes("user-read-playback-state streaming")], ["user-read-email", "user-read-private"]);
+  assert.deepEqual([...pkce.missingScopes("streaming user-read-email user-read-private user-top-read")], []);
+  assert.deepEqual([...pkce.missingScopes("")], [], "an absent scope field is not treated as missing scopes");
 
   assert.deepEqual({ ...pkce.parseCallback("/callback?code=abc&state=s1", "s1") }, { ok: true, code: "abc" });
   assert.equal(pkce.parseCallback("/callback?code=abc&state=other", "s1").error, "state_mismatch");
@@ -439,7 +442,7 @@ const apiTrack = (id = ID, name = "Song") => ({
     });
     const settings = { "connect.autoTransfer": true, "connect.launchOfficialApp": false, "connect.preferredDeviceId": null };
     const store = { get: key => settings[key], set: (key, value) => (settings[key] = value) };
-    const provider = new ConnectProvider({ store, memoryStore: { get() {}, set() {} }, getPlayerView: () => null, isPlayerViewSender: () => false }, account);
+    const provider = new ConnectProvider({ store, memoryStore: { get() {}, set() {} } }, account);
     provider.schedulePoll = () => {}; // drive polls by hand
     const snapshots = [];
     provider.on("snapshot", snapshot => snapshots.push(snapshot));

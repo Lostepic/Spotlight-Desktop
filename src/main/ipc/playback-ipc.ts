@@ -11,7 +11,6 @@ import { BrowsePage, parsePlayerCommand, PlayerSnapshot } from "../../shared/pla
 //   playback:search       invoke  (query: string) => BrowseResult    main window
 //   playback:browse       invoke  (page: BrowsePage) => BrowseResult main window
 //   playback:listDevices  invoke  () => PlaybackDevice[]             main window, settings window
-//   playback:setMode      send    (mode: "web" | "connect")          main window (command palette "Switch mode")
 
 const browsePages = new Set<BrowsePage>(["home", "explore", "library"]);
 export const PLAYBACK_QUERY_LIMIT = 200;
@@ -21,11 +20,6 @@ export function registerPlaybackIpc(context: AppContext): void {
     if (!context.senderIs(event, "main")) return;
     const command = parsePlayerCommand(input);
     if (command) void context.playback.execute(command);
-  });
-
-  ipcMain.on("playback:setMode", (event, mode: unknown) => {
-    if (!context.senderIs(event, "main") || (mode !== "web" && mode !== "connect")) return;
-    if (context.store.get("playback.mode") !== mode) context.store.set("playback.mode", mode);
   });
 
   ipcMain.handle("playback:getState", event => {

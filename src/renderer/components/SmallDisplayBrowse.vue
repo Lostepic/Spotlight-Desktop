@@ -10,8 +10,7 @@ import {
 import type { BrowseResult, MediaItem } from "~shared/playback";
 import MediaResults from "./MediaResults.vue";
 
-// Web mode: the Spotify web player view is laid out between the search bar and the tabs by the
-// main process. Connect mode: there is no view, so provider results are rendered here.
+// Provider results (browse pages and search) arrive as data and are rendered here.
 
 const props = defineProps<{
   player: SmallDisplayPlayer;

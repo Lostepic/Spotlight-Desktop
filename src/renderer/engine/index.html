@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Keep in sync with ENGINE_CSP in src/main/engine/session.ts. Scripts: this bundle and the official SDK only. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' https://sdk.scdn.co; frame-src https://sdk.scdn.co; connect-src 'self' https://*.spotify.com wss://*.spotify.com https://*.scdn.co https://*.spotifycdn.com ws://localhost:* ws://127.0.0.1:*; media-src 'self' blob: https://*.scdn.co https://*.spotifycdn.com; img-src 'self' data: https://*.scdn.co; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Spotlight engine</title>
+  </head>
+  <body>
+    <script type="module" src="./engine.ts"></script>
+  </body>
+</html>

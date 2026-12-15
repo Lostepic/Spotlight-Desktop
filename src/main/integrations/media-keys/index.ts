@@ -6,18 +6,18 @@ import type { StoreSchema } from "~shared/store/schema";
 import type { PlaybackManager } from "../../playback";
 import IIntegration from "../integration";
 
-// How hardware media keys and Windows SMTC reach the active provider:
+// How hardware media keys and Windows SMTC reach playback:
 //
-// - Built-in (web) mode: the open.spotify.com player sets navigator.mediaSession. Chromium forwards that
-//   session to the system (SMTC on Windows, MPRIS on Linux, Now Playing on macOS) and routes the hardware
-//   media keys back to it, so nothing is registered here.
-// - Connect mode: the app plays no audio. The official Spotify app already owns SMTC and the media keys, and
-//   its actions sync back through the Web API. Registering the keys as well would toggle playback twice, so
-//   they are only claimed when the user turns on integrations.connectMediaKeysEnabled (for example when they
-//   control a speaker or phone and the official app is not running on this computer).
+// - The built-in engine plays in a hidden Chromium window, so its media session is forwarded to the system (SMTC on
+//   Windows, MPRIS on Linux, Now Playing on macOS) and the hardware media keys are routed back to it by Chromium.
+//   Nothing is registered here for that.
+// - When another device plays (the official app, a speaker), that app owns its own media controls. The keys are only
+//   claimed as global shortcuts when the user turns on integrations.connectMediaKeysEnabled (for example to control a
+//   phone or speaker while no local player has the media session). Registering them while the official app runs on
+//   this computer would toggle playback twice.
 //
-// User-defined global shortcuts (settings "shortcuts") work in both modes and take precedence: a media key
-// that is already bound to one of them is left alone.
+// User-defined global shortcuts (settings "shortcuts") take precedence: a media key that is already bound to one of
+// them is left alone.
 
 const MEDIA_KEYS: ReadonlyArray<readonly [string, PlayerCommand]> = [
   ["MediaPlayPause", { type: "playPause" }],
@@ -32,7 +32,6 @@ export default class MediaKeys implements IIntegration {
   private enabled = false;
   private owned = new Set<string>();
   private unsubscribeStore: (() => void) | null = null;
-  private readonly onProviderChanged = () => this.sync();
 
   public provide(store: Conf<StoreSchema>, playback: PlaybackManager): void {
     if (this.store === store && this.playback === playback) return;
@@ -77,9 +76,7 @@ export default class MediaKeys implements IIntegration {
   }
 
   private wanted(): boolean {
-    return (
-      this.enabled && !!this.store && !!this.playback && this.playback.mode === "connect" && this.store.get("integrations.connectMediaKeysEnabled") === true
-    );
+    return this.enabled && !!this.store && !!this.playback && this.store.get("integrations.connectMediaKeysEnabled") === true;
   }
 
   private release(): void {
@@ -95,14 +92,9 @@ export default class MediaKeys implements IIntegration {
 
   private subscribe(): void {
     if (!this.store || !this.playback || this.unsubscribeStore) return;
-    this.playback.on("providerChanged", this.onProviderChanged);
-    const unsubscribe = this.store.onDidChange("integrations", (value, previous) => {
+    this.unsubscribeStore = this.store.onDidChange("integrations", (value, previous) => {
       if (value?.connectMediaKeysEnabled !== previous?.connectMediaKeysEnabled) this.sync();
     });
-    this.unsubscribeStore = () => {
-      unsubscribe();
-      this.playback?.off("providerChanged", this.onProviderChanged);
-    };
   }
 
   private unsubscribe(): void {

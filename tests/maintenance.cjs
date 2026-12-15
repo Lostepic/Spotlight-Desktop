@@ -47,7 +47,7 @@ async function load(relative, fetchOverride, overrides = {}) {
 
 function state(progress, overrides = {}) {
   return {
-    provider: "web",
+    provider: "connect",
     track: { id: "song", uri: "spotify:track:0000000000000000000song", durationMs: 40000, title: "Track", artists: ["Artist"], album: "", artwork: [] },
     progressMs: progress * 1000,
     state: "playing",
@@ -57,28 +57,10 @@ function state(progress, overrides = {}) {
 }
 
 (async () => {
-  const { isPlayerPage, playerNavigation, externalPlayerLink, playerViewSettings, redactDiagnosticURLs, spotifyWebLink } = await load("music-access.ts");
-  for (const url of ["https://accounts.spotify.com/login", "https://challenge.spotifycdn.com/"]) {
-    assert.ok(playerNavigation(url, "https://open.spotify.com/"));
-    assert.equal(isPlayerPage(url), false);
-  }
-  // Identity providers are allowed only during a sign-in that started on accounts.spotify.com.
-  assert.equal(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://open.spotify.com/"), null);
-  assert.ok(playerNavigation("https://accounts.google.com/o/oauth2/auth", "https://accounts.spotify.com/login"));
-  assert.ok(playerNavigation("https://appleid.apple.com/auth/authorize", "https://accounts.spotify.com/login"));
-  assert.ok(playerNavigation("https://www.facebook.com/v18.0/dialog/oauth?client_id=1", "https://accounts.spotify.com/login"));
-  assert.ok(playerNavigation("https://www.facebook.com/login.php?next=x", "https://www.facebook.com/v18.0/dialog/oauth?client_id=1"));
-  // Inside a provider, only its sign-in flow is allowed, not the rest of its site.
-  for (const url of ["https://www.facebook.com/help", "https://www.facebook.com/", "https://www.facebook.com/r.php", "https://appleid.apple.com/account/manage"]) {
-    assert.equal(playerNavigation(url, "https://www.facebook.com/login.php"), null, url);
-    assert.equal(playerNavigation(url, "https://accounts.spotify.com/login"), null, url);
-  }
+  const { externalPlayerLink, redactDiagnosticURLs, spotifyWebLink } = await load("music-access.ts");
   for (const url of ["http://open.spotify.com/", "https://open.spotify.com:444/", "https://user@open.spotify.com/", "https://open.spotify.com.invalid/", "file:///example", "invalid"]) {
-    assert.equal(playerNavigation(url, "https://accounts.spotify.com/"), null);
     assert.equal(externalPlayerLink(url), null);
-    assert.equal(isPlayerPage(url), false);
   }
-  assert.ok(isPlayerPage("https://open.spotify.com/track/example"));
   assert.equal(externalPlayerLink("https://www.spotify.com/redirect"), null);
   assert.equal(externalPlayerLink("https://accounts.google.com/"), null);
   assert.equal(externalPlayerLink("https://support.spotify.com/article"), "https://support.spotify.com/article");
@@ -90,15 +72,9 @@ function state(progress, overrides = {}) {
   assert.ok(!diagnostic.includes("private"));
   assert.ok(diagnostic.includes("ERR_ABORTED"));
   assert.ok(diagnostic.endsWith("at main:11"));
-  const shared = playerViewSettings({
-    state: { windowBounds: "private" }, appearance: { customCSSPath: "private" }, connect: { refreshToken: "private" },
-    integrations: { companionServerAuthTokens: "private" }, shortcuts: { playPause: "private", volumeDelta: 7 }, playback: {}
-  });
-  assert.equal(shared.shortcuts.volumeDelta, 7);
-  assert.ok(!JSON.stringify(shared).includes("private"));
   const { settingsSnapshot, mergeSettings, individualSettings, validateIndividualSetting } = await load("settings-access.ts");
   const current = {
-    state: { lastUrl: "private" }, general: {}, appearance: {}, playback: { mode: "web" }, shortcuts: {},
+    state: { lastTrackUri: "private" }, general: {}, appearance: {}, playback: { mode: "web", audioOutputDeviceId: "private" }, shortcuts: {},
     connect: { clientId: "abc", refreshToken: "private-refresh", preferredDeviceId: null },
     integrations: { companionServerEnabled: true, companionServerAuthTokens: "private-list", listenBrainzToken: "private-token", lastFmSessionKey: "private-session" }
   };
@@ -111,19 +87,28 @@ function state(progress, overrides = {}) {
     assert.equal(individualSettings.has(secret), false);
   }
   const change = mergeSettings(current, current, {
-    state: { lastUrl: "override" },
+    state: { lastTrackUri: "override" },
     connect: { refreshToken: "stale", hasRefreshToken: false, clientId: " 0123456789abcdef " },
     integrations: { companionServerEnabled: false, companionServerAuthTokens: "stale", listenBrainzToken: null, hasListenBrainzToken: false }
   });
   assert.deepEqual(Object.keys(change).sort(), ["connect", "integrations"]);
   assert.deepEqual({ ...change.integrations }, { ...current.integrations, companionServerEnabled: false });
   assert.deepEqual({ ...change.connect }, { ...current.connect, clientId: "0123456789abcdef" });
-  assert.equal(mergeSettings(current, current, { playback: { mode: "librespot" } }).playback.mode, "web");
-  assert.equal(mergeSettings(current, current, { playback: { mode: "connect" } }).playback.mode, "connect");
+  assert.equal(visible.playback.mode, undefined, "settings from the removed web player are not shown");
+  assert.equal(visible.engine.enabled, true);
+  assert.equal(visible.engine.deviceName, "Spotlight Desktop");
+  assert.equal(mergeSettings(current, current, { playback: { mode: "connect" } }).playback.mode, "web", "playback.mode is no longer writable");
+  const withEngine = { ...current, engine: { enabled: true, deviceName: "Spotlight Desktop", autoActivate: true, volume: 100 } };
+  assert.equal(mergeSettings(withEngine, withEngine, { engine: { deviceName: "  Living room  " } }).engine.deviceName, "Living room");
+  assert.equal(mergeSettings(withEngine, withEngine, { engine: { deviceName: " " } }).engine.deviceName, "Spotlight Desktop");
+  assert.equal(mergeSettings(withEngine, withEngine, { engine: { deviceName: "x".repeat(65) } }).engine.deviceName, "Spotlight Desktop");
+  assert.equal(mergeSettings(withEngine, withEngine, { engine: { volume: 101 } }).engine.volume, 100);
+  assert.equal(mergeSettings(withEngine, withEngine, { engine: { volume: 40, enabled: false } }).engine.enabled, false);
   assert.equal(mergeSettings(current, current, { connect: { clientId: "not valid!" } }).connect.clientId, "abc");
-  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", "default"), "default");
-  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", null), null);
-  assert.equal(validateIndividualSetting("playback.audioOutputDeviceId", { id: 1 }), undefined);
+  assert.equal(validateIndividualSetting("audio.outputDeviceId", "default"), "default");
+  assert.equal(validateIndividualSetting("audio.outputDeviceId", null), null);
+  assert.equal(validateIndividualSetting("audio.outputDeviceId", { id: 1 }), undefined);
+  assert.equal(individualSettings.has("playback.audioOutputDeviceId"), false);
   assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a.b": ["player.read"] })["a.b"][0], "player.read");
   assert.equal(validateIndividualSetting("integrations.pluginPermissionGrants", { "a b": [1] }), undefined);
   const ranged = { ...current, appearance: { zoom: 100, themePreset: 0, artworkTint: true }, shortcuts: { volumeDelta: 10, playPause: "" } };
@@ -149,9 +134,9 @@ function state(progress, overrides = {}) {
   assert.equal(sinkIdFor(null), "");
   assert.equal(sinkIdFor("x\"y"), "");
   assert.equal(sinkIdFor("b".repeat(64)), "b".repeat(64));
-  console.log("PASS: Settings ranges are enforced and audio outputs from the player view are sanitised");
+  console.log("PASS: Settings ranges are enforced and audio outputs from the engine are sanitised");
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
-  console.log("PASS: strict navigation, external links and limited player settings");
+  console.log("PASS: external links and diagnostic redaction");
 
   const deadlines = new Map();
   const clock = {
@@ -165,7 +150,7 @@ function state(progress, overrides = {}) {
   permissions.set(pairing, true);
   const [first] = deadlines.keys();
   assert.equal(deadlines.get(first), 300000);
-  permissions.set("playerViewLoading", true);
+  permissions.set("engineStatus", { state: "ready" });
   assert.equal(deadlines.size, 1);
   assert.ok(deadlines.has(first));
   permissions.set(pairing, false);
@@ -269,35 +254,33 @@ function state(progress, overrides = {}) {
   console.log("PASS: untrusted player commands are validated and normalised");
 
   {
-    const { PlaybackManager } = await load("playback/index.ts");
+    const { PlaybackManager } = await load("playback/index.ts", undefined, { setTimeout, clearTimeout });
     const { EventEmitter } = require("node:events");
     const log = [];
     class FakeProvider extends EventEmitter {
-      constructor(id) { super(); this.id = id; this.usesPlayerView = id === "web"; }
+      constructor(id) { super(); this.id = id; }
       async start() { log.push(`start:${this.id}`); this.emit("snapshot", { volume: 30 }); }
       async stop() { log.push(`stop:${this.id}`); }
       async execute(command) { log.push(`${this.id}:${command.type}:${command.volume ?? command.repeat ?? ""}`); }
     }
-    const settings = { "playback.mode": "web", "shortcuts.volumeDelta": 5 };
-    const listeners = [];
-    const memory = new Map();
-    const manager = new PlaybackManager(
-      { store: { get: key => settings[key], onDidChange: (_key, fn) => listeners.push(fn) }, memoryStore: { set: (k, v) => memory.set(k, v) } },
-      { web: () => new FakeProvider("web"), connect: () => new FakeProvider("connect") }
-    );
-    await manager.start();
-    assert.equal(manager.mode, "web");
-    assert.equal(memory.get("playbackMode"), "web");
+    const settings = { "shortcuts.volumeDelta": 5 };
+    let created = 0;
+    const manager = new PlaybackManager({ store: { get: key => settings[key] }, memoryStore: { set() {} } }, () => (created++, new FakeProvider("connect")));
+    await Promise.all([manager.start(), manager.start()]);
+    assert.equal(created, 1, "one provider for the whole session");
+    assert.equal(manager.provider.id, "connect");
     await manager.execute({ type: "volumeUp" });
     await manager.execute({ type: "cycleRepeat" });
-    listeners[0]({ mode: "connect" }, { mode: "web" });
-    await manager.setMode("connect");
-    assert.equal(manager.usesPlayerView, false);
     await manager.execute({ type: "next" });
-    assert.deepEqual(log, ["start:web", "web:setVolume:35", "web:setRepeat:context", "stop:web", "start:connect", "connect:next:"]);
+    let hooked = 0;
+    manager.beforeProviderStop(async provider => { hooked++; await provider.execute({ type: "setVolume", volume: 50 }); });
+    await manager.stop();
+    assert.equal(hooked, 1);
+    assert.deepEqual(log, ["start:connect", "connect:setVolume:35", "connect:setRepeat:context", "connect:next:", "connect:setVolume:50", "stop:connect"]);
+    assert.equal(manager.provider, null);
     assert.equal((await manager.listDevices()).length, 0);
     assert.equal(await manager.search("x"), null);
-    console.log("PASS: playback manager switches providers, normalises commands and tolerates missing capabilities");
+    console.log("PASS: playback manager runs one provider, normalises commands, runs stop hooks and tolerates missing capabilities");
   }
 
   const { smallDisplayQueue, smallDisplaySnapshot } = await load("small-display.ts", undefined, {
@@ -513,8 +496,8 @@ function state(progress, overrides = {}) {
     const shortcuts = { playPause: "A", next: "A", previous: "invalid", shuffle: "reserved" };
     const callbacks = new Map(), failures = new Map(), sent = [];
     const context = {
-      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} }, isPlayerPage: url => url.startsWith("https://open.spotify.com/"),
-      playerView: null, runCommand: command => sent.push(command.type), mediaKeys: { sync() {} },
+      store: { get: () => shortcuts }, memoryStore: failures, log: { info() {} },
+      sendMainWindowNavigation: direction => sent.push(direction), runCommand: command => sent.push(command.type), mediaKeys: { sync() {} },
       globalShortcut: {
         unregisterAll: () => callbacks.clear(),
         register(key, callback) {
@@ -531,23 +514,16 @@ function state(progress, overrides = {}) {
       "shortcutsNextRegisterFailed", "shortcutsPreviousRegisterFailed", "shortcutsShuffleRegisterFailed"
     ]);
     callbacks.get("A")();
-    assert.deepEqual(sent, ["playPause"], "playback shortcuts work without a player view (connect mode)");
+    assert.deepEqual(sent, ["playPause"]);
     Object.assign(shortcuts, {
       playPause: "", next: "N", previous: "P", toggleLike: "U", repeat: "R",
       volumeUp: "I", volumeDown: "J", shuffle: "S", navigateBack: "B", navigateForward: "F"
     });
     register();
     assert.ok(!callbacks.has("A") && ![...failures.values()].some(Boolean));
-    callbacks.get("B")(); // no player view: ignored
-    context.playerView = { webContents: { isDestroyed: () => false, getURL: () => "https://accounts.spotify.com/" } };
-    callbacks.get("B")(); // sign-in page: ignored
-    context.playerView = { webContents: {
-      isDestroyed: () => false, getURL: () => "https://open.spotify.com/",
-      navigationHistory: { canGoBack: () => true, goBack: () => sent.push("back"), canGoForward: () => false, goForward: () => sent.push("forward") }
-    } };
     sent.length = 0;
     for (const key of ["N", "P", "U", "R", "I", "J", "S", "B", "F"]) callbacks.get(key)();
-    assert.deepEqual(sent, ["next", "previous", "toggleLike", "cycleRepeat", "volumeUp", "volumeDown", "toggleShuffle", "back"]);
+    assert.deepEqual(sent, ["next", "previous", "toggleLike", "cycleRepeat", "volumeUp", "volumeDown", "toggleShuffle", "back", "forward"]);
     console.log("PASS: shortcut conflicts, invalid bindings, registration resets and provider commands");
   }
 })().catch(error => {

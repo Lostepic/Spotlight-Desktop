@@ -71,7 +71,7 @@ const api = {
   getRedirectUri: (): Promise<string | null> => ipcRenderer.invoke("settings:getRedirectUri"),
   copyRedirectUri: (): Promise<boolean> => ipcRenderer.invoke("settings:copyRedirectUri"),
   openHelpLink: (id: HelpLinkId) => ipcRenderer.send("settings:openHelpLink", id),
-  /** Output devices as seen by the built-in web player (web mode only). */
+  /** Output devices as seen by the built-in engine (available while it runs). */
   listAudioOutputs: (): Promise<AudioOutputList> => ipcRenderer.invoke("audioOutput:list"),
   restartApplication: () => ipcRenderer.send("settingsWindow:restartapplication"),
   restartApplicationForUpdate: () => ipcRenderer.send("app:restartApplicationForUpdate"),

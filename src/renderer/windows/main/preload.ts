@@ -6,7 +6,7 @@ import { WindowsEventArguments } from "~shared/types";
 import { MemoryStoreSchema } from "~shared/store/schema";
 import MemoryStore from "../../store-ipc/memory-store";
 import type { SmallDisplayPlayer, SmallDisplayPresentation, SmallDisplayCommand, SmallDisplayQueue, SmallDisplayBrowsePage } from "~shared/small-display";
-import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlaybackProviderId, PlayerCommand, PlayerSnapshot } from "~shared/playback";
+import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot } from "~shared/playback";
 import type { LyricsState } from "~shared/lyrics";
 import { createHistoryBridge } from "~shared/history";
 import type { PlaylistToolsResult, SleepTimerRequest, SleepTimerStatus } from "~shared/palette";
@@ -27,9 +27,7 @@ const api = {
     onState: (callback: (value: PlayerSnapshot) => void) => subscribe("playback:state", callback),
     search: (query: string): Promise<BrowseResult> => ipcRenderer.invoke("playback:search", query),
     browse: (page: BrowsePage): Promise<BrowseResult> => ipcRenderer.invoke("playback:browse", page),
-    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices"),
-    /** Switch between the built-in web player and Connect mode (command palette). */
-    setMode: (mode: PlaybackProviderId) => ipcRenderer.send("playback:setMode", mode)
+    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices")
   },
   /** Synced lyrics from LRCLIB (src/main/lyrics). Seeking reuses playback.execute({ type: "seekTo" }). */
   lyrics: {
@@ -52,13 +50,6 @@ const api = {
     listWritable: (): Promise<PlaylistToolsResult<MediaItem[]>> => ipcRenderer.invoke("playlists:listWritable"),
     addCurrent: (playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>> => ipcRenderer.invoke("playlists:addCurrent", playlistUri)
   },
-  /** Command palette plumbing: Ctrl/Cmd+K from the player view, and hiding the player view under overlays. */
-  palette: {
-    onOpen: (callback: () => void) => subscribe("palette:open", () => callback()),
-    setOverlay: (open: boolean) => ipcRenderer.send("palette:setOverlay", open)
-  },
-  /** Web desktop layout: insets of the player view (navigation rail, lyrics side panel) or hide it behind a Spotlight panel. */
-  setWebLayout: (layout: { left: number; right: number; hidden: boolean }) => ipcRenderer.send("mainWindow:setWebLayout", layout),
   smallDisplay: {
     sandboxed: process.sandboxed === true,
     getPresentation: (): Promise<SmallDisplayPresentation> => ipcRenderer.invoke("smallDisplay:getPresentation"),
@@ -67,13 +58,12 @@ const api = {
     browse: (browsing: boolean) => ipcRenderer.send("smallDisplay:browse", browsing),
     browsePage: (page: SmallDisplayBrowsePage) => ipcRenderer.send("smallDisplay:browsePage", page),
     search: (query: string) => ipcRenderer.send("smallDisplay:search", query),
-    back: () => ipcRenderer.send("smallDisplay:back"),
     fullscreen: () => ipcRenderer.send("smallDisplay:fullscreen"),
     chooseDisplay: () => ipcRenderer.send("smallDisplay:chooseDisplay"),
     watchQueue: (open: boolean, start?: number) => ipcRenderer.send("smallDisplay:watchQueue", open, start),
     playQueueItem: (index: number, id: string) => ipcRenderer.send("smallDisplay:playQueueItem", index, id),
     onQueue: (callback: (value: SmallDisplayQueue) => void) => subscribe("smallDisplay:queue", callback),
-    /** Data results in connect mode. The web player shows results in its own view instead. */
+    /** Browse and search results as data. */
     onBrowseResult: (callback: (value: BrowseResult) => void) => subscribe("smallDisplay:browseResult", callback),
     command: (command: SmallDisplayCommand, value?: number | string) => ipcRenderer.send("smallDisplay:command", command, value),
     onPresentation: (callback: (value: SmallDisplayPresentation) => void) => subscribe("smallDisplay:presentation", callback),
@@ -95,10 +85,9 @@ const api = {
   },
   requestWindowState: () => ipcRenderer.send("mainWindow:requestWindowState"),
   openSettingsWindow: () => ipcRenderer.send("settingsWindow:open"),
-  switchFocus: (context: "main" | "player") => ipcRenderer.send("playerView:switchFocus", context),
-  playerViewNavigateDefault: () => ipcRenderer.send("playerView:navigateDefault"),
-  playerViewRecreate: () => ipcRenderer.send("playerView:recreate"),
-  openCurrentSongInBrowser: () => ipcRenderer.send("playerView:openCurrentSongInBrowser"),
+  /** Back/forward global shortcuts (settings shortcuts.navigateBack/navigateForward) for Spotlight's own screens. */
+  onNavigate: (callback: (direction: "back" | "forward") => void) => subscribe("mainWindow:navigate", callback),
+  openCurrentSongInBrowser: () => ipcRenderer.send("mainWindow:openCurrentSongInBrowser"),
   memoryStore: {
     onStateChanged: memoryStore.onStateChanged.bind(memoryStore) as MemoryStore<MemoryStoreSchema>["onStateChanged"]
   },

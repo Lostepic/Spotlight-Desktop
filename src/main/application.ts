@@ -3,7 +3,6 @@ import {
   autoUpdater,
   BrowserWindow,
   clipboard,
-  components,
   crashReporter,
   dialog,
   globalShortcut,
@@ -14,10 +13,8 @@ import {
   nativeTheme,
   safeStorage,
   screen,
-  session,
   shell,
-  Tray,
-  WebContentsView
+  Tray
 } from "electron";
 import Conf from "conf";
 import log from "electron-log";
@@ -25,12 +22,13 @@ import path from "path";
 import { setMaxListeners } from "events";
 import { installedWindowsApp } from "./windows-install";
 import { createUpdater } from "./updates";
-import { externalPlayerLink, isPlayerPage, PLAYER_HOME_URL, playerNavigation, playerViewSettings, redactDiagnosticURLs, spotifyWebLink } from "./music-access";
+import { externalPlayerLink, redactDiagnosticURLs, spotifyWebLink } from "./music-access";
 
 import MemoryStore, { expirePairing } from "./memory-store";
 import playerStateStore from "./player-state-store";
 import { PlaybackManager } from "./playback";
-import { configurePlayerSession, playerPartition } from "./playback/web-session";
+import { configureEngineCommandLine, EngineHost, registerEngineIpc } from "./engine";
+import { getSpotifyAccount } from "./spotify-api";
 import { MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
 import { currentProgressMs, isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot } from "../shared/playback";
 
@@ -40,7 +38,6 @@ import DiscordPresence from "./integrations/discord-presence";
 import NowPlayingNotifications from "./integrations/notifications";
 import Enhancements from "./integrations/enhancements";
 import MediaKeys from "./integrations/media-keys";
-import { SMALL_DISPLAY_SEARCH_HEIGHT, SMALL_DISPLAY_TABS_HEIGHT } from "../shared/small-display";
 import { SmallDisplayController } from "./small-display";
 import { configureRendererIsolation, isolatedRendererPreferences } from "./renderer-isolation";
 import { isCloseWindowShortcut, settingsWindowPlacement, showAuxiliaryWindow, visibleWindowBounds } from "./window-behavior";
@@ -53,7 +50,7 @@ import { registerLyricsIpc } from "./lyrics";
 import { getHistoryService, registerHistoryIpc } from "./history";
 import { getSleepTimer, registerSleepTimerIpc } from "./sleep-timer";
 import { registerPlaylistToolsIpc } from "./playlist-tools";
-import { isPaletteShortcut } from "../shared/palette";
+import { ENGINE_DEFAULT_DEVICE_NAME } from "../shared/engine";
 
 // Set by Forge's Vite plugin during development.
 declare const ALL_WINDOWS_VITE_DEV_SERVER_URL: string;
@@ -164,6 +161,8 @@ log.info("Application launched");
 
 // Enforce sandbox and context isolation on all app renderers.
 configureRendererIsolation(app);
+// The hidden engine window must start Connect playback without a user gesture.
+configureEngineCommandLine(app);
 
 // appMenu allows for some basic windows management, editMenu allow for copy and paste shortcuts on MacOS
 const template: MenuItemConstructorOptions[] = [{ role: "appMenu", label: APP_NAME }, { role: "editMenu" }];
@@ -180,11 +179,7 @@ const mediaKeys = new MediaKeys();
 let mainWindow: BrowserWindow = null;
 let preCompactBounds: Electron.Rectangle | null = null;
 let settingsWindow: BrowserWindow = null;
-let playerView: WebContentsView = null;
 let desktopRendererReported = false;
-let playerRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
-let playerRecentCrashes: number[] = [];
-let widevineReady: Promise<void> | null = null;
 let tray: Tray = null;
 let trayContextMenu = null;
 
@@ -193,21 +188,6 @@ enum CloseAction {
   Quit,
   Cancel
 }
-
-// These variables tend to be changed often so we store it in memory and write on close (less disk usage)
-let lastUrl = "";
-
-let playerViewLoadTimeout: NodeJS.Timeout | null = null;
-let playerViewBoundsUpdateScheduled = false;
-let playerViewAttached = false;
-/** Full-window overlays (command palette, ambient mode) open in the main window; the player view is hidden while > 0. */
-let mainOverlayCount = 0;
-/**
- * Web desktop layout reported by the main window: the left navigation rail and an optional right-hand panel
- * (lyrics) are drawn by the main renderer, so the player view is inset by them. `hidden` while a Spotlight
- * panel (Stats, Lyrics full view) replaces the web player.
- */
-let webLayout = { left: 0, right: 0, hidden: false };
 
 // Single Instances Lock
 const gotTheLock = app.requestSingleInstanceLock();
@@ -331,12 +311,19 @@ const defaultSettings: StoreSchema = {
     artworkTint: true
   },
   playback: {
-    mode: "web",
     continueWhereYouLeftOff: true,
     continueWhereYouLeftOffPaused: true,
     enableSpeakerFill: false,
-    progressInTaskbar: false,
-    audioOutputDeviceId: null
+    progressInTaskbar: false
+  },
+  engine: {
+    enabled: true,
+    deviceName: ENGINE_DEFAULT_DEVICE_NAME,
+    autoActivate: true,
+    volume: 100
+  },
+  audio: {
+    outputDeviceId: null
   },
   connect: {
     clientId: "",
@@ -394,7 +381,6 @@ const defaultSettings: StoreSchema = {
     navigateForward: ""
   },
   state: {
-    lastUrl: PLAYER_HOME_URL,
     lastTrackUri: "",
     lastContextUri: "",
     lastProgressMs: 0,
@@ -408,6 +394,8 @@ const defaultSettings: StoreSchema = {
 
 // Create the persistent config store. This is a new application: there is no migration from
 // YTMDesktop data (it uses its own profile folder). Add Conf migrations here once a released schema has to change.
+// Conf merges defaults per top-level section, so the engine/audio sections reach existing profiles; leftovers from
+// the removed web player (playback.mode, playback.audioOutputDeviceId, state.lastUrl) are ignored.
 const store = new Conf<StoreSchema>({
   configName: "config",
   cwd: app.getPath("userData"),
@@ -425,44 +413,47 @@ const store = new Conf<StoreSchema>({
 // Node's default of 10 is expected, not a leak.
 const storeEvents = (store as unknown as { events?: EventTarget }).events;
 if (storeEvents) setMaxListeners(32, storeEvents);
-lastUrl = store.get("state").lastUrl;
 
 //#region   Application context + playback
 function senderIs(event: IpcEvent, kind: SenderKind): boolean {
-  const owner = kind === "main" ? mainWindow : kind === "settings" ? settingsWindow : playerView;
+  if (kind === "engine") return engine.isEngineSender(event);
+  const owner = kind === "main" ? mainWindow : kind === "settings" ? settingsWindow : null;
   if (!owner || owner.webContents.isDestroyed() || event.sender !== owner.webContents) return false;
   const frame = event.senderFrame;
-  if (!frame || frame !== event.sender.mainFrame) return false;
-  return kind !== "playerView" || isPlayerPage(frame.url);
+  return !!frame && frame === event.sender.mainFrame;
 }
 
-const playback: PlaybackManager = new PlaybackManager({
+// Spotlight's built-in engine: the official Web Playback SDK in a hidden window (src/main/engine).
+const engine = new EngineHost({
   store,
   memoryStore,
-  getPlayerView: () => (playerView && !playerView.webContents.isDestroyed() ? playerView : null),
-  isPlayerViewSender: event => senderIs(event, "playerView")
+  account: getSpotifyAccount({ store, memoryStore }),
+  preload: path.join(__dirname, `../renderer/engine/preload.cjs`),
+  page: ALL_WINDOWS_VITE_DEV_SERVER_URL
+    ? { url: ALL_WINDOWS_VITE_DEV_SERVER_URL + "/engine/index.html" }
+    : { file: path.join(__dirname, `../renderer/engine/index.html`) },
+  packaged: app.isPackaged,
+  devTools: () => store.get("developer.enableDevTools") === true,
+  isQuitting: () => applicationQuitting
 });
+
+const playback: PlaybackManager = new PlaybackManager({ store, memoryStore, engine });
 
 const appContext: AppContext = {
   store,
   memoryStore,
   playback,
+  engine,
   defaultSettings,
   getMainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
   getSettingsWindow: () => (settingsWindow && !settingsWindow.isDestroyed() ? settingsWindow : null),
-  getPlayerView: () => (playerView && !playerView.webContents.isDestroyed() ? playerView : null),
-  senderIs,
-  scheduleLayout: () => schedulePlayerViewBoundsUpdate()
+  senderIs
 };
 
 const smallDisplay = new SmallDisplayController(appContext);
 //#endregion
 
 store.onDidAnyChange(async (newState, oldState) => {
-  if (playerView && !playerView.webContents.isDestroyed() && isPlayerPage(playerView.webContents.getURL())) {
-    playerView.webContents.send("settings:stateChanged", playerViewSettings(newState), playerViewSettings(oldState));
-  }
-
   // Setting start on boot in development tends to cause a blank electron executable to start on boot so let's never set that
   if (app.isPackaged && (process.platform !== "win32" || installedWindowsApp(app)) && newState.general.startOnBoot !== oldState.general.startOnBoot) {
     app.setLoginItemSettings({
@@ -479,16 +470,13 @@ store.onDidAnyChange(async (newState, oldState) => {
     log.info("Integration disabled: Now playing notifications");
   }
 
-  if (newState.appearance.zoom !== oldState.appearance.zoom) {
-    if (playerView) {
-      playerView.webContents.setZoomFactor(newState.appearance.zoom / 100);
-      log.info("Integration update: Zoom Factor");
-    }
+  if (newState.appearance.zoom !== oldState.appearance.zoom && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.setZoomFactor(newState.appearance.zoom / 100);
   }
 
   // Appearance
   if (newState.appearance.customCSSEnabled) {
-    customCss.provide(store, playerView);
+    customCss.provide(store, mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
   }
   if (newState.appearance.customCSSEnabled && !oldState.appearance.customCSSEnabled) {
     customCss.enable();
@@ -515,7 +503,6 @@ store.onDidAnyChange(async (newState, oldState) => {
       mainWindow.setMinimumSize(Math.min(small ? 320 : 720, area.width), Math.min(small ? 300 : 500, area.height));
       if (wasCompact && preCompactBounds) mainWindow.setBounds(getVisibleWindowBounds(preCompactBounds), true);
     }
-    schedulePlayerViewBoundsUpdate();
   }
 
   // Integrations
@@ -576,13 +563,11 @@ function saveState() {
   const snapshot = playerStateStore.getState();
   const nextState = {
     ...currentState,
-    lastUrl,
     lastTrackUri: snapshot.track?.uri ?? currentState.lastTrackUri,
     lastContextUri: snapshot.context?.uri ?? (snapshot.track ? "" : currentState.lastContextUri),
     lastProgressMs: snapshot.track ? Math.floor(currentProgressMs(snapshot)) : currentState.lastProgressMs
   };
   if (
-    currentState.lastUrl === nextState.lastUrl &&
     currentState.lastTrackUri === nextState.lastTrackUri &&
     currentState.lastContextUri === nextState.lastContextUri &&
     currentState.lastProgressMs === nextState.lastProgressMs
@@ -705,12 +690,8 @@ function registerShortcuts() {
       try {
         registered = globalShortcut.register(accelerator, () => {
           if (command === "navigateBack" || command === "navigateForward") {
-            // The renderer can be replaced or redirected to a sign-in page between keystrokes.
-            const contents = playerView?.webContents;
-            if (!contents || contents.isDestroyed() || !isPlayerPage(contents.getURL())) return;
-            const history = contents.navigationHistory;
-            if (command === "navigateBack" && history.canGoBack()) history.goBack();
-            if (command === "navigateForward" && history.canGoForward()) history.goForward();
+            // Spotlight's own screens handle back/forward (main window preload onNavigate).
+            sendMainWindowNavigation(command === "navigateBack" ? "back" : "forward");
           } else {
             runCommand(command);
           }
@@ -738,12 +719,8 @@ function sendMainWindowStateIpc() {
   }
 }
 
-// Functions with call to the player view
-function playerViewNavigated() {
-  if (playerView !== null) {
-    const url = playerView.webContents.getURL();
-    if (isPlayerPage(url)) lastUrl = url;
-  }
+function sendMainWindowNavigation(direction: "back" | "forward") {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("mainWindow:navigate", direction);
 }
 
 // Functions which call to settingsWindow renderer
@@ -756,25 +733,9 @@ function sendSettingsWindowStateIpc() {
   }
 }
 
-function openExternalFromPlayerView(input: string) {
+function openSpotifyLink(input: string) {
   const url = externalPlayerLink(input);
   if (url) void shell.openExternal(url).catch(() => log.warn("Could not open external link"));
-}
-
-function loadPlayerPage(input: string): void {
-  const contents = playerView?.webContents;
-  const target = playerNavigation(input, contents?.getURL());
-  if (!contents || contents.isDestroyed() || !target) return;
-  // did-fail-load reports the failure to the UI. A rejected navigation can also
-  // include the full URL, so never propagate the raw error to the crash handler.
-  void contents.loadURL(target.href).catch(error => {
-    if (contents === playerView?.webContents && error?.errno !== -3) log.warn("Could not load the Spotify web player");
-  });
-}
-
-function clearPlayerLoadTimeout(): void {
-  if (playerViewLoadTimeout) clearTimeout(playerViewLoadTimeout);
-  playerViewLoadTimeout = null;
 }
 
 const createOrShowSettingsWindow = (): void => {
@@ -862,316 +823,6 @@ const createOrShowSettingsWindow = (): void => {
   else settingsWindow.loadFile(path.join(__dirname, `../renderer/windows/settings/index.html`));
 };
 
-//#region   Widevine (castlabs ECS)
-/**
- * Waits for the Widevine CDM component (castlabs ECS `components` API). The web player cannot play
- * protected audio before this resolves. Stock Electron has no `components`, which is reported as unsupported.
- */
-function waitForWidevine(): Promise<void> {
-  if (widevineReady) return widevineReady;
-  widevineReady = (async () => {
-    if (!components || typeof components.whenReady !== "function") {
-      log.warn("Widevine: this Electron build has no components API (not castlabs ECS). Protected playback will fail.");
-      memoryStore.set("widevineStatus", { state: "unsupported", message: "This build does not include Widevine support." });
-      return;
-    }
-    memoryStore.set("widevineStatus", { state: "pending" });
-    try {
-      const started = Date.now();
-      await components.whenReady([components.WIDEVINE_CDM_ID]);
-      const status = components.status();
-      for (const [id, component] of Object.entries(status)) {
-        log.info(`Widevine: component ${component.title ?? id} status=${component.status} version=${component.version ?? "none"}`);
-      }
-      const widevine = status[components.WIDEVINE_CDM_ID];
-      log.info(`Widevine: ready after ${Date.now() - started} ms`);
-      memoryStore.set("widevineStatus", { state: "ready", version: widevine?.version ?? undefined });
-    } catch (error) {
-      const details = (error as Electron.ComponentsError)?.errors?.map(item => `${item.detail?.id ?? "component"}: ${item.message}`).join("; ");
-      log.error("Widevine: component installation failed", details || (error instanceof Error ? error.message : error));
-      memoryStore.set("widevineStatus", { state: "error", message: "Widevine could not be installed. Protected playback is unavailable." });
-    }
-  })();
-  return widevineReady;
-}
-//#endregion
-
-//#region   Player view (open.spotify.com)
-const createPlayerView = (): void => {
-  playerViewAttached = false;
-  memoryStore.set("playerViewUnresponsive", false);
-  memoryStore.set("playerViewLoadTimedout", false);
-  memoryStore.set("playerViewLoadingError", false);
-  memoryStore.set("playerViewLoading", true);
-  memoryStore.set("playerViewLoadingStatus", "Initializing...");
-
-  const view = new WebContentsView({
-    webPreferences: {
-      ...isolatedRendererPreferences,
-      // Keep the media pipeline at full scheduling priority when the window is
-      // minimized or hidden so background playback does not underrun.
-      backgroundThrottling: false,
-      partition: playerPartition(app.isPackaged),
-      preload: path.join(__dirname, `../renderer/windows/spotifyview/preload.cjs`),
-      autoplayPolicy: store.get("playback.continueWhereYouLeftOffPaused") ? "document-user-activation-required" : "no-user-gesture-required"
-    }
-  });
-  playerView = view;
-  playerView.setBackgroundColor("#0b0b10");
-  const zoom = store.get("appearance.zoom");
-  if (zoom) playerView.webContents.setZoomFactor(zoom / 100);
-  customCss.provide(store, playerView);
-
-  // Attach events to the player view
-  playerView.webContents.on("will-navigate", event => {
-    if (!playerNavigation(event.url, view.webContents.getURL())) {
-      event.preventDefault();
-      openExternalFromPlayerView(event.url);
-    }
-  });
-  playerView.webContents.on("will-redirect", event => {
-    // Main frame only, like will-navigate. Subframes stay contained by the session permission handlers and
-    // the deny-all window-open handler; filtering their redirects would act as an ad/content filter.
-    if (!event.isMainFrame) return;
-    if (!playerNavigation(event.url, view.webContents.getURL())) event.preventDefault();
-  });
-  playerView.webContents.on("did-navigate", () => {
-    if (view !== playerView) return;
-    playerViewNavigated();
-  });
-  playerView.webContents.on("did-navigate-in-page", playerViewNavigated);
-  playerView.webContents.on("enter-html-full-screen", () => {
-    if (mainWindow) {
-      mainWindow.setFullScreen(true);
-    }
-  });
-  playerView.webContents.on("leave-html-full-screen", () => {
-    if (mainWindow) {
-      mainWindow.setFullScreen(false);
-    }
-  });
-  playerView.webContents.on("before-input-event", handleMainWindowInput);
-  // Ctrl/Cmd+K opens Spotlight's command palette instead of the web player's own search shortcut
-  // (the palette offers "Search for …", which runs that search in the player).
-  playerView.webContents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || input.isAutoRepeat) return;
-    if (!isPaletteShortcut({ key: input.key, ctrlKey: input.control, metaKey: input.meta, shiftKey: input.shift, altKey: input.alt }, isDarwin)) return;
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    event.preventDefault();
-    mainWindow.webContents.focus();
-    mainWindow.webContents.send("palette:open");
-  });
-  playerView.webContents.on("render-process-gone", (_event, details) => {
-    if (view !== playerView || applicationQuitting || !mainWindow || mainWindow.isDestroyed()) return;
-    log.warn("Player renderer stopped", details.reason, details.exitCode);
-    const now = Date.now();
-    playerRecentCrashes = [...playerRecentCrashes.filter(time => now - time < 60_000), now];
-    saveState();
-    disposePlayerView();
-    if (playerRecentCrashes.length > 2) {
-      memoryStore.set("playerViewLoadingError", true);
-      memoryStore.set("playerViewLoadingStatus", "The player stopped repeatedly. Try reloading the player. Your sign-in and settings are kept.");
-      return;
-    }
-    playerRecoveryTimer = setTimeout(() => {
-      playerRecoveryTimer = null;
-      if (!applicationQuitting && mainWindow && !mainWindow.isDestroyed() && !playerView && playback.usesPlayerView) createPlayerView();
-    }, 750);
-  });
-  playerView.webContents.on("page-title-updated", (_event, title) => {
-    if (mainWindow) {
-      mainWindow.setTitle(`${title} | ${APP_NAME}`);
-    }
-  });
-  playerView.webContents.on("context-menu", (_event, params) => {
-    if (store.get("developer.enableDevTools")) {
-      Menu.buildFromTemplate([
-        {
-          label: APP_NAME,
-          type: "normal",
-          enabled: false
-        },
-        {
-          type: "separator"
-        },
-        {
-          label: "Open Developer Tools",
-          type: "normal",
-          click: () => {
-            if (playerView) {
-              playerView.webContents.openDevTools({
-                mode: "detach"
-              });
-            }
-          }
-        }
-      ]).popup({
-        window: mainWindow,
-        x: params.x,
-        y: params.y,
-        sourceType: params.menuSourceType
-      });
-    }
-  });
-  playerView.webContents.on("will-prevent-unload", event => {
-    if (mainWindow) {
-      if (!applicationQuitting) {
-        if (view === playerView && isPlayerPage(view.webContents.getURL())) {
-          const choice = dialog.showMessageBoxSync(mainWindow, {
-            type: "question",
-            buttons: ["Leave", "Stay"],
-            title: "Navigation",
-            message: "Spotify is preventing navigation. Do you want to leave or stay?",
-            defaultId: 0,
-            cancelId: 1
-          });
-
-          if (choice !== 0) {
-            return;
-          }
-        }
-      }
-    }
-
-    event.preventDefault();
-  });
-  playerView.webContents.on("unresponsive", () => {
-    memoryStore.set("playerViewUnresponsive", true);
-  });
-  playerView.webContents.on("responsive", () => {
-    memoryStore.set("playerViewUnresponsive", false);
-  });
-
-  playerView.webContents.setWindowOpenHandler(details => {
-    openExternalFromPlayerView(details.url);
-
-    return {
-      action: "deny"
-    };
-  });
-
-  // Loading status event handlers
-  playerView.webContents.on("dom-ready", () => {
-    if (view === playerView) showPlayerView();
-  });
-  playerView.webContents.once("dom-ready", () => log.info("Player renderer loaded"));
-
-  playerView.webContents.on("did-start-loading", () => {
-    memoryStore.set("playerViewLoadingStatus", "Loading Spotify...");
-  });
-
-  playerView.webContents.on("did-stop-loading", () => {
-    if (!memoryStore.get("playerViewLoadingError")) {
-      memoryStore.set("playerViewLoadingStatus", "Loaded Spotify");
-    }
-  });
-
-  playerView.webContents.on("did-fail-load", (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-    // ERR_ABORTED is normal when a newer navigation replaces a pending one.
-    if (view !== playerView || !isMainFrame || errorCode === -3) return;
-    clearPlayerLoadTimeout();
-    memoryStore.set("playerViewLoadingError", true);
-    memoryStore.set("playerViewLoadingStatus", `Failed to load Spotify: ${errorDescription} (${errorCode})`);
-  });
-
-  memoryStore.set("playerViewLoadingStatus", "Initialized");
-
-  playerViewLoadTimeout = setTimeout(() => {
-    if (view !== playerView) return;
-    playerViewLoadTimeout = null;
-    memoryStore.set("playerViewLoadTimedout", true);
-  }, 30 * 1000);
-
-  playback.playerViewChanged();
-
-  const savedUrl = store.get("state.lastUrl");
-  if (store.get("playback.continueWhereYouLeftOff") && isPlayerPage(savedUrl)) {
-    loadPlayerPage(savedUrl);
-  } else {
-    lastUrl = PLAYER_HOME_URL;
-    store.set("state.lastUrl", lastUrl);
-    loadPlayerPage(lastUrl);
-  }
-};
-
-function updatePlayerViewBounds(): void {
-  if (!mainWindow || !playerView || mainWindow.isDestroyed()) return;
-
-  const { width, height } = mainWindow.getContentBounds();
-  const small = store.get("appearance.smallDisplayMode") === true;
-  // The compact mini-player is drawn by the main window renderer; the web player keeps playing hidden.
-  const compact = !small && store.get("appearance.compactMode") === true;
-  const desktop = !compact && !small;
-  playerView.setVisible(!compact && (!small || smallDisplay.isBrowsing) && mainOverlayCount === 0 && !(desktop && webLayout.hidden));
-  const browsing = small && smallDisplay.isBrowsing;
-  const titleBarHeight = (mainWindow.isFullScreen() ? 0 : 36) + (browsing ? SMALL_DISPLAY_SEARCH_HEIGHT : 0);
-  const left = desktop ? Math.min(webLayout.left, Math.floor(width / 3)) : 0;
-  const right = desktop ? Math.min(webLayout.right, Math.floor(width / 2)) : 0;
-  playerView.setBounds({
-    x: left,
-    y: titleBarHeight,
-    width: Math.max(0, width - left - right),
-    height: Math.max(0, height - titleBarHeight - (browsing ? SMALL_DISPLAY_TABS_HEIGHT : 0))
-  });
-}
-
-function showPlayerView(): void {
-  if (!mainWindow || !playerView || mainWindow.isDestroyed() || playerView.webContents.isDestroyed()) return;
-
-  memoryStore.set("playerViewLoading", false);
-  clearPlayerLoadTimeout();
-  if (memoryStore.get("playerViewLoadTimedout")) memoryStore.set("playerViewLoadTimedout", false);
-  if (!playerViewAttached) {
-    mainWindow.contentView.addChildView(playerView);
-    playerViewAttached = true;
-  }
-  updatePlayerViewBounds();
-}
-
-function schedulePlayerViewBoundsUpdate(): void {
-  if (playerViewBoundsUpdateScheduled) return;
-
-  playerViewBoundsUpdateScheduled = true;
-  setImmediate(() => {
-    playerViewBoundsUpdateScheduled = false;
-    updatePlayerViewBounds();
-  });
-}
-
-function disposePlayerView(): void {
-  clearPlayerLoadTimeout();
-  if (playerRecoveryTimer) {
-    clearTimeout(playerRecoveryTimer);
-    playerRecoveryTimer = null;
-  }
-  if (!playerView) return;
-
-  const view = playerView;
-  playerView = null;
-  if (playerViewAttached && mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(view);
-  playerViewAttached = false;
-  if (!view.webContents.isDestroyed()) view.webContents.close();
-  playback.playerViewChanged();
-}
-
-/** Creates the player view when the active provider needs it (after Widevine is ready), otherwise removes it. */
-async function syncPlayerView(): Promise<void> {
-  if (!playback.usesPlayerView) {
-    disposePlayerView();
-    memoryStore.set("playerViewLoading", false);
-    memoryStore.set("playerViewLoadingError", false);
-    return;
-  }
-  if (playerView) return;
-  memoryStore.set("playerViewLoading", true);
-  memoryStore.set("playerViewLoadingStatus", "Preparing protected playback (Widevine)...");
-  await waitForWidevine();
-  if (applicationQuitting || playerView || !mainWindow || mainWindow.isDestroyed() || !playback.usesPlayerView) return;
-  createPlayerView();
-  log.info("Created player view");
-}
-//#endregion
-
 function getVisibleWindowBounds(bounds: Electron.Rectangle | null): Electron.Rectangle {
   return visibleWindowBounds(
     bounds,
@@ -1230,16 +881,8 @@ const createMainWindow = (): void => {
   }
 
   // Attach events to main window
-  mainWindow.on("resize", schedulePlayerViewBoundsUpdate);
-
-  mainWindow.on("enter-full-screen", () => {
-    schedulePlayerViewBoundsUpdate();
-    sendMainWindowStateIpc();
-  });
-  mainWindow.on("leave-full-screen", () => {
-    schedulePlayerViewBoundsUpdate();
-    sendMainWindowStateIpc();
-  });
+  mainWindow.on("enter-full-screen", sendMainWindowStateIpc);
+  mainWindow.on("leave-full-screen", sendMainWindowStateIpc);
   mainWindow.on("maximize", sendMainWindowStateIpc);
   mainWindow.on("unmaximize", sendMainWindowStateIpc);
   mainWindow.on("minimize", sendMainWindowStateIpc);
@@ -1261,7 +904,7 @@ const createMainWindow = (): void => {
 
   mainWindow.once("closed", () => {
     mainWindow = null;
-    disposePlayerView();
+    customCss.provide(store, null);
   });
 
   mainWindow.webContents.setWindowOpenHandler(() => {
@@ -1332,17 +975,13 @@ const createMainWindow = (): void => {
     }
   }
   mainWindow.once("ready-to-show", presentMainWindow);
-  mainWindow.webContents.on("did-start-navigation", details => {
-    if (!details.isMainFrame || details.isSameDocument) return;
-    // A (re)loading renderer starts without overlays or Spotlight panels. Reset here, before the new
-    // page runs: Index.vue sends its web layout while mounting, which is before did-finish-load.
-    mainOverlayCount = 0;
-    webLayout = { left: 0, right: 0, hidden: false };
-    schedulePlayerViewBoundsUpdate();
-  });
+  const zoom = store.get("appearance.zoom");
+  if (zoom && zoom !== 100) mainWindow.webContents.setZoomFactor(zoom / 100);
+  customCss.provide(store, mainWindow.webContents);
   mainWindow.webContents.on("did-finish-load", () => {
     clearTimeout(startupTimeout);
-    schedulePlayerViewBoundsUpdate();
+    // Inserted CSS does not survive a reload.
+    if (store.get("appearance.customCSSEnabled")) customCss.updateCSS();
     smallDisplay.sendPresentation();
     smallDisplay.publishState(true);
     presentMainWindow();
@@ -1355,7 +994,7 @@ const createMainWindow = (): void => {
   void load.catch(error => showStartupFailure(String(error)));
 };
 
-//#region   Foundation-owned IPC: windows, player view lifecycle, app
+//#region   Foundation-owned IPC: windows, app
 function registerWindowIpc(): void {
   ipcMain.on("mainWindow:minimize", event => {
     if (mainWindow !== null && senderIs(event, "main")) mainWindow.minimize();
@@ -1413,77 +1052,14 @@ function registerWindowIpc(): void {
   });
 }
 
-function registerPlayerViewIpc(): void {
-  // The spotifyview preload reports that the web player is ready.
-  ipcMain.on("playerView:loaded", event => {
-    if (playerView === null || mainWindow === null || !senderIs(event, "playerView")) return;
-
-    showPlayerView();
-    if (store.get("developer.enableDevTools")) {
-      playerView.webContents.openDevTools({
-        mode: "detach"
-      });
-    }
-    // Update custom CSS when the view loads
-    customCss.updateCSS();
-  });
-
-  ipcMain.on("playerView:switchFocus", (event, context) => {
-    if (!senderIs(event, "playerView") && !senderIs(event, "main")) return;
-    if (context !== "main" && context !== "player") return;
-    if (!mainWindow || mainWindow.isDestroyed() || !playerView || playerView.webContents.isDestroyed()) return;
-
-    if (context === "main") {
-      if (playerView.webContents.isFocused()) mainWindow.webContents.focus();
-    } else if (!(store.get("appearance.smallDisplayMode") && !smallDisplay.isBrowsing) && mainOverlayCount === 0 && !webLayout.hidden) {
-      if (mainWindow.webContents.isFocused()) playerView.webContents.focus();
-    }
-  });
-
-  // Command palette / ambient mode: hide the native player view while a full-window overlay is open,
-  // otherwise it is drawn above the overlay. Both overlays can be open at once, hence a count.
-  ipcMain.on("palette:setOverlay", (event, open: unknown) => {
-    if (!senderIs(event, "main") || typeof open !== "boolean") return;
-    const before = mainOverlayCount;
-    mainOverlayCount = Math.max(0, Math.min(8, mainOverlayCount + (open ? 1 : -1)));
-    if (before === mainOverlayCount) return;
-    schedulePlayerViewBoundsUpdate();
-    if (mainOverlayCount === 0 && !webLayout.hidden && playerView && !playerView.webContents.isDestroyed() && mainWindow?.isFocused()) {
-      setImmediate(() => playerView?.webContents.focus());
-    }
-  });
-
-  // Web desktop layout: insets for the navigation rail / lyrics side panel, or hide the view behind a Spotlight panel.
-  ipcMain.on("mainWindow:setWebLayout", (event, layout: unknown) => {
-    if (!senderIs(event, "main") || !layout || typeof layout !== "object") return;
-    const { left, right, hidden } = layout as Record<string, unknown>;
-    const inset = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 800 ? value : 0);
-    webLayout = { left: inset(left), right: inset(right), hidden: hidden === true };
-    schedulePlayerViewBoundsUpdate();
-  });
-
-  ipcMain.on("playerView:navigateDefault", event => {
-    if (!playerView || !senderIs(event, "main")) return;
-    loadPlayerPage(PLAYER_HOME_URL);
-  });
-
-  ipcMain.on("playerView:recreate", event => {
-    if (!senderIs(event, "main") || applicationQuitting) return;
-    // Manual retry must work even after automatic crash recovery stopped.
-    playerRecentCrashes = [];
-    disposePlayerView();
-    void syncPlayerView();
-  });
-
-  ipcMain.on("playerView:openCurrentSongInBrowser", event => {
+function registerAppIpc(): void {
+  ipcMain.on("mainWindow:openCurrentSongInBrowser", event => {
     if (!senderIs(event, "main")) return;
     const uri = playerStateStore.getState().track?.uri;
     const link = uri ? spotifyWebLink(uri) : null;
-    if (link) openExternalFromPlayerView(link);
+    if (link) openSpotifyLink(link);
   });
-}
 
-function registerAppIpc(): void {
   ipcMain.handle("app:getVersion", event => {
     if (!senderIs(event, "settings")) return;
     return app.getVersion();
@@ -1584,8 +1160,8 @@ app.on("ready", async () => {
 
   // IPC. Each register* function lives in a file owned by one feature area (see docs/ARCHITECTURE.md).
   registerWindowIpc();
-  registerPlayerViewIpc();
   registerAppIpc();
+  registerEngineIpc(appContext);
   registerSettingsIpc(appContext);
   registerPlaybackIpc(appContext);
   registerConnectIpc(appContext);
@@ -1596,9 +1172,6 @@ app.on("ready", async () => {
   registerPlaylistToolsIpc(appContext);
   smallDisplay.register();
   log.info("Setup IPC handlers");
-
-  configurePlayerSession(session.fromPartition(playerPartition(app.isPackaged)), contents => !!playerView && contents === playerView.webContents);
-  log.info("Setup player session");
 
   // Register global shortcuts
   registerShortcuts();
@@ -1612,11 +1185,10 @@ app.on("ready", async () => {
   // Update checks are independent of the player. Never hold the player behind network or release-feed latency.
   updates?.check();
 
-  // Playback: start the configured provider and follow mode changes. The web provider needs the
-  // player view, which is only created once Widevine is ready.
-  playback.on("providerChanged", () => void syncPlayerView());
+  // Playback: the built-in engine registers itself as a Connect device once Widevine is ready and the account
+  // has the engine scopes; the provider controls whichever device is active (the engine by default).
+  engine.start();
   await playback.start();
-  void syncPlayerView();
 
   // Setup taskbar features
   setupTaskbarFeatures();
@@ -1634,7 +1206,7 @@ app.on("ready", async () => {
   }
 
   if (store.get("appearance").customCSSEnabled) {
-    customCss.provide(store, playerView);
+    customCss.provide(store, mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null);
     customCss.enable();
     log.info("Integration enabled: Custom CSS");
   }
@@ -1663,7 +1235,7 @@ app.on("ready", async () => {
 let quitVolumeRestored = false;
 app.on("before-quit", event => {
   // A sleep timer fade (or its pending restore) lowered the volume: put it back before exiting,
-  // otherwise the Web API request or player view command is dropped when the process ends.
+  // otherwise the Web API request is dropped when the process ends.
   if (!quitVolumeRestored) {
     quitVolumeRestored = true;
     const provider = playback.provider;
@@ -1687,6 +1259,7 @@ app.on("before-quit", event => {
   }
   getSleepTimer()?.dispose();
   void playback.stop().catch(error => log.warn("Playback provider failed to stop", error));
+  void engine.stop().catch(error => log.warn("Engine failed to stop", error));
 });
 
 app.on("open-url", (_, url) => {
@@ -1705,8 +1278,6 @@ app.on("window-all-closed", () => {
 app.on("activate", () => {
   // On OS X it's common to re-create a window in the app when the
   // dock icon is clicked and there are no other windows open.
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createMainWindow();
-    void syncPlayerView();
-  }
+  // The hidden engine window counts as a window, so check for the main window itself.
+  if (!mainWindow) createMainWindow();
 });

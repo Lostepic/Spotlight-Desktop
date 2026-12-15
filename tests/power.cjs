@@ -76,7 +76,6 @@ async function load(relative, extraRequire = {}) {
   assert.equal(fuzzyScore("", "anything"), 0);
 
   const paletteContext = {
-    mode: "connect",
     ready: true,
     playing: true,
     liked: false,
@@ -88,7 +87,7 @@ async function load(relative, extraRequire = {}) {
     compact: false,
     sleepTimerActive: false,
     playlistTools: true,
-    hostActions: ["openAmbient", "switchMode"],
+    hostActions: ["openAmbient"],
     themes: []
   };
   const commands = buildPaletteCommands(paletteContext);
@@ -111,8 +110,7 @@ async function load(relative, extraRequire = {}) {
     "toggleSmallDisplay",
     "toggleCompact",
     "chooseTheme",
-    "openAmbient",
-    "switchMode"
+    "openAmbient"
   ]) {
     assert.ok(ids.includes(id), `missing ${id}`);
   }
@@ -120,7 +118,6 @@ async function load(relative, extraRequire = {}) {
   assert.ok(!ids.includes("openLyrics"), "host actions are only offered when the host supports them");
   assert.equal(new Set(ids).size, ids.length, "ids are unique");
   assert.equal(commands.find(entry => entry.id === "playPause").title, "Pause");
-  assert.equal(commands.find(entry => entry.id === "switchMode").title, "Switch to built-in player");
   const notReady = buildPaletteCommands({
     ...paletteContext,
     ready: false,
@@ -506,7 +503,7 @@ async function load(relative, extraRequire = {}) {
     getMainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: (channel, value) => pushes.push([channel, value]) } })
   };
   const ipcTimer = registerSleepTimerIpc(ipcContext);
-  timerHandlers.on.get("sleepTimer:start")({ kind: "playerView" }, { kind: "minutes", minutes: 5 });
+  timerHandlers.on.get("sleepTimer:start")({ kind: "engine" }, { kind: "minutes", minutes: 5 });
   assert.equal(ipcTimer.status.active, false, "player view cannot start the timer");
   timerHandlers.on.get("sleepTimer:start")({ kind: "main" }, { kind: "minutes", minutes: -5 });
   assert.equal(ipcTimer.status.active, false, "invalid requests are ignored");
@@ -514,9 +511,9 @@ async function load(relative, extraRequire = {}) {
   assert.equal(ipcTimer.status.active, true);
   assert.equal(ipcTimer.status.fadeSeconds, 20, "reads sleepTimer.fadeSeconds");
   assert.equal(pushes.at(-1)[0], "sleepTimer:status");
-  assert.equal(timerHandlers.handle.get("sleepTimer:getStatus")({ kind: "playerView" }).active, false);
+  assert.equal(timerHandlers.handle.get("sleepTimer:getStatus")({ kind: "engine" }).active, false);
   assert.equal(timerHandlers.handle.get("sleepTimer:getStatus")({ kind: "settings" }).active, true);
-  timerHandlers.on.get("sleepTimer:cancel")({ kind: "playerView" });
+  timerHandlers.on.get("sleepTimer:cancel")({ kind: "engine" });
   assert.equal(ipcTimer.status.active, true);
   timerHandlers.on.get("sleepTimer:cancel")({ kind: "main" });
   assert.equal(ipcTimer.status.active, false);
@@ -548,7 +545,7 @@ async function load(relative, extraRequire = {}) {
   assert.match((await addToPlaylist({}, `spotify:playlist:${id(1)}`, "")).message, /not known/);
   assert.equal((await addToPlaylist({}, `spotify:playlist:${id(1)}`, `spotify:album:${id(1)}`)).ok, false);
   registerPlaylistToolsIpc({ store: {}, memoryStore: {}, senderIs: (event, kind) => event.kind === kind });
-  assert.equal((await playlistHandlers.handle.get("playlists:listWritable")({ kind: "playerView" })).ok, false);
+  assert.equal((await playlistHandlers.handle.get("playlists:listWritable")({ kind: "engine" })).ok, false);
   assert.equal((await playlistHandlers.handle.get("playlists:addCurrent")({ kind: "settings" }, `spotify:playlist:${id(1)}`)).ok, false);
   assert.equal((await playlistHandlers.handle.get("playlists:addCurrent")({ kind: "main" }, 42)).ok, false);
   // No song playing: refused before any API call.

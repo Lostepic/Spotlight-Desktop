@@ -37,8 +37,8 @@ export type SleepTimerDeps = {
 };
 
 export const SLEEP_TIMER_TICK_MS = 500;
-/** Minimum time between volume steps. Connect mode sends each step to the Web API, so it steps slower. */
-export const FADE_STEP_MS: Record<PlaybackProviderId, number> = { web: 1000, connect: 2500 };
+/** Minimum time between volume steps. Each step is a Web API request (also for the built-in engine), so it steps slowly. */
+export const FADE_STEP_MS: Record<PlaybackProviderId, number> = { connect: 2500 };
 /** Pause this early at the end of a song so the next one does not start first. */
 export const END_OF_TRACK_MARGIN_MS = 600;
 /** Wait after pausing before restoring the volume, so the restore is not audible. */

@@ -7,11 +7,11 @@ const manifest = require("../package.json");
 assert.equal(path.extname(manifest.main), ".cjs");
 const main = fs.readFileSync(path.join(root, manifest.main), "utf8");
 new vm.Script(main);
-for (const name of ["main", "settings", "authorize-companion", "spotifyview"]) {
-  const preload = `../renderer/windows/${name}/preload.cjs`;
+for (const name of ["windows/main", "windows/settings", "windows/authorize-companion", "engine"]) {
+  const preload = `../renderer/${name}/preload.cjs`;
   assert.ok(main.includes(preload), `Missing runtime reference to ${preload}`);
   new vm.Script(fs.readFileSync(path.resolve(root, path.dirname(manifest.main), preload), "utf8"));
-  if (name !== "spotifyview") assert.ok(fs.existsSync(path.join(root, `.vite/renderer/windows/${name}/index.html`)));
+  assert.ok(fs.existsSync(path.join(root, `.vite/renderer/${name}/index.html`)));
 }
 console.log("PASS: Forge main entry, renderer pages and every sandbox preload are emitted as expected");
 

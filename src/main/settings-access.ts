@@ -1,10 +1,13 @@
 import type { SettingsSnapshot, StoreSchema } from "../shared/store/schema";
+import { ENGINE_DEFAULT_DEVICE_NAME, normalizeDeviceName } from "../shared/engine";
 
 // Keep credentials, playback history and internal state out of both IPC reads and change events.
 export function settingsSnapshot({
   general,
   appearance,
   playback,
+  engine,
+  audio,
   shortcuts,
   connect,
   integrations,
@@ -19,7 +22,20 @@ export function settingsSnapshot({
   return {
     general,
     appearance,
-    playback,
+    // Only current fields: stores from before the built-in engine may still hold playback.mode and similar.
+    playback: {
+      continueWhereYouLeftOff: playback?.continueWhereYouLeftOff !== false,
+      continueWhereYouLeftOffPaused: playback?.continueWhereYouLeftOffPaused !== false,
+      enableSpeakerFill: playback?.enableSpeakerFill === true,
+      progressInTaskbar: playback?.progressInTaskbar === true
+    },
+    engine: {
+      enabled: engine?.enabled !== false,
+      deviceName: normalizeDeviceName(engine?.deviceName) ?? ENGINE_DEFAULT_DEVICE_NAME,
+      autoActivate: engine?.autoActivate !== false,
+      volume: typeof engine?.volume === "number" ? engine.volume : 100
+    },
+    audio: { outputDeviceId: typeof audio?.outputDeviceId === "string" ? audio.outputDeviceId : null },
     shortcuts,
     // Feature sections added in 0.2.0. Older stores (and tests) may not have them yet.
     lyrics: { enabled: lyrics?.enabled === true },
@@ -35,7 +51,7 @@ export function settingsSnapshot({
 export const individualSettings = new Set([
   "appearance.customCSSPath",
   "integrations.pluginPermissionGrants",
-  "playback.audioOutputDeviceId",
+  "audio.outputDeviceId",
   "connect.preferredDeviceId"
 ]);
 
@@ -46,7 +62,7 @@ export function validateIndividualSetting(key: string, value: unknown): unknown 
   switch (key) {
     case "appearance.customCSSPath":
       return value === null || (typeof value === "string" && value.length <= 4096) ? value : undefined;
-    case "playback.audioOutputDeviceId":
+    case "audio.outputDeviceId":
     case "connect.preferredDeviceId":
       return value === null || (typeof value === "string" && /^[A-Za-z0-9_=+/.-]{1,256}$/.test(value)) ? value : undefined;
     case "integrations.pluginPermissionGrants": {
@@ -74,7 +90,8 @@ export const integerRanges: Readonly<Record<string, readonly [number, number]>> 
   "integrations.discordActivityDisplay": [0, 2],
   "shortcuts.volumeDelta": [1, 20],
   "sleepTimer.fadeSeconds": [0, 120],
-  "ambient.idleMinutes": [0, 240]
+  "ambient.idleMinutes": [0, 240],
+  "engine.volume": [0, 100]
 };
 
 /** Longest accepted string for ordinary string settings (accelerators and similar). */
@@ -92,8 +109,9 @@ export function mergeSettings(current: StoreSchema, defaults: StoreSchema, chang
     for (const [field, input] of Object.entries(values)) {
       if (derivedFields.has(field) || !Object.hasOwn(fields, field)) continue;
       const setting = key + "." + field;
-      if (setting === "playback.mode") {
-        if (input === "web" || input === "connect") next[field] = input;
+      if (setting === "engine.deviceName") {
+        const name = normalizeDeviceName(input);
+        if (name) next[field] = name;
       } else if (setting === "integrations.discordClientId") {
         if (typeof input === "string" && /^(?:\d{17,20})?$/.test(input.trim())) next[field] = input.trim();
       } else if (setting === "integrations.lastFmApiKey" || setting === "integrations.lastFmUsername") {

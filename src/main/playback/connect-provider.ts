@@ -51,18 +51,24 @@ const RESTORE_WINDOW_MS = 120_000;
 /** How long to wait for the official app to register as a Connect device after launching it. */
 const APP_LAUNCH_WAIT_MS = 30_000;
 const APP_LAUNCH_POLL_MS = 2_000;
+/** How long a command or resume-on-launch waits for the built-in engine to register before giving up on it. */
+export const ENGINE_READY_WAIT_MS = 15_000;
 
 /** Idle backoff: 5s, 10s, 20s, then 30s. */
 export function idleDelay(idleStreak: number): number {
   return Math.min(POLL_IDLE_MAX_MS, POLL_PAUSED_MS * 2 ** Math.max(0, Math.min(3, idleStreak - 1)));
 }
 
-/** Picks the device to activate: the preferred one, then an active one, then a computer, then anything controllable. */
-export function pickDevice(devices: PlaybackDevice[], preferredId: string | null | undefined): PlaybackDevice | null {
+/**
+ * ENGINE: picks the device to activate: the preferred one (the last device the user picked), then an active one,
+ * then the built-in engine (engineId, when engine.autoActivate allows it), then a computer, then anything controllable.
+ */
+export function pickDevice(devices: PlaybackDevice[], preferredId: string | null | undefined, engineId?: string | null): PlaybackDevice | null {
   const usable = devices.filter(device => !device.restricted);
   return (
     usable.find(device => device.id === preferredId) ??
     usable.find(device => device.active) ??
+    (engineId ? usable.find(device => device.id === engineId) : undefined) ??
     usable.find(device => device.type.toLowerCase() === "computer") ??
     usable[0] ??
     null
@@ -79,9 +85,12 @@ type RestoreRequest = { trackUri: string; contextUri?: string; positionMs: numbe
 type Sample = { trackUri: string; progressMs: number; progressUpdatedAt: number; state: PlaybackState; durationMs: number };
 
 /**
- * Connect mode: controls the official Spotify app (or any Spotify Connect device) through the Spotify Web API.
- * Spotlight plays no audio itself here, so the official app keeps its full quality (up to lossless) and
- * system-wide EQ applies to it.
+ * The playback provider: controls Spotify Connect devices through the Spotify Web API. The default device is
+ * Spotlight's built-in engine (src/main/engine, context.engine); the user can pick any other Connect device
+ * (e.g. the official app for lossless) in the device picker.
+ *
+ * ENGINE parts (owned by the engine agent): pickDevice, engineDeviceId, withEngineFlag, ensureDevice,
+ * startupDeviceCheck, onEngineReady/onEngineNotReady and the engine branch of listDevices.
  *
  * - Polls GET /me/player: every 1s while playing, 5s while paused, 5s..30s backoff while nothing plays.
  * - Progress is interpolated locally between polls; a new progress value is only published when the track or
@@ -93,7 +102,6 @@ type Sample = { trackUri: string; progressMs: number; progressUpdatedAt: number;
  */
 export default class ConnectProvider extends BasePlaybackProvider {
   public readonly id = "connect" as const;
-  public readonly usesPlayerView = false;
 
   private readonly account: SpotifyAccount;
   private running = false;
@@ -136,6 +144,16 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.emitSnapshot({ track: null, state: PlaybackState.Unknown, progressMs: 0, queue: null, context: null, device: null });
   };
 
+  /** ENGINE: the engine registered; refresh the device and state soon (it may be the active device already). */
+  private readonly onEngineReady = () => {
+    if (this.running && this.account.isSignedIn()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+  };
+
+  /** ENGINE: the engine went offline; the next poll shows where playback is now. */
+  private readonly onEngineNotReady = () => {
+    if (this.running && this.account.isSignedIn()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+  };
+
   constructor(context: PlaybackProviderContext, account?: SpotifyAccount) {
     super(context);
     this.account = account ?? getSpotifyAccount({ store: context.store, memoryStore: context.memoryStore });
@@ -145,6 +163,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.running = true;
     this.account.on("signedIn", this.onSignedIn);
     this.account.on("signedOut", this.onSignedOut);
+    this.context.engine?.on("ready", this.onEngineReady);
+    this.context.engine?.on("notReady", this.onEngineNotReady);
     this.emitSnapshot({ audioQuality: CONNECT_AUDIO_QUALITY });
     this.pendingRestore = this.claimSessionRestore();
     if (this.account.isSignedIn()) this.schedulePoll(0);
@@ -158,6 +178,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.clearPoll();
     this.account.off("signedIn", this.onSignedIn);
     this.account.off("signedOut", this.onSignedOut);
+    this.context.engine?.off("ready", this.onEngineReady);
+    this.context.engine?.off("notReady", this.onEngineNotReady);
     this.account.setIssue(undefined);
     await this.polling?.catch((): undefined => undefined);
     this.resetLocalState();
@@ -293,7 +315,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (!previous || previous.shuffle !== fields.shuffle) partial.shuffle = fields.shuffle;
     if (!previous || previous.repeat !== fields.repeat) partial.repeat = fields.repeat;
     if (!previous || (previous.context?.uri ?? "") !== (fields.context?.uri ?? "")) partial.context = fields.context;
-    if (!previous || !sameDevice(previous.device, fields.device)) partial.device = fields.device;
+    if (!previous || !sameDevice(previous.device, fields.device)) partial.device = this.withEngineFlag(fields.device);
 
     if (typeof fields.volume === "number" && fields.volume !== this.volume) {
       this.volume = fields.volume;
@@ -371,15 +393,38 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   // ---------------------------------------------------------------- devices
 
-  /** On start: transfer to the preferred device / launch the app when configured to. */
+  // ---------------------------------------------------------------- ENGINE helpers
+
+  /** ENGINE: the built-in engine's device id when it is ready and allowed to be picked automatically. */
+  private engineDeviceId(): string | null {
+    const engine = this.context.engine;
+    return engine && engine.enabled && engine.autoActivate ? engine.deviceId : null;
+  }
+
+  /** ENGINE: marks the built-in engine's device so the UI can show it as "This computer". */
+  private withEngineFlag(device: PlaybackDevice | null | undefined): PlaybackDevice | null {
+    if (!device) return device ?? null;
+    const engineId = this.context.engine?.deviceId;
+    return engineId && device.id === engineId ? { ...device, isEngine: true } : device;
+  }
+
+  /**
+   * ENGINE: on start, when nothing is playing anywhere: transfer to the preferred device (connect.autoTransfer),
+   * or launch the official app when configured to and there is no device (and no engine) at all.
+   * The engine itself is only activated lazily, by the first play command or resume-on-launch (ensureDevice).
+   */
   private async startupDeviceCheck(): Promise<void> {
     const { store } = this.context;
     const autoTransfer = store.get("connect.autoTransfer") !== false;
-    const launch = store.get("connect.launchOfficialApp") === true;
+    const launch = store.get("connect.launchOfficialApp") === true && !this.context.engine?.enabled;
     if (!autoTransfer && !launch) return;
     try {
       const devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
-      const device = pickDevice(devices, store.get("connect.preferredDeviceId"));
+      const preferred = store.get("connect.preferredDeviceId");
+      const device = pickDevice(devices, preferred);
+      // With the engine on, only an explicitly preferred device is woken here: otherwise the first command (or
+      // resume-on-launch) picks the engine. Never activates the engine on its own.
+      if (this.context.engine?.enabled && device && !device.active && device.id !== preferred) return;
       if (device && autoTransfer) {
         if (!device.active) await this.account.api.transferPlayback(device.id, false);
         this.schedulePoll(500);
@@ -393,8 +438,9 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   /**
-   * Returns a device id to play on: an existing usable device, or (launchApp) the official app after starting
-   * it. Concurrent callers share one attempt.
+   * ENGINE: returns a device id to play on: an existing usable device (preferred, active, then the built-in engine),
+   * the engine once it registers, or (launchApp, only without a usable engine) the official app after starting it.
+   * Concurrent callers share one attempt.
    */
   private ensureDevice(launchApp: boolean): Promise<string | null> {
     if (this.ensuringDevice) return this.ensuringDevice;
@@ -403,10 +449,19 @@ export default class ConnectProvider extends BasePlaybackProvider {
       const find = async () =>
         pickDevice(
           (await this.account.api.getDevices()).map(mapDevice).filter((d): d is PlaybackDevice => !!d),
-          preferred
+          preferred,
+          this.engineDeviceId()
         );
       const existing = await find();
-      if (existing || !launchApp) return existing?.id ?? null;
+      if (existing && (existing.id === preferred || existing.active || existing.id === this.engineDeviceId())) return existing.id;
+      // The engine is the default device: give it a moment to register (whenReady returns null at once when it cannot).
+      const engine = this.context.engine;
+      if (engine?.enabled && engine.autoActivate) {
+        const engineId = await engine.whenReady(ENGINE_READY_WAIT_MS);
+        if (engineId && this.running) return engineId;
+      }
+      if (existing) return existing.id;
+      if (!launchApp || engine?.enabled) return null;
 
       log.info("Connect: no Spotify device available, launching the official app");
       this.account.setIssue("launchingApp", "Starting the Spotify app...");
@@ -479,7 +534,9 @@ export default class ConnectProvider extends BasePlaybackProvider {
   public async listDevices(): Promise<PlaybackDevice[]> {
     if (!this.account.isSignedIn()) return [];
     try {
-      return (await this.account.api.getDevices()).map((device: ApiDevice) => mapDevice(device)).filter((device): device is PlaybackDevice => !!device);
+      return (await this.account.api.getDevices())
+        .map((device: ApiDevice) => this.withEngineFlag(mapDevice(device)))
+        .filter((device): device is PlaybackDevice => !!device);
     } catch (error) {
       this.handleError(error, "devices");
       return [];
@@ -585,8 +642,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   /**
-   * Runs a player call. If Spotify reports no active device, picks one (launching the official app when there
-   * is none and connect.autoTransfer allows it) and retries. canTarget = the call accepts a device_id
+   * Runs a player call. If Spotify reports no active device, picks one (the built-in engine by default; the
+   * official app is launched only when the engine is off) when connect.autoTransfer allows it, and retries. canTarget = the call accepts a device_id
    * (play endpoints), otherwise playback is transferred first.
    */
   private async withDevice(run: (deviceId?: string) => Promise<void>, canTarget = false): Promise<void> {
@@ -602,7 +659,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     }
     const deviceId = await this.ensureDevice(canTarget);
     if (!deviceId) {
-      this.account.setIssue("noActiveDevice", "No Spotify device found. Open the Spotify app on this computer or another device.");
+      this.account.setIssue("noActiveDevice", "No Spotify device found. Pick a device, or check the built-in player in Settings.");
       return;
     }
     if (canTarget) {

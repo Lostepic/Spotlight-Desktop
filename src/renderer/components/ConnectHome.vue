@@ -17,7 +17,7 @@ import DevicePicker from "./DevicePicker.vue";
 import LyricsPanel from "./LyricsPanel.vue";
 import Stats from "./Stats.vue";
 
-// Main window in Connect mode: there is no web player view, so this is a native Now Playing,
+// The main window's desktop screens: a native Now Playing,
 // Up Next, Home, Search and Library screen built from the Small Display components at desktop scale,
 // plus Spotlight's own Lyrics (LRCLIB) and listening Stats views.
 

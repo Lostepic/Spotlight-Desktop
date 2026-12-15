@@ -13,7 +13,7 @@ if (!process.versions.electron) {
 } else {
   const { app, BrowserWindow, ipcMain } = require("electron");
   app.setPath("userData", process.argv[2]);
-  const values = { general: {}, appearance: { zoom: 80 }, playback: { mode: "web", audioOutputDeviceId: null }, integrations: {
+  const values = { general: {}, appearance: { zoom: 80 }, playback: {}, engine: { enabled: true, deviceName: "Spotlight Desktop", autoActivate: true, volume: 100 }, audio: { outputDeviceId: null }, integrations: {
     companionServerEnabled: true, listenBrainzEnabled: true, hasListenBrainzToken: true
   }, connect: { clientId: "", hasRefreshToken: false, preferredDeviceId: null, autoTransfer: true, launchOfficialApp: false }, shortcuts: {} };
   const outputId = "a".repeat(64);
@@ -24,7 +24,7 @@ if (!process.versions.electron) {
     saved.push([key, value]);
   });
   ipcMain.handle("settings:get", (_event, key) => values[key] ?? {});
-  const memory = { safeStorageAvailable: true, updateState: "downloading", widevineStatus: { state: "ready", version: "4.10" }, connectStatus: { state: "signedOut" } };
+  const memory = { safeStorageAvailable: true, updateState: "downloading", widevineStatus: { state: "ready", version: "4.10" }, engineStatus: { state: "ready", deviceName: "Spotlight Desktop" }, connectStatus: { state: "signedOut" } };
   let subscriptions = 0;
   ipcMain.on("memoryStore:subscribe", event => {
     subscriptions++;
@@ -88,7 +88,7 @@ if (!process.versions.electron) {
         await window.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Appearance')).click()");
         assert.ok((await text()).includes("Interface scale"));
         await window.webContents.executeJavaScript("[...document.querySelectorAll('button')].find(b => b.textContent.trim().endsWith('Playback')).click()");
-        assert.ok((await text()).includes("Playback mode"));
+        assert.ok((await text()).includes("Built-in player"));
         const run = js => window.webContents.executeJavaScript(js);
         const waitFor = async condition => {
           for (let n = 0; n < 100; n++) {
@@ -98,11 +98,11 @@ if (!process.versions.electron) {
           assert.fail("Settings did not reach " + condition);
         };
         const playbackText = await text();
-        assert.ok(playbackText.includes("256 kbps") && playbackText.includes("Lossless") && playbackText.includes("no in-app equalizer"));
-        assert.ok(playbackText.includes("Widevine 4.10"));
+        assert.ok(playbackText.includes("Ready as") && playbackText.includes("Spotlight Desktop"));
+        assert.ok(!playbackText.includes("Playback mode"), "there is no web player mode any more");
         const clickTab = label => run(`[...document.querySelectorAll('.sidebar button')].find(b => b.textContent.trim().endsWith(${JSON.stringify(label)})).click()`);
 
-        // Audio: web mode lists the player view's outputs and saves the choice; no EQ controls exist.
+        // Audio: lists the built-in engine's outputs and saves the choice; no EQ controls exist.
         await clickTab("Audio");
         await waitFor("document.body.innerText.includes('Desk speakers')");
         const audioText = await text();
@@ -114,8 +114,8 @@ if (!process.versions.electron) {
           select.dispatchEvent(new Event('change', {bubbles: true}));
         })()`);
         await new Promise(resolve => setTimeout(resolve, 100));
-        assert.ok(saved.some(([key, value]) => key === "playback.audioOutputDeviceId" && value === outputId));
-        console.log("PASS: Audio lists web player outputs, saves the device and offers no in-app EQ");
+        assert.ok(saved.some(([key, value]) => key === "audio.outputDeviceId" && value === outputId));
+        console.log("PASS: Audio lists the built-in player's outputs, saves the device and offers no in-app EQ");
 
         // Spotify Connect: setup steps with the exact redirect URI, sign-in, devices and transfer.
         await clickTab("Spotify Connect");

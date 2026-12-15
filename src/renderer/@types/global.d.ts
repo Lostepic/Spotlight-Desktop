@@ -1,6 +1,7 @@
 import type { MainWindowApi } from "../windows/main/preload";
 import type { SettingsWindowApi } from "../windows/settings/preload";
 import type { AuthorizeCompanionApi } from "../windows/authorize-companion/preload";
+import type { EngineWindowApi } from "../engine/preload";
 
 declare global {
   interface Window {
@@ -10,6 +11,8 @@ declare global {
      * at runtime even though the type is the union of all three.
      */
     spotlight: MainWindowApi & SettingsWindowApi & AuthorizeCompanionApi;
+    /** Only in the hidden engine window (src/renderer/engine/preload.ts). */
+    spotlightEngine?: EngineWindowApi;
   }
 
   // Fixes the navigator type to include windowControlsOverlay

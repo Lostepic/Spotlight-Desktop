@@ -1,8 +1,9 @@
 // Provider-neutral playback model shared by the main process, the desktop UI and integrations.
-// Both playback providers ("web" = embedded Spotify web player, "connect" = Spotify Web API / Connect)
-// translate their own data into these types. Nothing here may depend on Electron or Node.
+// The playback provider (Spotify Web API / Connect, with Spotlight's built-in engine as its default device)
+// translates its own data into these types. Nothing here may depend on Electron or Node.
 
-export type PlaybackProviderId = "web" | "connect";
+/** There is one provider. Kept as a type so snapshots and history records name their source. */
+export type PlaybackProviderId = "connect";
 
 export enum PlaybackState {
   Unknown = "unknown",
@@ -68,6 +69,8 @@ export type PlaybackDevice = {
   active?: boolean;
   volume?: number | null;
   restricted?: boolean;
+  /** True for Spotlight's own built-in engine (the Web Playback SDK device "Spotlight Desktop" on this computer). */
+  isEngine?: boolean;
 };
 
 export type PlaybackContext = {
@@ -136,7 +139,7 @@ export type MediaSection = {
   items: MediaItem[];
 };
 
-/** Result of a provider search/browse. null means the provider presented the result itself (web view). */
+/** Result of a provider search/browse. null means there is nothing to show (e.g. signed out). */
 export type BrowseResult = {
   title: string;
   sections: MediaSection[];
@@ -152,7 +155,7 @@ export function isSpotifyUri(value: unknown): value is string {
 
 /**
  * Current playback position in milliseconds. Providers only publish progressMs when it changes
- * unexpectedly (Connect) or every few seconds (web), so while playing it is advanced from
+ * unexpectedly or every few seconds, so while playing it is advanced from
  * progressUpdatedAt to now. Clamped to the track duration; gaps over a minute are not extrapolated.
  */
 export function currentProgressMs(state: Pick<PlayerSnapshot, "progressMs" | "progressUpdatedAt" | "state" | "track">, now = Date.now()): number {

@@ -15,7 +15,6 @@ const props = defineProps({
     type: String,
     default: null
   },
-  hasHomeButton: Boolean,
   hasOpenInBrowserButton: Boolean,
   hasSettingsButton: Boolean,
   hasMinimizeButton: Boolean,
@@ -33,7 +32,6 @@ const restoreWindow = window.spotlight.restoreWindow;
 const closeWindow = window.spotlight.closeWindow;
 
 const openSettingsWindow = window.spotlight.openSettingsWindow;
-const navigateToDefault = window.spotlight.playerViewNavigateDefault;
 const openCurrentSongInBrowser = window.spotlight.openCurrentSongInBrowser;
 
 const windowControlsOverlay = window.navigator.windowControlsOverlay;
@@ -68,11 +66,11 @@ const memory = useMemoryState(props.isMainWindow);
       <div class="title">
         <span v-if="icon" class="icon material-symbols-outlined">{{ icon }}</span>
         <img v-if="iconFile" class="icon" :src="iconFile" />
-        <p v-if="title && !centerTitleText" class="title-text">{{ title }}{{ memory.playerViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+        <p v-if="title && !centerTitleText" class="title-text">{{ title }}</p>
       </div>
     </div>
     <div v-if="title && centerTitleText" class="center">
-      <p class="title-text">{{ title }}{{ memory.playerViewUnresponsive ? " (Unresponsive)" : "" }}</p>
+      <p class="title-text">{{ title }}</p>
     </div>
     <div class="right">
       <div v-if="isMainWindow" class="update-buttons">
@@ -88,9 +86,6 @@ const memory = useMemoryState(props.isMainWindow);
       </div>
       <div class="app-buttons">
         <slot name="app-buttons"></slot>
-        <button v-if="hasHomeButton" class="app-button" tabindex="2" @click="navigateToDefault">
-          <span class="material-symbols-outlined">home</span>
-        </button>
         <button v-if="hasOpenInBrowserButton" class="app-button" tabindex="3" title="Open current song in browser" @click="openCurrentSongInBrowser">
           <span class="material-symbols-outlined">open_in_new</span>
         </button>

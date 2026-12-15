@@ -7,7 +7,7 @@ import type { ConnectStatus, MemoryStoreSchema, StoreSchema } from "../../shared
 import { SpotifyApiClient } from "./client";
 import { describeError, isSpotifyApiError, SpotifyApiError } from "./errors";
 import { startLoopbackReceiver, type LoopbackReceiver } from "./loopback";
-import { buildAuthorizeUrl, createCodeChallenge, createCodeVerifier, createState, isValidClientId } from "./pkce";
+import { buildAuthorizeUrl, createCodeChallenge, createCodeVerifier, createState, isValidClientId, missingScopes } from "./pkce";
 import { exchangeCode, FetchLike, needsRefresh, refreshAccessToken, refreshDelay, refreshRetryDelay, TokenSet } from "./tokens";
 
 export type SpotifyAccountDeps = {
@@ -31,9 +31,9 @@ export type SpotifyAccountEvents = {
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 
 /**
- * The Spotify account behind Connect mode: PKCE sign-in, token refresh and storage, the shared API client and
- * the memory-store key "connectStatus". It lives for the whole app session regardless of playback mode, so the
- * user can sign in from Settings before switching to Connect mode.
+ * The Spotify account: PKCE sign-in, token refresh and storage, the shared API client and the memory-store key
+ * "connectStatus". It lives for the whole app session. The built-in engine (src/main/engine) uses its access
+ * token only when the session has ENGINE_SCOPES (hasEngineScopes(); otherwise connectStatus.needsConsent is set).
  *
  * Secrets: the refresh token is stored safeStorage-encrypted (hex) in connect.refreshToken; access tokens stay in
  * memory. Neither is ever sent to a renderer.
@@ -89,6 +89,14 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
 
   public isSignedIn(): boolean {
     return this.currentStatus.state === "signedIn";
+  }
+
+  /**
+   * True when the current session was granted the built-in engine's scopes (streaming, user-read-email,
+   * user-read-private). False while signed out or for sessions from before the engine: sign in again.
+   */
+  public hasEngineScopes(): boolean {
+    return !!this.token && missingScopes(this.token.scope).length === 0;
   }
 
   /** Restores a stored session. Safe to call more than once. */
@@ -328,7 +336,8 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
     return {
       state: "signedIn",
       ...(this.profile?.displayName ? { displayName: this.profile.displayName } : {}),
-      ...(this.profile?.product ? { product: this.profile.product } : {})
+      ...(this.profile?.product ? { product: this.profile.product } : {}),
+      ...(this.token && !this.hasEngineScopes() ? { needsConsent: true } : {})
     };
   }
 

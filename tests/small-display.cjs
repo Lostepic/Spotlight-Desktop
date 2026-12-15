@@ -63,7 +63,8 @@ if (!process.versions.electron) {
     liked: false,
     shuffle: false,
     repeatMode: "off",
-    provider: "web",
+    provider: "connect",
+    engine: true,
     device: null,
     duration: 240,
     progress: 65,
@@ -85,7 +86,6 @@ if (!process.versions.electron) {
   ipcMain.on("smallDisplay:command", (_event, ...args) => commands.push(args));
   ipcMain.on("smallDisplay:browsePage", (_event, page) => browsePages.push(page));
   ipcMain.on("smallDisplay:search", (_event, query) => searches.push(query));
-  ipcMain.on("smallDisplay:back", () => backRequests++);
   ipcMain.on("smallDisplay:playQueueItem", (_event, ...args) => selected.push(args));
   ipcMain.on("smallDisplay:watchQueue", (event, open, start = 0) => {
     subscriptions.push(open);
@@ -105,6 +105,8 @@ if (!process.versions.electron) {
       });
   });
   ipcMain.on("smallDisplay:browse", (_event, browsing) => {
+    // Back in Browse with no earlier result closes Browse (results are data; there is no web view history).
+    if (!browsing && presentation.browsing) backRequests++;
     presentation = { ...presentation, browsing };
     window.webContents.send("smallDisplay:presentation", presentation);
   });
@@ -236,7 +238,7 @@ if (!process.versions.electron) {
       await evaluate("document.querySelector('.browse-toolbar [aria-label=Library]').click()");
       await evaluate("document.querySelector('.browse-toolbar [aria-label=Pause]').click()");
       await pause();
-      assert.deepEqual(browsePages, ["library"]);
+      assert.deepEqual(browsePages, ["home", "library"], "opening Browse loads Home as data");
       assert.equal(commands.at(-1)[0], "playPause");
       await evaluate(`(() => {
         const input = document.querySelector('[aria-label="Search music"]');

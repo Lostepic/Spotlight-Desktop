@@ -1,7 +1,7 @@
 import { PlaybackState, pickArtwork, RepeatMode, type BrowsePage, type PlayerCommand, type PlayerSnapshot } from "./playback";
 
 // OWNER: ui agent. Shared by the main process (src/main/small-display.ts) and the main window
-// renderer, which reuses the Small Display components at desktop scale in Connect mode.
+// renderer, which reuses the Small Display components at desktop scale.
 
 /** A bounded snapshot for the local touch UI, not the full player queue. Times are in seconds. */
 export type SmallDisplayPlayer = {
@@ -19,7 +19,9 @@ export type SmallDisplayPlayer = {
   progress: number;
   volume: number;
   muted: boolean;
-  provider: "web" | "connect";
+  provider: "connect";
+  /** The active device is Spotlight's built-in engine (this computer). */
+  engine: boolean;
   /** Name of the Connect device, empty when unknown. */
   device: string;
   /** Spotify device type ("Computer", "Smartphone", "Speaker", ...), empty when unknown. */
@@ -41,7 +43,7 @@ export type SmallDisplayPresentation = {
   ambientIdleMinutes?: number;
 };
 export type SmallDisplayBrowsePage = BrowsePage;
-// The desktop shell reserves these same CSS pixels around the player view.
+// Heights of the Small Display browse header and toolbar (CSS pixels).
 export const SMALL_DISPLAY_SEARCH_HEIGHT = 56;
 export const SMALL_DISPLAY_TABS_HEIGHT = 60;
 export const SMALL_DISPLAY_QUERY_LIMIT = 180;
@@ -76,7 +78,8 @@ export const EMPTY_SMALL_DISPLAY_PLAYER: SmallDisplayPlayer = {
   progress: 0,
   volume: 50,
   muted: false,
-  provider: "web",
+  provider: "connect",
+  engine: false,
   device: "",
   deviceType: "",
   audioQuality: ""
@@ -169,7 +172,6 @@ export function smallDisplaySnapshot(state: PlayerSnapshot, now = Date.now()): S
   const playing = state.state === PlaybackState.Playing;
   const sampledAt = finite(state.progressUpdatedAt, NaN);
   const elapsed = playing && Number.isFinite(sampledAt) ? Math.max(0, Math.min(now - sampledAt, 60_000)) : 0;
-  const provider = state.provider === "connect" ? "connect" : "web";
   return {
     title: track?.title?.slice(0, 500) || EMPTY_SMALL_DISPLAY_PLAYER.title,
     artist: track?.artists?.join(", ").slice(0, 300) || EMPTY_SMALL_DISPLAY_PLAYER.artist,
@@ -185,7 +187,8 @@ export function smallDisplaySnapshot(state: PlayerSnapshot, now = Date.now()): S
     progress: Math.max(0, Math.min((finite(state.progressMs) + elapsed) / 1000, duration || Number.MAX_SAFE_INTEGER)),
     volume: Math.max(0, Math.min(100, finite(state.volume, 50))),
     muted: state.muted === true,
-    provider,
+    provider: "connect",
+    engine: state.device?.isEngine === true,
     device: state.device?.name?.slice(0, 120) ?? "",
     deviceType: state.device?.type?.slice(0, 40) ?? "",
     audioQuality: state.audioQuality?.slice(0, 60) ?? ""
@@ -211,8 +214,8 @@ const deviceIcons: Record<string, string> = {
 };
 
 /** "This computer" for the built-in player, the Connect device otherwise, plus a quality hint. */
-export function deviceBadge(player: Pick<SmallDisplayPlayer, "provider" | "device" | "deviceType" | "audioQuality">): DeviceBadge {
-  if (player.provider !== "connect") return { label: "This computer", icon: "computer", hint: player.audioQuality || "Built-in player" };
+export function deviceBadge(player: Pick<SmallDisplayPlayer, "engine" | "device" | "deviceType" | "audioQuality">): DeviceBadge {
+  if (player.engine) return { label: "This computer", icon: "computer", hint: player.audioQuality || "Built-in player" };
   return {
     label: player.device || "No active device",
     icon: player.device ? (deviceIcons[(player.deviceType ?? "").toLowerCase()] ?? "devices") : "devices_off",

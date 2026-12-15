@@ -298,7 +298,7 @@ const track = {
       const enhancements = new Enhancements();
       const art = "https://i.scdn.co/image/large";
       const withArt = { ...track, artwork: [{ url: "https://i.scdn.co/image/small", width: 64, height: 64 }, { url: art, width: 640, height: 640 }] };
-      await enhancements.exportNowPlaying({ provider: "web", track: withArt, progressMs: 1000, state: "playing", device: { name: "This PC" } });
+      await enhancements.exportNowPlaying({ provider: "connect", track: withArt, progressMs: 1000, state: "playing", device: { name: "This PC" } });
       await new Promise(resolve => setTimeout(resolve, 50));
       const folder = path.join(directory, "Spotlight Desktop");
       const json = JSON.parse(await fs.readFile(path.join(folder, "now-playing.json"), "utf8"));
@@ -306,10 +306,10 @@ const track = {
       assert.equal(json.artworkFile, path.join(folder, "now-playing-artwork.jpg"));
       assert.equal(json.device, "This PC");
       assert.deepEqual(await fs.readFile(path.join(folder, "now-playing-artwork.jpg")), jpeg);
-      await enhancements.exportNowPlaying({ provider: "web", track: withArt, progressMs: 2000, state: "playing" });
+      await enhancements.exportNowPlaying({ provider: "connect", track: withArt, progressMs: 2000, state: "playing" });
       await new Promise(resolve => setTimeout(resolve, 50));
       assert.deepEqual(fetched, [art], "unchanged artwork is downloaded once");
-      await enhancements.exportNowPlaying({ provider: "web", track: null, progressMs: 0, state: "paused" });
+      await enhancements.exportNowPlaying({ provider: "connect", track: null, progressMs: 0, state: "paused" });
       await new Promise(resolve => setTimeout(resolve, 50));
       await assert.rejects(fs.access(path.join(folder, "now-playing-artwork.jpg")), "stale artwork is removed");
     } finally {
@@ -329,7 +329,7 @@ const track = {
     const { default: MediaKeys } = await load("integrations/media-keys/index.ts", { electron: { globalShortcut } });
     const store = createStore();
     const executed = [];
-    const playback = Object.assign(new EventEmitter(), { mode: "connect", execute: async command => executed.push(command) });
+    const playback = Object.assign(new EventEmitter(), { execute: async command => executed.push(command) });
     const keys = new MediaKeys();
     keys.provide(store, playback);
     keys.enable();
@@ -338,12 +338,10 @@ const track = {
     assert.deepEqual([...registered.keys()].sort(), ["MediaNextTrack", "MediaPlayPause", "MediaPreviousTrack", "MediaStop"]);
     registered.get("MediaPlayPause")();
     assert.equal(executed.at(-1).type, "playPause");
-    playback.mode = "web";
-    playback.emit("providerChanged", "web");
-    assert.equal(registered.size, 0, "web mode uses the player's media session instead");
-    playback.mode = "connect";
+    store.set("integrations.connectMediaKeysEnabled", false);
+    assert.equal(registered.size, 0, "turning the option off releases the keys");
     registered.set("MediaNextTrack", () => "user shortcut");
-    playback.emit("providerChanged", "connect");
+    store.set("integrations.connectMediaKeysEnabled", true);
     assert.equal(registered.get("MediaNextTrack")(), "user shortcut", "user shortcuts keep their keys");
     registered.clear(); // globalShortcut.unregisterAll()
     keys.sync();

@@ -14,9 +14,12 @@ export const LOOPBACK_PATH = "/callback";
 export const DEFAULT_REDIRECT_URI = `http://${LOOPBACK_HOST}:${LOOPBACK_PORT}${LOOPBACK_PATH}`;
 
 /**
- * Only scopes that new (Personal tier) apps may use. No streaming scope: Spotlight never plays audio itself
- * in Connect mode, the official app or Connect device does.
+ * Scopes the built-in engine (Web Playback SDK) needs on top of remote control. Sessions signed in before the
+ * engine lack them: the account reports ConnectStatus.needsConsent and the engine stays off until the user signs in again.
  */
+export const ENGINE_SCOPES = ["streaming", "user-read-email", "user-read-private"] as const;
+
+/** Only scopes that new (Personal tier) apps may use. */
 export const SPOTIFY_SCOPES = [
   "user-read-playback-state",
   "user-modify-playback-state",
@@ -28,8 +31,20 @@ export const SPOTIFY_SCOPES = [
   "playlist-modify-private",
   "playlist-modify-public",
   "user-read-recently-played",
-  "user-top-read"
+  "user-top-read",
+  // The built-in engine (Web Playback SDK, Premium). Added with the engine; older sessions must sign in again.
+  ...ENGINE_SCOPES
 ] as const;
+
+/**
+ * Required scopes missing from a token response's space-separated scope field. An empty or absent field means
+ * Spotify did not say, which is treated as "nothing missing" (the SDK reports an authentication error otherwise).
+ */
+export function missingScopes(granted: string | null | undefined, required: readonly string[] = ENGINE_SCOPES): string[] {
+  if (typeof granted !== "string" || !granted.trim()) return [];
+  const have = new Set(granted.split(/\s+/).filter(Boolean));
+  return required.filter(scope => !have.has(scope));
+}
 
 const UNRESERVED = /^[A-Za-z0-9\-._~]{43,128}$/;
 

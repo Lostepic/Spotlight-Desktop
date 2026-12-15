@@ -1,4 +1,4 @@
-import type { PlaybackProviderId } from "../playback";
+import type { EngineStatus } from "../engine";
 
 export enum TrayIconStyle {
   Auto = 0,
@@ -36,17 +36,32 @@ export type StoreSchema = {
     artworkTint: boolean;
   };
   playback: {
-    /** "web" = built-in Spotify web player, "connect" = control the official app / a Connect device. */
-    mode: PlaybackProviderId;
+    /** Resume the last song (state.lastTrackUri/lastProgressMs) on launch when nothing is playing. */
     continueWhereYouLeftOff: boolean;
     continueWhereYouLeftOffPaused: boolean;
     enableSpeakerFill: boolean;
     progressInTaskbar: boolean;
+  };
+  /**
+   * Spotlight's built-in engine: the official Web Playback SDK in a hidden, sandboxed window, registered as a
+   * Spotify Connect device (Premium only). See src/main/engine and docs/ARCHITECTURE.md.
+   */
+  engine: {
+    /** Run the built-in engine. Off = Spotlight only controls other Connect devices. */
+    enabled: boolean;
+    /** Connect device name shown in Spotify apps and the device picker (1-64 characters). Default "Spotlight Desktop". */
+    deviceName: string;
+    /** When nothing is playing on any device, commands and resume-on-launch play on the engine. */
+    autoActivate: boolean;
+    /** Engine (SDK) volume 0-100, restored when the engine starts. */
+    volume: number;
+  };
+  audio: {
     /**
-     * Output device for the built-in web player (HTMLMediaElement.setSinkId id, as enumerated inside the
-     * player view's origin). null = system default. Applied by src/main/audio-output.ts. Not used in connect mode.
+     * Output device for the built-in engine (HTMLMediaElement.setSinkId id, as enumerated inside the engine window).
+     * null = system default. Applied by src/main/audio-output.ts through the engine. Other Connect devices ignore it.
      */
-    audioOutputDeviceId: string | null;
+    outputDeviceId: string | null;
   };
   connect: {
     /** Client ID of the user's own Spotify developer app. Public value, not a secret. */
@@ -55,9 +70,9 @@ export type StoreSchema = {
     refreshToken: string | null;
     /** Connect device to target when nothing is active. */
     preferredDeviceId: string | null;
-    /** When connect mode starts (or a command arrives) and no device is active, transfer playback to preferredDeviceId (or this computer's app). */
+    /** When a command arrives and no device is active, transfer playback to preferredDeviceId (or the engine / another device). */
     autoTransfer: boolean;
-    /** Launch the official Spotify app (spotify: URI) when connect mode starts and no device is available. */
+    /** Launch the official Spotify app (spotify: URI) when no device is available and the engine is off or unavailable. */
     launchOfficialApp: boolean;
   };
   integrations: {
@@ -82,7 +97,10 @@ export type StoreSchema = {
     lastFmApiKey: string;
     /** safeStorage-encrypted (hex) Last.fm shared secret. Never exposed to renderers. */
     lastFmApiSecret: string | null;
-    /** Connect mode: also answer hardware media keys (for when the official app is not running on this PC). */
+    /**
+     * Also claim the hardware media keys as global shortcuts (for when another app holds SMTC). The engine's media
+     * session already receives them through the system media controls.
+     */
     connectMediaKeysEnabled: boolean;
     pluginManagerEnabled: boolean;
     pluginPermissionGrants: Record<string, string[]>;
@@ -114,12 +132,11 @@ export type StoreSchema = {
     volumeDelta: number;
     shuffle: string;
     repeat: string;
+    /** Back/forward in Spotlight's own screens (pushed to the main window as mainWindow:navigate). */
     navigateBack: string;
     navigateForward: string;
   };
   state: {
-    /** Last open.spotify.com page in the built-in player. */
-    lastUrl: string;
     lastTrackUri: string;
     lastContextUri: string;
     lastProgressMs: number;
@@ -138,21 +155,24 @@ export const SPOTIFY_DEVELOPER_DASHBOARD_URL = "https://developer.spotify.com/da
 export type HelpLinkId =
   "spotifyDeveloperDashboard" | "spotifyAudioQuality" | "equalizerApo" | "lastFmApiAccount" | "listenBrainzToken" | "discordDeveloperPortal";
 
-/** An audio output reported by the built-in web player view (settings: audioOutput:list). */
+/** An audio output reported by the built-in engine window (settings: audioOutput:list). */
 export type AudioOutputDevice = {
-  /** Chromium media device ID, valid only inside the player view's origin and partition. */
+  /** Chromium media device ID, valid only inside the engine window's origin and session. */
   deviceId: string;
   label: string;
 };
 
 export type AudioOutputList = {
-  /** False when there is no player view to ask (connect mode, view not loaded yet). */
+  /** False when there is no engine to ask (engine disabled or not running yet). */
   available: boolean;
   devices: AudioOutputDevice[];
 };
 
 /** What the settings window may read. Secrets are replaced by has* flags. */
-export type SettingsSnapshot = Pick<StoreSchema, "general" | "appearance" | "playback" | "shortcuts" | "lyrics" | "history" | "sleepTimer" | "ambient"> & {
+export type SettingsSnapshot = Pick<
+  StoreSchema,
+  "general" | "appearance" | "playback" | "engine" | "audio" | "shortcuts" | "lyrics" | "history" | "sleepTimer" | "ambient"
+> & {
   connect: Omit<StoreSchema["connect"], "refreshToken"> & { hasRefreshToken: boolean };
   integrations: Omit<StoreSchema["integrations"], "companionServerAuthTokens" | "listenBrainzToken" | "lastFmSessionKey" | "lastFmApiSecret"> & {
     hasListenBrainzToken: boolean;
@@ -168,10 +188,16 @@ export type ConnectStatus = {
   displayName?: string;
   product?: string;
   message?: string;
-  /** Connect mode, while signed in: why playback cannot be controlled right now (see spotify-api/account.ts). */
+  /** While signed in: why playback cannot be controlled right now (see spotify-api/account.ts). */
   issue?: "noActiveDevice" | "launchingApp" | "premiumRequired" | "forbidden" | "rateLimited" | "quotaExceeded";
+  /**
+   * While signed in: the granted scopes lack ENGINE_SCOPES (sessions from before the built-in engine). Remote control
+   * keeps working; the UI should offer "Sign in again to enable the built-in player" (connect:signIn).
+   */
+  needsConsent?: boolean;
 };
 
+/** Widevine CDM (castlabs ECS components API), required by the built-in engine. */
 export type WidevineStatus = {
   state: "pending" | "ready" | "error" | "unsupported";
   version?: string;
@@ -193,12 +219,8 @@ export type MemoryStoreSchema = {
   companionServerAuthWindowEnabled: boolean;
   safeStorageAvailable: boolean;
   updateState: UpdateState;
-  playbackMode: PlaybackProviderId;
   connectStatus: ConnectStatus;
   widevineStatus: WidevineStatus;
-  playerViewLoadTimedout: boolean;
-  playerViewLoading: boolean;
-  playerViewLoadingError: boolean;
-  playerViewLoadingStatus: string;
-  playerViewUnresponsive: boolean;
+  /** The built-in engine (src/main/engine). */
+  engineStatus: EngineStatus;
 };

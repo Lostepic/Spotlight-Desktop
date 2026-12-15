@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { THEMES } from "~shared/themes";
-import type { PlaybackProviderId } from "~shared/playback";
 import type { SmallDisplayPlayer } from "~shared/small-display";
 import {
   buildPaletteCommands,
@@ -18,13 +17,12 @@ import {
 } from "~shared/palette";
 
 // Command palette (Ctrl+K / Cmd+K): fuzzy search over app and playback commands plus provider
-// search results (Connect mode). Keyboard-first: ↑/↓ choose, Enter runs, Esc closes,
+// search results. Keyboard-first: ↑/↓ choose, Enter runs, Esc closes,
 // Backspace on an empty field leaves the playlist picker. Combobox + listbox semantics.
 
 const props = withDefaults(
   defineProps<{
     player: SmallDisplayPlayer;
-    mode: PlaybackProviderId;
     smallDisplay?: boolean;
     compact?: boolean;
     /** Host-handled commands to offer (emitted as `host`). */
@@ -63,7 +61,6 @@ const optionId = (index: number) => `${listId}-option-${index}`;
 
 const commands = computed(() =>
   buildPaletteCommands({
-    mode: props.mode,
     ready: props.player.ready,
     playing: props.player.playing,
     liked: props.player.liked,
@@ -85,28 +82,11 @@ const entries = computed<PaletteEntry[]>(() => {
   if (view.value === "playlists") return rankPaletteEntries(text, playlists.value, 100);
   const ranked = rankPaletteEntries(text, commands.value, text ? 8 : 60);
   const items = [...quickActions(text, { ready: props.player.ready }), ...ranked];
-  if (text.length >= 2) {
-    if (props.mode === "connect") items.push(...results.value);
-    else
-      items.push({
-        id: "searchWeb",
-        title: `Search for “${text.slice(0, 80)}”`,
-        subtitle: "Shows results in the player",
-        group: "Results",
-        icon: "search",
-        action: { kind: "searchWeb", query: text }
-      });
-  }
+  if (text.length >= 2) items.push(...results.value);
   return items;
 });
 
-const placeholder = computed(() =>
-  view.value === "playlists"
-    ? "Add to which playlist?"
-    : props.mode === "connect"
-      ? "Type a command, or search songs, albums and playlists"
-      : "Type a command or search"
-);
+const placeholder = computed(() => (view.value === "playlists" ? "Add to which playlist?" : "Type a command, or search songs, albums and playlists"));
 const activeEntry = computed(() => entries.value[active.value]);
 const emptyText = computed(() => {
   if (view.value === "playlists") return playlistsLoading.value ? "Loading your playlists…" : message.value ? "" : "No playlists you can add to.";
@@ -124,7 +104,7 @@ watch(query, value => {
   if (searchTimer) clearTimeout(searchTimer);
   const text = value.trim();
   const generation = ++searchGeneration;
-  if (props.mode !== "connect" || text.length < 2) {
+  if (text.length < 2) {
     results.value = [];
     searching.value = false;
     return;
@@ -159,7 +139,6 @@ function openPalette(initialQuery = "") {
   results.value = [];
   active.value = 0;
   open.value = true;
-  bridge.palette?.setOverlay?.(true);
   emit("openChange", true);
   void bridge.sleepTimer
     ?.getStatus?.()
@@ -174,7 +153,6 @@ function closePalette() {
   if (searchTimer) clearTimeout(searchTimer);
   searchGeneration++;
   open.value = false;
-  bridge.palette?.setOverlay?.(false);
   emit("openChange", false);
   if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
   returnFocus = null;
@@ -233,10 +211,6 @@ async function run(entry: PaletteEntry | undefined) {
     case "playUri":
       playback.execute({ type: "playUri", uri: action.uri });
       return closePalette();
-    case "searchWeb":
-      closePalette();
-      void playback.search(action.query).catch((): null => null);
-      return;
     case "pickPlaylist":
       return showPlaylists();
     case "addToPlaylist": {
@@ -318,20 +292,16 @@ function globalKeydown(event: KeyboardEvent) {
   else openPalette();
 }
 
-let removeOpen: (() => void) | undefined;
 let removeStatus: (() => void) | undefined;
 onMounted(() => {
   window.addEventListener("keydown", globalKeydown, true);
-  removeOpen = bridge.palette?.onOpen?.(() => openPalette());
   removeStatus = bridge.sleepTimer?.onStatus?.(status => (sleepStatus.value = status));
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", globalKeydown, true);
-  removeOpen?.();
   removeStatus?.();
   if (searchTimer) clearTimeout(searchTimer);
   if (closeTimer) clearTimeout(closeTimer);
-  if (open.value) bridge.palette?.setOverlay?.(false);
 });
 
 defineExpose({ openPalette, closePalette });

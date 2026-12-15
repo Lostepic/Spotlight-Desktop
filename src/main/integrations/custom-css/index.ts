@@ -1,16 +1,19 @@
-import { WebContentsView } from "electron";
+import type { WebContents } from "electron";
 import fs from "fs";
 import path from "node:path";
 import { readLocalText } from "../../local-text";
-import { isPlayerPage } from "../../music-access";
 import Conf from "conf";
 import log from "electron-log";
 
 import IIntegration from "../integration";
 import { StoreSchema } from "~shared/store/schema";
 
+/**
+ * User CSS (appearance.customCSSPath) applied to Spotlight's own main window. Call provide() with the main window's
+ * webContents whenever it is created, and updateCSS() after each load (inserted CSS does not survive a reload).
+ */
 export default class CustomCSS implements IIntegration {
-  private view: WebContentsView;
+  private view: WebContents | null = null;
   private store: Conf<StoreSchema>;
   private isEnabled = false;
   private hasInjectedOnce = false;
@@ -24,7 +27,7 @@ export default class CustomCSS implements IIntegration {
   // overlapping updates (file saves, reloads, setting changes) from leaving a stale sheet behind.
   private pending: Promise<void> = Promise.resolve();
 
-  public provide(store: Conf<StoreSchema>, view: WebContentsView): void {
+  public provide(store: Conf<StoreSchema>, view: WebContents | null): void {
     let viewChanged = false;
     if (view !== this.view) {
       viewChanged = true;
@@ -88,13 +91,13 @@ export default class CustomCSS implements IIntegration {
     });
   }
 
-  private usableView(): WebContentsView | null {
-    return this.view && !this.view.webContents.isDestroyed() ? this.view : null;
+  private usableView(): WebContents | null {
+    return this.view && !this.view.isDestroyed() ? this.view : null;
   }
 
   private async injectCSS(): Promise<void> {
     const view = this.usableView();
-    if (!view || !isPlayerPage(view.webContents.getURL())) return;
+    if (!view) return;
     this.hasInjectedOnce = true;
 
     const cssPath: string | null = this.store.get("appearance.customCSSPath");
@@ -109,8 +112,8 @@ export default class CustomCSS implements IIntegration {
       return;
     }
 
-    if (!this.isEnabled || this.usableView() !== view || !isPlayerPage(view.webContents.getURL())) return;
-    const key = await view.webContents.insertCSS(content);
+    if (!this.isEnabled || this.usableView() !== view) return;
+    const key = await view.insertCSS(content);
     if (view !== this.view) return;
     this.customCSSKey = key;
     this.watchCSSFile(cssPath);
@@ -123,7 +126,7 @@ export default class CustomCSS implements IIntegration {
 
     const view = this.usableView();
     if (!view) return;
-    await view.webContents.removeInsertedCSS(key);
+    await view.removeInsertedCSS(key);
   }
 
   private closeWatcher(): void {

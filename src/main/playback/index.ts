@@ -1,23 +1,18 @@
-import { EventEmitter } from "events";
 import log from "electron-log";
 import playerStateStore from "../player-state-store";
-import WebPlayerProvider from "./web-player-provider";
 import ConnectProvider from "./connect-provider";
 import type { PlaybackProvider, PlaybackProviderContext } from "./provider";
-import { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlaybackProviderId, PlayerCommand, PlayerSnapshot, RepeatMode } from "../../shared/playback";
+import { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, RepeatMode } from "../../shared/playback";
 
 export type { PlaybackProvider, PlaybackProviderContext } from "./provider";
 
-type ProviderFactory = (context: PlaybackProviderContext) => PlaybackProvider;
+export type ProviderFactory = (context: PlaybackProviderContext) => PlaybackProvider;
 export type ProviderStopHook = (provider: PlaybackProvider) => Promise<void> | null | void;
 
-/** Longest a stop hook may delay a mode switch or quit. */
+/** Longest a stop hook may delay quitting. */
 const STOP_HOOK_TIMEOUT_MS = 2500;
 
-const defaultFactories: Record<PlaybackProviderId, ProviderFactory> = {
-  web: context => new WebPlayerProvider(context),
-  connect: context => new ConnectProvider(context)
-};
+const defaultFactory: ProviderFactory = context => new ConnectProvider(context);
 
 const repeatCycle: Record<RepeatMode, RepeatMode> = {
   [RepeatMode.Off]: RepeatMode.Context,
@@ -25,22 +20,17 @@ const repeatCycle: Record<RepeatMode, RepeatMode> = {
   [RepeatMode.Track]: RepeatMode.Off
 };
 
-export type PlaybackManagerEvents = {
-  /** The active provider changed. The application creates or disposes the player view on this. */
-  providerChanged: [PlaybackProviderId];
-};
-
 /**
- * Owns the active PlaybackProvider (setting playback.mode), forwards commands to it and feeds the
- * player-state-store with its snapshots. Everything outside src/main/playback talks to this class,
- * never to a provider directly.
+ * Owns the playback provider (there is one: ConnectProvider, which plays on the built-in engine by default and
+ * can target any other Connect device), forwards commands to it and feeds the player-state-store with its
+ * snapshots. Everything outside src/main/playback talks to this class, never to the provider directly.
  */
-export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
+export class PlaybackManager {
   private active: PlaybackProvider | null = null;
-  private switching: Promise<void> = Promise.resolve();
-  /** Whether a queue view is open. Kept here so a provider started later (mode switch) gets it too. */
+  private starting: Promise<void> | null = null;
+  /** Whether a queue view is open. Kept here so it also applies when the provider starts later. */
   private queueWatched = false;
-  /** Run before a provider stops (mode switch or quit), while it can still take commands. */
+  /** Run before the provider stops (quit), while it can still take commands. */
   private readonly stopHooks = new Set<ProviderStopHook>();
   private readonly onSnapshot = (snapshot: Partial<PlayerSnapshot>) => {
     if (!this.active) return;
@@ -49,26 +39,11 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
 
   constructor(
     private readonly context: PlaybackProviderContext,
-    private readonly factories: Record<PlaybackProviderId, ProviderFactory> = defaultFactories
-  ) {
-    super();
-  }
-
-  public get mode(): PlaybackProviderId {
-    return this.active?.id ?? this.configuredMode();
-  }
+    private readonly factory: ProviderFactory = defaultFactory
+  ) {}
 
   public get provider(): PlaybackProvider | null {
     return this.active;
-  }
-
-  /** Whether the configured provider needs the embedded open.spotify.com view. */
-  public get usesPlayerView(): boolean {
-    return this.active ? this.active.usesPlayerView : this.configuredMode() === "web";
-  }
-
-  private configuredMode(): PlaybackProviderId {
-    return this.context.store.get("playback.mode") === "connect" ? "connect" : "web";
   }
 
   /** Registers a hook that runs before a provider stops. Returns a function that removes it. */
@@ -96,48 +71,27 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
     clearTimeout(timer);
   }
 
-  /** Start the configured provider and follow later changes of playback.mode. */
+  /** Starts the provider. Safe to call more than once. */
   public start(): Promise<void> {
-    this.context.store.onDidChange("playback", (current, previous) => {
-      if (current?.mode !== previous?.mode) void this.setMode(current?.mode === "connect" ? "connect" : "web");
-    });
-    return this.setMode(this.configuredMode());
-  }
-
-  public setMode(mode: PlaybackProviderId): Promise<void> {
-    this.switching = this.switching.then(async () => {
-      if (this.active?.id === mode) return;
-      const previous = this.active;
-      this.active = null;
-      if (previous) {
-        await this.runStopHooks(previous);
-        previous.off("snapshot", this.onSnapshot);
-        try {
-          await previous.stop();
-        } catch (error) {
-          log.warn(`Playback provider ${previous.id} failed to stop`, error);
-        }
-      }
-      playerStateStore.reset(mode);
-      const next = this.factories[mode](this.context);
-      next.on("snapshot", this.onSnapshot);
-      this.active = next;
-      this.context.memoryStore.set("playbackMode", mode);
+    this.starting ??= (async () => {
+      const provider = this.factory(this.context);
+      playerStateStore.reset(provider.id);
+      provider.on("snapshot", this.onSnapshot);
+      this.active = provider;
       try {
-        await next.start();
-        log.info(`Playback provider started: ${mode}`);
+        await provider.start();
+        log.info(`Playback provider started: ${provider.id}`);
       } catch (error) {
-        log.error(`Playback provider ${mode} failed to start`, error);
+        log.error(`Playback provider ${provider.id} failed to start`, error);
       }
-      if (this.queueWatched && this.active === next) next.setQueueWatched?.(true);
-      this.emit("providerChanged", mode);
-    });
-    return this.switching;
+      if (this.queueWatched && this.active === provider) provider.setQueueWatched?.(true);
+    })();
+    return this.starting;
   }
 
   /** Stop the active provider (application quit). */
   public async stop(): Promise<void> {
-    await this.switching;
+    await this.starting;
     const provider = this.active;
     this.active = null;
     if (!provider) return;
@@ -184,11 +138,6 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
 
   public async listPlaylists(): Promise<MediaItem[]> {
     return (await this.active?.listPlaylists?.()) ?? [];
-  }
-
-  /** The application calls this after creating or replacing the embedded player view. */
-  public playerViewChanged(): void {
-    this.active?.playerViewChanged?.();
   }
 
   /** Small Display calls this when its "Up Next" queue view opens or closes. */

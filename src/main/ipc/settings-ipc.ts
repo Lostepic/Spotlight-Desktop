@@ -2,7 +2,6 @@ import { app, clipboard, ipcMain, shell } from "electron";
 import log from "electron-log";
 import path from "path";
 import { individualSettings, mergeSettings, settingsSnapshot, validateIndividualSetting } from "../settings-access";
-import { playerViewSettings } from "../music-access";
 import { listCompanions, revokeCompanion } from "../integrations/companion-server/api-shared/auth";
 import { listPluginManifests } from "../plugin-manifests";
 import type { AppContext } from "../app-context";
@@ -15,7 +14,7 @@ import { SPOTIFY_DEVELOPER_DASHBOARD_URL, type HelpLinkId, type SettingsSnapshot
 //
 //   settings:set          send    (key, value)   only keys in individualSettings, validated by validateIndividualSetting
 //   settings:setMany      send    (Partial<SettingsSnapshot>)
-//   settings:get          invoke  (section) => SettingsSnapshot[section] (settings window) / playerViewSettings()[section] (player view)
+//   settings:get          invoke  (section) => SettingsSnapshot[section] (settings window)
 //   settings:stateChanged push    (newSnapshot, oldSnapshot) to the settings window
 //   memoryStore:set       send    only companionServerAuthWindowEnabled
 //   memoryStore:subscribe send    -> reply memoryStore:stateChanged
@@ -77,12 +76,7 @@ export function registerSettingsIpc(context: AppContext): void {
   });
 
   ipcMain.handle("settings:get", (event, key: string) => {
-    if (typeof key !== "string") return;
-    if (context.senderIs(event, "playerView")) {
-      const settings = playerViewSettings(store.store);
-      return Object.hasOwn(settings, key) ? settings[key as keyof typeof settings] : undefined;
-    }
-    if (!context.senderIs(event, "settings")) return;
+    if (typeof key !== "string" || !context.senderIs(event, "settings")) return;
     const visible = settingsSnapshot(store.store);
     return Object.hasOwn(visible, key) ? visible[key as keyof typeof visible] : undefined;
   });
@@ -98,7 +92,7 @@ export function registerSettingsIpc(context: AppContext): void {
   });
 
   ipcMain.handle("settings:transferPlayback", async (event, deviceId: unknown, play?: unknown) => {
-    if (!context.senderIs(event, "settings") || context.playback.mode !== "connect") return false;
+    if (!context.senderIs(event, "settings")) return false;
     const command = parsePlayerCommand({ type: "transferToDevice", deviceId, ...(play === undefined ? {} : { play }) });
     if (!command) return false;
     try {

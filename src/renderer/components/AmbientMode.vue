@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ambientPalette, type PartialPowerBridge } from "~shared/palette";
+import { ambientPalette } from "~shared/palette";
 import type { SmallDisplayCommand, SmallDisplayPlayer } from "~shared/small-display";
 import { sampleArtwork } from "./artwork-color";
 import { formatTime, useLiveProgress } from "./player-clock";
@@ -16,7 +16,6 @@ const props = withDefaults(defineProps<{ player: SmallDisplayPlayer; variant?: "
 });
 const emit = defineEmits<{ close: []; command: [command: SmallDisplayCommand, value?: number | string] }>();
 
-const bridge = window.spotlight as unknown as PartialPowerBridge;
 const root = ref<HTMLElement>(null);
 const colors = ref<[string, string, string] | null>(null);
 const now = ref(new Date());
@@ -72,7 +71,6 @@ function keydown(event: KeyboardEvent) {
 
 onMounted(() => {
   clockTimer = setInterval(() => (now.value = new Date()), 1000);
-  bridge.palette?.setOverlay?.(true);
   window.addEventListener("keydown", keydown);
   wake();
   void nextTick(() => root.value?.focus());
@@ -81,7 +79,6 @@ onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
   if (hideTimer) clearTimeout(hideTimer);
   window.removeEventListener("keydown", keydown);
-  bridge.palette?.setOverlay?.(false);
 });
 </script>
 

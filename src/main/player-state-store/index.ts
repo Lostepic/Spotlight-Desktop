@@ -15,7 +15,7 @@ export type PlayerState = PlayerSnapshot;
  * identities (e.g. `previous.queue === next.queue`) to skip work.
  */
 class PlayerStateStore {
-  private state: PlayerSnapshot = emptySnapshot("web");
+  private state: PlayerSnapshot = emptySnapshot("connect");
   private eventEmitter = new EventEmitter();
 
   constructor() {

@@ -130,8 +130,8 @@ const config: ForgeConfig = {
           target: "preload"
         },
         {
-          entry: "src/renderer/spotifyview/preload.ts",
-          config: "config/vite/preload/spotifyview.ts",
+          entry: "src/renderer/engine/preload.ts",
+          config: "config/vite/preload/engine.ts",
           target: "preload"
         }
       ],

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import TitleBar from "../../components/TitleBar.vue";
-import PlayerViewLoading from "../../components/PlayerViewLoading.vue";
 import logoWhite from "~assets/icons/spotlight_white.png";
 import logoBlack from "~assets/icons/spotlight_black.png";
 import SmallDisplayPlayer from "../../components/SmallDisplayPlayer.vue";
@@ -13,9 +12,7 @@ import DevicePicker from "../../components/DevicePicker.vue";
 import CommandPalette from "../../components/CommandPalette.vue";
 import AmbientMode from "../../components/AmbientMode.vue";
 import AmbientScreensaver from "../../components/AmbientScreensaver.vue";
-import LyricsPanel from "../../components/LyricsPanel.vue";
 import LyricsDisplay from "../../components/LyricsDisplay.vue";
-import Stats from "../../components/Stats.vue";
 import { useMemoryState } from "../../memory-state";
 import { useThemeAndTint } from "../../components/artwork-color";
 import { themeById } from "~shared/themes";
@@ -44,76 +41,36 @@ const memory = useMemoryState();
 const display = window.spotlight.smallDisplay;
 const playback = window.spotlight.playback;
 
-/** "web" shows the Spotify web player view, "connect" the native screens. */
-const mode = computed(() => memory.playbackMode ?? snapshot.value?.provider ?? player.value.provider ?? "web");
 /** Desktop/compact model built from the full provider snapshot. */
-const desktopPlayer = computed<PlayerModel>(() =>
-  snapshot.value ? smallDisplaySnapshot(snapshot.value) : { ...EMPTY_SMALL_DISPLAY_PLAYER, provider: mode.value === "connect" ? "connect" : "web" }
-);
+const desktopPlayer = computed<PlayerModel>(() => (snapshot.value ? smallDisplaySnapshot(snapshot.value) : { ...EMPTY_SMALL_DISPLAY_PLAYER }));
 const compact = computed(() => !presentation.value.enabled && presentation.value.compact === true);
 const logo = computed(() => (themeById(presentation.value.theme).light ? logoBlack : logoWhite));
-const webDesktop = computed(() => mode.value === "web" && !presentation.value.enabled && !compact.value);
 
-// Spotlight's own panels. Web desktop mode shows a navigation rail beside the web player: the player,
-// a lyrics side panel next to it, or a full Stats page that replaces it. Connect mode has them in ConnectHome.
-type WebView = "player" | "stats";
-const WEB_RAIL_WIDTH = 64;
-const WEB_LYRICS_WIDTH = 360;
-const webView = ref<WebView>("player");
-const webLyrics = ref(false);
 const ambientOpen = ref(false);
 const smallLyricsOpen = ref(false);
 const lyricsScale = ref(1);
-const paletteOpen = ref(false);
 const palette = ref<InstanceType<typeof CommandPalette>>(null);
 const connectHome = ref<InstanceType<typeof ConnectHome>>(null);
-const playerViewInFront = computed(() => webDesktop.value && webView.value === "player" && !ambientOpen.value && !paletteOpen.value);
-
-watch(
-  [webDesktop, webView, webLyrics],
-  () => {
-    const desktop = webDesktop.value;
-    window.spotlight.setWebLayout({
-      left: desktop ? WEB_RAIL_WIDTH : 0,
-      right: desktop && webView.value === "player" && webLyrics.value ? WEB_LYRICS_WIDTH : 0,
-      hidden: desktop && webView.value !== "player"
-    });
-  },
-  { immediate: true }
-);
-watch(webView, view => {
-  if (view === "player") window.spotlight.switchFocus("player");
-});
 
 const paletteActions = computed<PaletteHostAction[]>(() => {
-  if (compact.value) return ["switchMode"];
-  if (presentation.value.enabled)
-    return ["openAmbient", "switchMode", "openLyrics", "openQueue", ...(mode.value === "connect" ? (["openDevices"] as const) : [])];
-  if (mode.value === "connect") return ["openAmbient", "switchMode", "openLyrics", "openStats", "openNowPlaying", "openQueue", "openDevices"];
-  return ["openAmbient", "switchMode", "openLyrics", "openStats"];
+  if (compact.value) return [];
+  if (presentation.value.enabled) return ["openAmbient", "openLyrics", "openQueue", "openDevices"];
+  return ["openAmbient", "openLyrics", "openStats", "openNowPlaying", "openQueue", "openDevices"];
 });
 function onPaletteHost(action: PaletteHostAction) {
   switch (action) {
     case "openAmbient":
       ambientOpen.value = true;
       break;
-    case "switchMode":
-      playback.setMode(mode.value === "connect" ? "web" : "connect");
-      break;
     case "openLyrics":
       if (presentation.value.enabled) {
         queueOpen.value = false;
         if (presentation.value.browsing) display.browse(false);
         smallLyricsOpen.value = true;
-      } else if (mode.value === "connect") connectHome.value?.open("lyrics");
-      else {
-        webView.value = "player";
-        webLyrics.value = true;
-      }
+      } else connectHome.value?.open("lyrics");
       break;
     case "openStats":
-      if (mode.value === "connect") connectHome.value?.open("stats");
-      else webView.value = "stats";
+      connectHome.value?.open("stats");
       break;
     case "openNowPlaying":
       connectHome.value?.open("now");
@@ -128,15 +85,6 @@ function onPaletteHost(action: PaletteHostAction) {
       devicesOpen.value = true;
       break;
   }
-}
-function openWebView(view: WebView) {
-  webView.value = view;
-}
-function toggleWebLyrics() {
-  if (webView.value !== "player") {
-    webView.value = "player";
-    webLyrics.value = true;
-  } else webLyrics.value = !webLyrics.value;
 }
 function ambientCommand(command: SmallDisplayCommand, value?: number | string) {
   if (presentation.value.enabled) display.command(command, value);
@@ -157,7 +105,7 @@ function desktopCommand(command: SmallDisplayCommand, value?: number | string) {
   if (playerCommand) playback.execute(playerCommand);
 }
 
-// Small Display browse in Connect mode: provider results arrive as data (smallDisplay:browseResult).
+// Small Display browse: provider results arrive as data (smallDisplay:browseResult).
 const browseResult = shallowRef<BrowseResult>(null);
 const browseHistory: BrowseResult[] = [];
 const browseLoading = ref(false);
@@ -170,16 +118,15 @@ function expectBrowseResult() {
 }
 function openBrowsePage(page: SmallDisplayBrowsePage) {
   browsePage.value = page;
-  if (player.value.provider === "connect") expectBrowseResult();
+  expectBrowseResult();
   display.browsePage(page);
 }
 function searchBrowse(query: string) {
   browsePage.value = "search";
-  if (player.value.provider === "connect") expectBrowseResult();
+  expectBrowseResult();
   display.search(query);
 }
 function browseBack() {
-  if (player.value.provider !== "connect") return display.back();
   const previous = browseHistory.pop();
   if (previous) browseResult.value = previous;
   else display.browse(false);
@@ -212,7 +159,7 @@ const removePresentation = display.onPresentation(value => {
     queueOpen.value = false;
     smallLyricsOpen.value = false;
   }
-  if (value.browsing && !wasBrowsing && player.value.provider === "connect" && !browseResult.value) openBrowsePage("home");
+  if (value.browsing && !wasBrowsing && !browseResult.value) openBrowsePage("home");
   if (!value.enabled) devicesOpen.value = false;
 });
 const removePlayer = display.onState(value => {
@@ -220,6 +167,15 @@ const removePlayer = display.onState(value => {
 });
 const removePlayback = playback.onState(value => {
   snapshot.value = value;
+});
+// Global back/forward shortcuts. Spotlight's screens do not keep a history yet: back closes overlays and panels.
+const removeNavigate = window.spotlight.onNavigate(direction => {
+  if (direction !== "back") return;
+  if (ambientOpen.value) ambientOpen.value = false;
+  else if (devicesOpen.value) devicesOpen.value = false;
+  else if (smallLyricsOpen.value) smallLyricsOpen.value = false;
+  else if (queueOpen.value) queueOpen.value = false;
+  else if (presentation.value.browsing) browseBack();
 });
 const removeWindow = window.spotlight.handleWindowEvents((_event, value) => {
   fullscreen.value = value.fullscreen;
@@ -233,11 +189,8 @@ onBeforeUnmount(() => {
   removePlayback();
   removeWindow();
   if (browseTimeout) clearTimeout(browseTimeout);
-  window.onfocus = null;
+  removeNavigate();
 });
-
-const keyboardFocus = ref<HTMLElement>(null);
-const keyboardFocusZero = ref<HTMLElement>(null);
 
 onMounted(() => {
   void display
@@ -258,31 +211,14 @@ onMounted(() => {
       if (value && !snapshot.value) snapshot.value = value;
     })
     .catch((): void => undefined);
-  window.onfocus = () => {
-    // Only the web layout has a player view to hand keyboard focus to (and only while it is in front).
-    if (!playerViewInFront.value) return;
-    if (document.activeElement != keyboardFocusZero.value) {
-      // This resets the focus of keyboard navigation
-      keyboardFocusZero.value.focus();
-      keyboardFocusZero.value.blur();
-    }
-    window.spotlight.switchFocus("player");
-  };
-
-  keyboardFocus.value.onfocus = () => {
-    if (playerViewInFront.value || (presentation.value.enabled && presentation.value.browsing && mode.value === "web")) window.spotlight.switchFocus("player");
-  };
-
   window.spotlight.requestWindowState();
 });
 </script>
 
 <template>
-  <div ref="keyboardFocusZero" tabindex="0"></div>
   <Suspense>
     <TitleBar
       is-main-window
-      :has-home-button="webDesktop"
       :has-open-in-browser-button="!presentation.enabled && !compact"
       has-settings-button
       has-minimize-button
@@ -377,38 +313,9 @@ onMounted(() => {
   <div v-else-if="compact" class="desktop-host" :class="{ fullscreen }">
     <PlayerBar compact :player="desktopPlayer" @command="desktopCommand" @expand="setCompact(false)" />
   </div>
-  <div v-else-if="mode === 'connect'" class="desktop-host" :class="{ fullscreen }">
+  <div v-else class="desktop-host" :class="{ fullscreen }">
     <ConnectHome ref="connectHome" :player="desktopPlayer" :state="snapshot" :status="memory.connectStatus" @command="desktopCommand" />
     <DevicePicker v-if="devicesOpen" @close="devicesOpen = false" />
-  </div>
-  <div v-else class="desktop-host web-shell" :class="{ fullscreen }">
-    <nav class="web-rail" aria-label="Spotlight">
-      <button :aria-current="webView === 'player' ? 'page' : undefined" aria-label="Web player" title="Web player" @click="openWebView('player')">
-        <span class="material-symbols-outlined" aria-hidden="true">play_circle</span><span class="rail-label">Player</span>
-      </button>
-      <button :aria-pressed="webView === 'player' && webLyrics" aria-label="Lyrics" title="Lyrics beside the player" @click="toggleWebLyrics">
-        <span class="material-symbols-outlined" aria-hidden="true">lyrics</span><span class="rail-label">Lyrics</span>
-      </button>
-      <button :aria-current="webView === 'stats' ? 'page' : undefined" aria-label="Your stats" title="Your listening stats" @click="openWebView('stats')">
-        <span class="material-symbols-outlined" aria-hidden="true">insights</span><span class="rail-label">Stats</span>
-      </button>
-      <span class="rail-push"></span>
-      <button aria-label="Sleep timer" title="Sleep timer" @click="palette?.openPalette('sleep')">
-        <span class="material-symbols-outlined" aria-hidden="true">bedtime</span>
-      </button>
-      <button aria-label="Ambient mode" title="Ambient mode" @click="ambientOpen = true">
-        <span class="material-symbols-outlined" aria-hidden="true">wb_twilight</span>
-      </button>
-    </nav>
-    <div class="web-main">
-      <div v-if="webView === 'stats'" class="web-stats">
-        <Stats />
-      </div>
-      <Suspense v-else>
-        <PlayerViewLoading />
-      </Suspense>
-    </div>
-    <LyricsPanel v-if="webView === 'player' && webLyrics" class="web-lyrics" closable @close="webLyrics = false" />
   </div>
   <AmbientMode
     v-if="ambientOpen"
@@ -420,14 +327,11 @@ onMounted(() => {
   <CommandPalette
     ref="palette"
     :player="presentation.enabled ? player : desktopPlayer"
-    :mode="mode"
     :small-display="presentation.enabled"
     :compact="compact"
     :host-actions="paletteActions"
     @host="onPaletteHost"
-    @open-change="paletteOpen = $event"
   />
-  <div ref="keyboardFocus" tabindex="32767"></div>
 </template>
 
 <style scoped>
@@ -439,74 +343,6 @@ onMounted(() => {
 .small-display-host.fullscreen,
 .desktop-host.fullscreen {
   height: 100%;
-}
-.web-shell {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) auto;
-  background: var(--bg);
-}
-.web-rail {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 10px 0;
-  background: var(--bg-sunken);
-  border-right: 1px solid var(--border);
-}
-.web-rail button {
-  width: 52px;
-  min-height: 48px;
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 2px;
-  border: 0;
-  border-radius: 12px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  cursor: pointer;
-}
-.web-rail button:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-.web-rail button[aria-current="page"],
-.web-rail button[aria-pressed="true"] {
-  background: var(--surface-strong);
-  color: var(--text);
-}
-.web-rail button[aria-current="page"] .material-symbols-outlined,
-.web-rail button[aria-pressed="true"] .material-symbols-outlined {
-  color: var(--accent);
-  font-variation-settings: "FILL" 1;
-}
-.web-rail .material-symbols-outlined {
-  font-size: 22px;
-}
-.rail-label {
-  font-size: 10.5px;
-  font-weight: 600;
-}
-.rail-push {
-  flex: 1;
-}
-.web-main {
-  position: relative;
-  min-width: 0;
-  min-height: 0;
-}
-.web-main :deep(.player-view-loading-container) {
-  height: 100%;
-}
-.web-stats {
-  height: 100%;
-  overflow: auto;
-}
-.web-lyrics {
-  width: 360px;
-  border-left: 1px solid var(--border);
 }
 .small-lyrics {
   height: 100%;

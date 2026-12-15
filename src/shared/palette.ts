@@ -4,7 +4,7 @@
 // Nothing here may depend on Electron, Node or the DOM.
 // OWNER: power-features.
 
-import { isSpotifyUri, RepeatMode, type BrowseResult, type MediaItem, type MediaItemKind, type PlaybackProviderId, type PlayerCommand } from "./playback";
+import { isSpotifyUri, RepeatMode, type BrowseResult, type MediaItem, type MediaItemKind, type PlayerCommand } from "./playback";
 
 // ---------------------------------------------------------------------------------------------
 // Sleep timer
@@ -140,7 +140,7 @@ export type PlaylistToolsResult<T> = { ok: true; value: T } | { ok: false; messa
 // ---------------------------------------------------------------------------------------------
 
 /** Commands the host window (Index.vue) performs; it lists the ones it supports in `hostActions`. */
-export type PaletteHostAction = "switchMode" | "openLyrics" | "openStats" | "openAmbient" | "openNowPlaying" | "openDevices" | "openQueue";
+export type PaletteHostAction = "openLyrics" | "openStats" | "openAmbient" | "openNowPlaying" | "openDevices" | "openQueue";
 
 export type PaletteAction =
   | { kind: "player"; command: PlayerCommand }
@@ -153,7 +153,6 @@ export type PaletteAction =
   | { kind: "sleepTimer"; request: SleepTimerRequest }
   | { kind: "cancelSleepTimer" }
   | { kind: "playUri"; uri: string }
-  | { kind: "searchWeb"; query: string }
   | { kind: "pickPlaylist" }
   | { kind: "addToPlaylist"; playlistUri: string; title: string };
 
@@ -174,7 +173,6 @@ export type PaletteEntry = {
 };
 
 export type PaletteContext = {
-  mode: PlaybackProviderId;
   ready: boolean;
   playing: boolean;
   liked: boolean;
@@ -329,12 +327,6 @@ export function buildPaletteCommands(context: PaletteContext): PaletteEntry[] {
   }
   const host = new Set(context.hostActions);
   const hostEntries: [PaletteHostAction, string, string, string[]][] = [
-    [
-      "switchMode",
-      context.mode === "connect" ? "Switch to built-in player" : "Switch to Connect mode",
-      "swap_horiz",
-      ["mode", "connect", "web", "player", "official"]
-    ],
     ["openAmbient", "Ambient mode", "wb_twilight", ["ambient", "screensaver", "clock", "fullscreen", "now playing"]],
     ["openNowPlaying", "Now Playing", "album", ["now playing", "current"]],
     ["openLyrics", "Lyrics", "lyrics", ["lyrics", "words", "sing"]],
@@ -559,12 +551,6 @@ export type PowerBridge = {
   playlists: {
     listWritable(): Promise<PlaylistToolsResult<MediaItem[]>>;
     addCurrent(playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>>;
-  };
-  palette: {
-    /** Main pushes "palette:open" when Ctrl/Cmd+K is pressed while the web player view has focus. */
-    onOpen(callback: () => void): () => void;
-    /** Hides the embedded player view while a full-window overlay (palette, ambient) is open. */
-    setOverlay(open: boolean): void;
   };
   appearance: {
     setTheme(themeId: number): void;
