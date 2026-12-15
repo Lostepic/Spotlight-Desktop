@@ -4,10 +4,10 @@
 
 ### New
 
-- **Synced lyrics** from LRCLIB: karaoke-style lyrics with word timing where available, tap a line to seek, plain-lyrics fallback, cached on this computer. In Connect mode under **Lyrics** in the sidebar, in the web player as a side panel (rail button **Lyrics**), and on Small Display as a full page. Can be turned off in **Settings → Lyrics & stats**.
-- **Your Stats ("Wrapped anytime")**: plays are recorded locally in both modes (a song counts after 30 s). Top artists, songs and albums by plays or minutes, On repeat, a listening calendar, hour and weekday charts, streaks, new discoveries, a separate "From Spotify" card, CSV/JSON export, and a shareable 1080×1350 Wrapped card.
+- **Synced lyrics** from LRCLIB: karaoke-style lyrics with word timing where available, tap a line to seek, plain-lyrics fallback, cached on this computer. In Connect mode under **Lyrics** in the sidebar, in the web player as a side panel (rail button **Lyrics**), and on Small Display as a full page. Opt-in: off until you choose **Turn on lyrics** in the lyrics view or in **Settings → Lyrics & stats**, since the song's title, artist, album and length are sent to lrclib.net. Requests identify only as `SpotlightDesktop/<version>`.
+- **Your Stats**: plays are recorded locally in both modes (a song counts after 30 s). Top artists, songs and albums by plays or minutes, On repeat, a listening calendar, hour and weekday charts, streaks, new discoveries, a separate "From Spotify" card, CSV/JSON export, and a shareable 1080×1350 recap card.
 - **Command palette** (Ctrl+K / ⌘K): fuzzy search over every playback and app command, typed shortcuts (`1:30`, `vol 40`, `sleep 20`), inline Spotify search in Connect mode, theme switching, switch playback mode, and **Add current song to playlist…**.
-- **Sleep timer** with a gentle fade-out (configurable 0–120 s), presets, any length, or end of the current song; works across mode switches.
+- **Sleep timer** with a gentle fade-out (configurable 0–120 s), presets, any length, or end of the current song; works across mode switches and puts the volume back when cancelled, when the mode is switched mid-fade, and when Spotlight quits mid-fade.
 - **Ambient mode**: full-window Now Playing with an artwork-coloured drifting background and a large clock; Small Display shows an idle clock after a configurable time without playback.
 - **Stream Deck plugin** (`streamdeck-plugin/`, see `docs/STREAM-DECK.md`): Play/Pause with artwork, Next/Previous, Like, Shuffle, Repeat, Volume, Mute, Now Playing and a Stream Deck + dial with a touch-strip layout, over the companion API v2.
 - Main window navigation: Connect mode sidebar (Now Playing, Lyrics, Up Next, Home, Search, Library, Your Stats); web mode rail to switch between the web player and Spotlight's own panels.
@@ -19,6 +19,12 @@
 ### Built-in web player
 
 - Reads Spotify's current web player markup (Now Playing widget v2), including the real track id, liked state, shuffle, repeat, exact progress and volume, buffering, and the device when the web player controls another device. Scrobbling, notifications and lyrics no longer depend on the track id arriving at the same moment as the title.
+
+### Fixes
+
+- Built-in web player: the player no longer covers the navigation rail after start-up or a window reload (the layout the window sent while loading was reset afterwards).
+- Lyrics cache: quitting before any lyrics were looked up no longer empties the cache file.
+- Listening history: a play written while Windows crashed no longer takes the next play down with it; month files too large to load are never rewritten.
 
 ### Connect
 

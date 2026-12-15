@@ -1,4 +1,4 @@
-// Local listening history ("Wrapped anytime"). Types and pure helpers shared by the main process
+// Local listening history ("Listening recap"). Types and pure helpers shared by the main process
 // (src/main/history) and the Stats view (src/renderer/components/Stats*.vue). Nothing here may
 // depend on Electron or Node.
 
@@ -251,8 +251,8 @@ export function createHistoryBridge(ipc: HistoryIpcRenderer) {
     /** Asks for confirmation in a native dialog first. */
     clear: () => ipc.invoke("history:clear") as Promise<boolean>,
     exportHistory: (format: HistoryExportFormat) => ipc.invoke("history:export", format) as Promise<boolean>,
-    /** PNG data URL from the Wrapped card canvas; main shows a save dialog. */
-    saveWrappedImage: (pngDataUrl: string) => ipc.invoke("history:saveWrapped", pngDataUrl) as Promise<boolean>,
+    /** PNG data URL from the recap card canvas; main shows a save dialog. */
+    saveRecapImage: (pngDataUrl: string) => ipc.invoke("history:saveRecap", pngDataUrl) as Promise<boolean>,
     onChanged: (callback: () => void) => {
       const listener = () => callback();
       ipc.on("history:changed", listener);

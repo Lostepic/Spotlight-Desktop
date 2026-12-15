@@ -2,8 +2,8 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import type { HistoryBridge, HistoryStats } from "~shared/history";
 
-// "Wrapped anytime" share card: drawn on a canvas (1080x1350) from the current stats and theme, then
-// saved as PNG through history:saveWrapped (main shows the save dialog and validates the PNG).
+// "Listening recap" share card: drawn on a canvas (1080x1350) from the current stats and theme, then
+// saved as PNG through history:saveRecap (main shows the save dialog and validates the PNG).
 
 const props = defineProps<{ stats: HistoryStats; rangeLabel: string }>();
 const emit = defineEmits<{ close: [] }>();
@@ -104,7 +104,7 @@ async function draw(): Promise<void> {
   context.textBaseline = "alphabetic";
   context.fillStyle = accent;
   context.font = `800 30px ${font}`;
-  context.fillText("WRAPPED ANYTIME", PAD, PAD + 20);
+  context.fillText("LISTENING RECAP", PAD, PAD + 20);
   context.fillStyle = "rgba(255, 255, 255, 0.72)";
   context.font = `500 30px ${font}`;
   context.fillText(props.rangeLabel, PAD, PAD + 64);
@@ -214,7 +214,7 @@ async function save(): Promise<void> {
   }
   status.value = "saving";
   try {
-    const saved = await history.saveWrappedImage(dataUrl);
+    const saved = await history.saveRecapImage(dataUrl);
     status.value = saved ? "saved" : "ready";
     message.value = saved ? "Saved." : "";
   } catch {
@@ -241,12 +241,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="backdrop" @click.self="emit('close')">
-    <section ref="dialog" class="wrapped" role="dialog" aria-modal="true" aria-labelledby="wrapped-title">
+    <section ref="dialog" class="recap" role="dialog" aria-modal="true" aria-labelledby="recap-title">
       <header>
-        <h2 id="wrapped-title">Your Wrapped card</h2>
+        <h2 id="recap-title">Your recap card</h2>
         <button class="icon" aria-label="Close" @click="emit('close')"><span class="material-symbols-outlined" aria-hidden="true">close</span></button>
       </header>
-      <canvas ref="canvas" :width="WIDTH" :height="HEIGHT" :aria-label="`Wrapped card for ${rangeLabel}`" role="img" />
+      <canvas ref="canvas" :width="WIDTH" :height="HEIGHT" :aria-label="`Recap card for ${rangeLabel}`" role="img" />
       <footer>
         <span class="status" role="status">{{ status === "drawing" ? "Drawing…" : status === "saving" ? "Saving…" : message }}</span>
         <button class="primary" :disabled="status === 'drawing' || status === 'saving'" @click="save">
@@ -268,7 +268,7 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(6px);
 }
 
-.wrapped {
+.recap {
   display: grid;
   gap: 12px;
   max-height: calc(100vh - 48px);

@@ -20,14 +20,14 @@ import { HistoryRecorder, type SnapshotSource } from "./recorder";
 import { fetchSpotifyTop, type SpotifyTopSource } from "./spotify-top";
 import { historyToCsv, HistoryStore } from "./store";
 
-// OWNER: history agent. Local listening history and "Wrapped anytime" stats.
+// OWNER: history agent. Local listening history and "Listening recap" stats.
 //
 //   history:getStats      invoke (range: HistoryRange) => HistoryStats | null     main, settings
 //   history:getSummary    invoke () => HistorySummary | null                       main, settings
 //   history:fromSpotify   invoke (range) => SpotifyTopSummary | null               main (Spotify's own top lists, cached 5 min)
 //   history:clear         invoke () => boolean   asks in a native dialog first     main, settings
 //   history:export        invoke ("csv" | "json") => boolean   native save dialog  main, settings
-//   history:saveWrapped   invoke (pngDataUrl) => boolean       native save dialog  main
+//   history:saveRecap   invoke (pngDataUrl) => boolean       native save dialog  main
 //   history:changed       push to the main and settings windows after plays are recorded or history is cleared
 //
 // Setting: history.enabled (default true). Files: <userData>/history/plays-YYYY-MM.jsonl.
@@ -126,7 +126,7 @@ export class HistoryService {
   }
 }
 
-/** Decodes and checks a PNG data URL from the Wrapped card canvas. */
+/** Decodes and checks a PNG data URL from the recap card canvas. */
 export function decodePngDataUrl(value: unknown): Buffer | null {
   if (typeof value !== "string" || value.length > MAX_PNG_BYTES * 1.4) return null;
   const match = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
@@ -232,14 +232,14 @@ export function registerHistoryIpc(context: AppContext): HistoryService {
     }
   });
 
-  ipcMain.handle("history:saveWrapped", async (event, dataUrl: unknown) => {
+  ipcMain.handle("history:saveRecap", async (event, dataUrl: unknown) => {
     if (!context.senderIs(event, "main")) return false;
     const bytes = decodePngDataUrl(dataUrl);
     if (!bytes) return false;
     const parent = parentOf(event);
     const options: Electron.SaveDialogOptions = {
-      title: "Save your Wrapped card",
-      defaultPath: path.join(app.getPath("pictures"), `spotlight-wrapped-${dayKey(Date.now())}.png`),
+      title: "Save your recap card",
+      defaultPath: path.join(app.getPath("pictures"), `spotlight-recap-${dayKey(Date.now())}.png`),
       filters: [{ name: "PNG image", extensions: ["png"] }]
     };
     const result = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options);
@@ -248,7 +248,7 @@ export function registerHistoryIpc(context: AppContext): HistoryService {
       await fsp.writeFile(result.filePath, bytes);
       return true;
     } catch (error) {
-      log.warn("History: could not save the Wrapped card", error);
+      log.warn("History: could not save the recap card", error);
       return false;
     }
   });

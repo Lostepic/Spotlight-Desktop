@@ -13,9 +13,9 @@ import {
 import StatsBarChart from "./StatsBarChart.vue";
 import StatsHeatmap from "./StatsHeatmap.vue";
 import StatsTopList from "./StatsTopList.vue";
-import StatsWrappedCard from "./StatsWrappedCard.vue";
+import StatsRecapCard from "./StatsRecapCard.vue";
 
-// "Wrapped anytime": listening stats from the local history (src/main/history), plus Spotify's own
+// "Listening recap": listening stats from the local history (src/main/history), plus Spotify's own
 // top lists in a separate, clearly labelled section. Aggregation runs in the main process.
 
 const history = (window.spotlight as unknown as { history?: HistoryBridge }).history;
@@ -31,7 +31,7 @@ const error = ref("");
 const trackMetric = ref<"plays" | "minutes">("plays");
 const artistMetric = ref<"plays" | "minutes">("plays");
 const albumMetric = ref<"plays" | "minutes">("plays");
-const wrappedOpen = ref(false);
+const recapOpen = ref(false);
 const notice = ref("");
 let generation = 0;
 let unsubscribe: (() => void) | null = null;
@@ -152,7 +152,7 @@ onBeforeUnmount(() => unsubscribe?.());
   <div class="stats">
     <header class="hero">
       <div class="headline">
-        <p class="eyebrow">Wrapped anytime</p>
+        <p class="eyebrow">Listening recap</p>
         <h1>Your listening</h1>
         <p class="sub">
           <template v-if="since">Recorded on this computer since {{ since }}.</template>
@@ -177,8 +177,8 @@ onBeforeUnmount(() => unsubscribe?.());
             <option v-for="year in years" :key="year" :value="`year-${year}`">{{ year }}</option>
           </select>
         </div>
-        <button class="primary" :disabled="!hasPlays" @click="wrappedOpen = true">
-          <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>Wrapped card
+        <button class="primary" :disabled="!hasPlays" @click="recapOpen = true">
+          <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>Recap card
         </button>
       </div>
     </header>
@@ -342,7 +342,7 @@ onBeforeUnmount(() => unsubscribe?.());
       </footer>
     </template>
 
-    <StatsWrappedCard v-if="wrappedOpen && stats" :stats="stats" :range-label="rangeLabel" @close="wrappedOpen = false" />
+    <StatsRecapCard v-if="recapOpen && stats" :stats="stats" :range-label="rangeLabel" @close="recapOpen = false" />
   </div>
 </template>
 

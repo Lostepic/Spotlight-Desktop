@@ -1,4 +1,4 @@
-// Listening history ("Wrapped anytime"): recording rule, storage (JSON Lines, compaction, cap),
+// Listening history ("Listening recap"): recording rule, storage (JSON Lines, compaction, cap),
 // aggregation over synthetic history, CSV export, "From Spotify" mapping. Node only, no build.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
@@ -365,6 +365,27 @@ test("store: append, reload, compaction, cap, clear, CSV", async () => {
     const afterQuit = new HistoryStore(dir, quietLog);
     await afterQuit.ready();
     assert.equal(afterQuit.all().at(-1).title, "Song 9");
+
+    // A write cut off by a crash leaves a partial line: the next plays start on a new line.
+    const latest = path.join(dir, monthFileName(base + 5 * DAY));
+    const afterCrash = new HistoryStore(dir, quietLog);
+    await afterCrash.ready();
+    await fs.appendFile(latest, '{"playedAt":17');
+    await afterCrash.append(entry(10, base + 5 * DAY + 60_000));
+    await fs.appendFile(latest, '{"playedAt":18');
+    const torn = new HistoryStore(dir, quietLog);
+    torn.appendSync(entry(11, base + 5 * DAY + 120_000));
+    await torn.ready();
+    const reread = new HistoryStore(dir, quietLog);
+    await reread.ready();
+    deepEqual(
+      reread
+        .all()
+        .slice(-3)
+        .map(e => e.title),
+      ["Song 9", "Song 10", "Song 11"],
+      "plays after a torn line survive"
+    );
 
     let changes = 0;
     afterQuit.onChange(() => changes++);

@@ -22,7 +22,7 @@ export function settingsSnapshot({
     playback,
     shortcuts,
     // Feature sections added in 0.2.0. Older stores (and tests) may not have them yet.
-    lyrics: { enabled: lyrics?.enabled !== false },
+    lyrics: { enabled: lyrics?.enabled === true },
     history: { enabled: history?.enabled !== false },
     sleepTimer: { fadeSeconds: typeof sleepTimer?.fadeSeconds === "number" ? sleepTimer.fadeSeconds : 30 },
     ambient: { idleMinutes: typeof ambient?.idleMinutes === "number" ? ambient.idleMinutes : 10 },

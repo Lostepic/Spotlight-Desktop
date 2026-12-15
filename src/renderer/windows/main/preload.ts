@@ -35,6 +35,7 @@ const api = {
   lyrics: {
     get: (): Promise<LyricsState | null> => ipcRenderer.invoke("lyrics:get"),
     refresh: () => ipcRenderer.send("lyrics:refresh"),
+    enable: () => ipcRenderer.send("lyrics:enable"),
     onUpdate: (callback: (value: LyricsState) => void) => subscribe("lyrics:update", callback)
   },
   /** Local listening history and stats (src/main/history). */

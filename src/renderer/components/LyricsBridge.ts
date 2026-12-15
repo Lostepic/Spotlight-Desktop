@@ -26,6 +26,14 @@ export function refreshLyrics(): void {
   bridge().lyrics?.refresh();
 }
 
+export function canEnableLyrics(): boolean {
+  return typeof bridge().lyrics?.enable === "function";
+}
+
+export function enableLyrics(): void {
+  bridge().lyrics?.enable?.();
+}
+
 export function seekTo(positionMs: number): void {
   if (Number.isFinite(positionMs) && positionMs >= 0) bridge().playback?.execute({ type: "seekTo", positionMs: Math.floor(positionMs) });
 }

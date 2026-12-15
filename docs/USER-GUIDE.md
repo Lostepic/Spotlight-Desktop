@@ -88,6 +88,16 @@ The button with the desktop icon returns to the normal layout.
 
 Paired companions are listed in the same section; the remove button next to one disconnects it immediately. Developers: see [COMPANION-API.md](COMPANION-API.md).
 
+### Stream Deck plugin
+
+Spotlight has its own Stream Deck plugin (Stream Deck 7.1 or later), with Play/Pause showing the album art, Next, Previous, Like, Shuffle, Repeat, Volume, Mute, Now Playing and a Stream Deck + dial.
+
+1. Install it: double-click `cloud.aaran.spotlight.streamDeckPlugin`. There is no published build yet; build it from the source with Node.js 24 (`cd streamdeck-plugin`, `npm install`, `npm run pack`) and the file appears in `streamdeck-plugin/dist`.
+2. In Spotlight, turn on **Companion and plugin server** and **Pair a Stream Deck or companion** (steps 1 and 2 above).
+3. Drag any Spotlight action onto a key and press **Pair** in its settings panel. Approve the request in Spotlight after checking the four-digit code. You pair once for all keys.
+
+Keys show "Not paired", "Offline" or "Pair again" when they cannot reach Spotlight. Details: [STREAM-DECK.md](STREAM-DECK.md).
+
 ## Other integrations
 
 All under **Settings → Integrations**. Details are in [INTEGRATIONS.md](INTEGRATIONS.md).
@@ -102,12 +112,12 @@ Tokens, secrets and sign-ins are stored with your operating system's secure stor
 
 ## Lyrics, stats and power features
 
-- **Lyrics**: synced lyrics come from [LRCLIB](https://lrclib.net). In Connect mode choose **Lyrics** in the sidebar; with the built-in web player use the **Lyrics** button in the left rail to open them beside the player; on Small Display tap the lyrics button in the header. Tap a line to jump there. Spotlight sends the song title, artist, album and length to lrclib.net; turn this off in **Settings → Lyrics & stats**.
-- **Your Stats**: Spotlight records plays on this computer (a song counts after 30 seconds) and shows your top artists, songs and albums, a listening calendar, streaks and more. Open **Your Stats** in the Connect sidebar or **Stats** in the web player rail. Save a Wrapped card as a PNG, export your history as CSV or JSON, or clear it in **Settings → Lyrics & stats**.
+- **Lyrics**: synced lyrics come from [LRCLIB](https://lrclib.net). In Connect mode choose **Lyrics** in the sidebar; with the built-in web player use the **Lyrics** button in the left rail to open them beside the player; on Small Display tap the lyrics button in the header. Lyrics are off until you turn them on: the first time, the lyrics view explains what is sent and offers **Turn on lyrics** (or use **Settings → Lyrics & stats**). Spotlight then sends the song title, artist, album and length to lrclib.net, and nothing else; results are cached on this computer. Tap a line to jump there, use **Back to now** after scrolling, and change the text size on Small Display.
+- **Your Stats**: Spotlight records plays on this computer (a song counts after 30 seconds) and shows your top artists, songs and albums, a listening calendar, streaks and more. Open **Your Stats** in the Connect sidebar or **Stats** in the web player rail. Pick a range (7 days, 4 weeks, 6 months, a calendar year or all time), sort by plays or minutes, and choose **Recap card** to save a shareable 1080 × 1350 PNG of your top artists and songs. Export your history as CSV or JSON, turn recording off, or clear it in **Settings → Lyrics & stats**. History never leaves this computer. In Connect mode, **From Spotify** also shows Spotify's own top artists and songs.
 - **Command palette**: press **Ctrl+K** (⌘K on macOS) anywhere in the main window. Type a command (play, like, shuffle, theme…), a time such as `1:30` to seek, `vol 40` for volume, or `sleep 20` for a sleep timer. In Connect mode it also searches Spotify. **Add to playlist…** needs the Connect sign-in; if you signed in before 0.2.0, sign in again so Spotlight may edit your playlists.
-- **Sleep timer**: from the moon button in the player bar or Small Display, the web player rail, or the palette. The volume fades out over the last 30 seconds (change it in Settings) and playback pauses.
+- **Sleep timer**: from the moon button in the player bar or Small Display, the web player rail, or the palette. Choose a preset, any number of minutes, or **End of this song**. The volume fades out over the last 30 seconds (0 to 120 in **Settings → Lyrics & stats**), playback pauses, and the volume goes back to where it was. Cancelling, switching playback mode or quitting Spotlight during the fade also puts the volume back.
 - **Ambient mode**: the sunrise button in the title bar shows a full-window clock and Now Playing. Small Display shows a clock after 10 minutes without playback (change or turn it off in Settings).
-- **Stream Deck**: see [STREAM-DECK.md](STREAM-DECK.md) for the Spotlight Stream Deck plugin.
+- **Stream Deck**: see [Stream Deck plugin](#stream-deck-plugin) below.
 
 ## Discord
 

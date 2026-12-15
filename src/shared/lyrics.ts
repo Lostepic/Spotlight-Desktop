@@ -249,5 +249,7 @@ export function linesToPlain(lines: readonly LyricLine[]): string {
 export type LyricsBridge = {
   get(): Promise<LyricsState | null>;
   refresh(): void;
+  /** Turns lyrics on (setting lyrics.enabled) after the user agreed in the lyrics view. */
+  enable?(): void;
   onUpdate(callback: (value: LyricsState) => void): () => void;
 };

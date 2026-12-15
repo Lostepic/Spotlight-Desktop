@@ -17,12 +17,12 @@ export { LyricsService, trackToLyricsTrack } from "./service";
 //
 //   lyrics:get      invoke  () => LyricsState     main window; state for the current track
 //   lyrics:refresh  send    ()                    main window; forget the cached result and look up again
+//   lyrics:enable   send    ()                    main window; the user turned lyrics on from the lyrics view
 //   lyrics:update   push    (state: LyricsState)  to the main window whenever the state changes
 //
-// Setting: lyrics.enabled (boolean, default true). When false no request is sent to LRCLIB.
+// Setting: lyrics.enabled (boolean, default false: opt-in, since the song's title, artist, album and
+// length go to lrclib.net). When false no request is sent to LRCLIB.
 // Seeking from a tapped line uses the existing playback:execute {type: "seekTo"} channel.
-
-const REPOSITORY_URL = "https://git.aaran.cloud/aaran/Spotlight-Desktop";
 
 let service: LyricsService | null = null;
 
@@ -33,11 +33,12 @@ type LooseStore = {
 
 export function lyricsEnabled(context: Pick<AppContext, "store">): boolean {
   const value = (context.store as unknown as LooseStore).get("lyrics.enabled");
-  return typeof value === "boolean" ? value : true;
+  return value === true;
 }
 
+/** LRCLIB asks clients to identify themselves; only the app name and version, nothing about the user. */
 export function lyricsUserAgent(version: string): string {
-  return `SpotlightDesktop/${version} (+${REPOSITORY_URL})`;
+  return `SpotlightDesktop/${version}`;
 }
 
 export function getLyricsService(): LyricsService | null {
@@ -71,6 +72,11 @@ export function registerLyricsIpc(context: AppContext): LyricsService {
   ipcMain.on("lyrics:refresh", event => {
     if (!context.senderIs(event, "main")) return;
     void lyrics.refresh();
+  });
+
+  ipcMain.on("lyrics:enable", event => {
+    if (!context.senderIs(event, "main")) return;
+    context.store.set("lyrics.enabled", true);
   });
 
   (context.store as unknown as LooseStore).onDidChange?.("lyrics.enabled", () => lyrics.settingsChanged());

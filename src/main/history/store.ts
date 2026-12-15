@@ -1,5 +1,5 @@
 import fs from "fs";
-import fsp from "fs/promises";
+import fsp, { type FileHandle } from "fs/promises";
 import path from "path";
 import { trackKey, type HistoryEntry } from "../../shared/history";
 
@@ -108,6 +108,12 @@ export class HistoryStore {
   private queue: Promise<unknown> = Promise.resolve();
   private loaded: Promise<void>;
   private changeListeners = new Set<() => void>();
+  /** Month files too large to load. Never rewritten or deleted here, so their plays are kept on disk. */
+  private skipped = new Set<string>();
+  /** Plays kept outside their month file because that file is in `skipped` (id → file). */
+  private storedIn = new Map<string, string>();
+  /** Files known to end with a newline (checked once before the first append of the session). */
+  private terminated = new Set<string>();
   /** Increments on every change, for caches. */
   public version = 0;
 
@@ -141,7 +147,10 @@ export class HistoryStore {
       const id = entryId(parsed);
       if (this.ids.has(id)) return;
       await fsp.mkdir(this.directory, { recursive: true });
-      await fsp.appendFile(path.join(this.directory, monthFileName(parsed.playedAt)), JSON.stringify(parsed) + "\n", "utf8");
+      const file = monthFileName(parsed.playedAt);
+      const prefix = this.terminated.has(file) ? "" : await this.missingNewline(file);
+      await fsp.appendFile(path.join(this.directory, file), prefix + JSON.stringify(parsed) + "\n", "utf8");
+      this.terminated.add(file);
       this.insert(parsed, id);
       if (this.entries.length > this.maxEntries) await this.enforceCap();
       this.changed();
@@ -154,11 +163,55 @@ export class HistoryStore {
     if (!parsed || this.ids.has(entryId(parsed))) return;
     try {
       fs.mkdirSync(this.directory, { recursive: true });
-      fs.appendFileSync(path.join(this.directory, monthFileName(parsed.playedAt)), JSON.stringify(parsed) + "\n", "utf8");
+      const file = monthFileName(parsed.playedAt);
+      const prefix = this.terminated.has(file) ? "" : this.missingNewlineSync(file);
+      fs.appendFileSync(path.join(this.directory, file), prefix + JSON.stringify(parsed) + "\n", "utf8");
+      this.terminated.add(file);
       this.insert(parsed, entryId(parsed));
     } catch (error) {
       this.logger.warn("History: could not save the last play", error);
     }
+  }
+
+  /**
+   * "\n" when the file's last write was cut off (crash or power loss mid-append), so the next play
+   * starts on its own line instead of joining the partial one and being lost with it on load.
+   */
+  private async missingNewline(file: string): Promise<string> {
+    let handle: FileHandle | undefined;
+    try {
+      handle = await fsp.open(path.join(this.directory, file), "r");
+      const { size } = await handle.stat();
+      if (size === 0) return "";
+      const last = Buffer.alloc(1);
+      await handle.read(last, 0, 1, size - 1);
+      return last[0] === 0x0a ? "" : "\n";
+    } catch {
+      return "";
+    } finally {
+      await handle?.close();
+    }
+  }
+
+  private missingNewlineSync(file: string): string {
+    let descriptor: number | undefined;
+    try {
+      descriptor = fs.openSync(path.join(this.directory, file), "r");
+      const { size } = fs.fstatSync(descriptor);
+      if (size === 0) return "";
+      const last = Buffer.alloc(1);
+      fs.readSync(descriptor, last, 0, 1, size - 1);
+      return last[0] === 0x0a ? "" : "\n";
+    } catch {
+      return "";
+    } finally {
+      if (descriptor !== undefined) fs.closeSync(descriptor);
+    }
+  }
+
+  /** The file a play is stored in. */
+  private fileFor(entry: HistoryEntry): string {
+    return this.storedIn.get(entryId(entry)) ?? monthFileName(entry.playedAt);
   }
 
   public clear(): Promise<void> {
@@ -166,6 +219,9 @@ export class HistoryStore {
       for (const file of await this.files()) await fsp.rm(path.join(this.directory, file), { force: true });
       this.entries = [];
       this.ids.clear();
+      this.storedIn.clear();
+      this.skipped.clear();
+      this.terminated.clear();
       this.changed();
     });
   }
@@ -231,13 +287,23 @@ export class HistoryStore {
     const seen = new Set<string>();
     /** Files to rewrite: invalid, duplicate, misplaced or unordered lines, or receiving misplaced plays. */
     const dirty = new Set<string>();
+    const skipped = new Set<string>();
+    const storedIn = new Map<string, string>();
     const files = await this.files();
+    for (const file of files) {
+      try {
+        if ((await fsp.stat(path.join(this.directory, file))).size > MAX_FILE_BYTES) skipped.add(file);
+      } catch {
+        // Read below reports it.
+      }
+    }
     for (const file of files) {
       const full = path.join(this.directory, file);
       let content: string;
       try {
         const stat = await fsp.stat(full);
-        if (stat.size > MAX_FILE_BYTES) {
+        if (skipped.has(file) || stat.size > MAX_FILE_BYTES) {
+          skipped.add(file);
           this.logger.warn(`History: skipping ${file}, larger than ${MAX_FILE_BYTES} bytes`);
           continue;
         }
@@ -265,7 +331,10 @@ export class HistoryStore {
           continue;
         }
         const home = monthFileName(entry.playedAt);
-        if (home !== file) {
+        if (home !== file && skipped.has(home)) {
+          // Its month file is too large to load (and must not be rewritten): leave the play where it is.
+          storedIn.set(id, file);
+        } else if (home !== file) {
           // Clock or time zone change: move it to the right month file.
           dirty.add(file);
           dirty.add(home);
@@ -279,10 +348,13 @@ export class HistoryStore {
     loaded.sort((a, b) => a.playedAt - b.playedAt);
     this.entries = loaded;
     this.ids = seen;
+    this.skipped = skipped;
+    this.storedIn = storedIn;
+    for (const file of skipped) dirty.delete(file);
     if (dirty.size) {
       const byFile = new Map<string, HistoryEntry[]>();
       for (const entry of loaded) {
-        const file = monthFileName(entry.playedAt);
+        const file = this.fileFor(entry);
         if (!dirty.has(file)) continue;
         const list = byFile.get(file);
         if (list) list.push(entry);
@@ -305,9 +377,11 @@ export class HistoryStore {
     if (excess <= 0) return;
     const dropped = this.entries.splice(0, excess);
     for (const entry of dropped) this.ids.delete(entryId(entry));
-    const touched = new Set(dropped.map(entry => monthFileName(entry.playedAt)));
+    const touched = new Set(dropped.map(entry => this.fileFor(entry)));
+    for (const entry of dropped) this.storedIn.delete(entryId(entry));
     for (const file of touched) {
-      const remaining = this.entries.filter(entry => monthFileName(entry.playedAt) === file);
+      if (this.skipped.has(file)) continue;
+      const remaining = this.entries.filter(entry => this.fileFor(entry) === file);
       if (remaining.length) await this.rewriteFile(file, remaining);
       else await fsp.rm(path.join(this.directory, file), { force: true });
     }

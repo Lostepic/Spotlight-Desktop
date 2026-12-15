@@ -66,6 +66,9 @@ export class LyricsCache {
   private loading: Promise<void> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private saving: Promise<void> = Promise.resolve();
+  /** Changed since the last write. A cache that was never changed is never written, so a quit
+   *  before (or during) the lazy load cannot overwrite the file with an empty list. */
+  private dirty = false;
   private readonly maxBytes: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
@@ -156,6 +159,7 @@ export class LyricsCache {
   }
 
   private scheduleSave(): void {
+    this.dirty = true;
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -171,6 +175,10 @@ export class LyricsCache {
       this.saveTimer = null;
     }
     this.saving = this.saving.then(async () => {
+      if (!this.dirty) return;
+      // Writes always include what is on disk: changes only happen after load(), but wait for it anyway.
+      await this.load();
+      this.dirty = false;
       const data = JSON.stringify({
         version: FILE_VERSION,
         entries: [...this.entries.entries()].map(([key, { value, storedAt, expiresAt }]) => [key, { value, storedAt, expiresAt }])
@@ -181,6 +189,7 @@ export class LyricsCache {
         await this.options.fs.writeFile(temp, data, "utf8");
         await this.options.fs.rename(temp, this.options.file);
       } catch (error) {
+        this.dirty = true;
         this.options.log?.("Lyrics cache could not be written", error);
       }
     });

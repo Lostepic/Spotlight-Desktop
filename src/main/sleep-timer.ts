@@ -33,6 +33,7 @@ export type SleepTimerDeps = {
   setInterval?: (callback: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
   setTimeout?: (callback: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
 };
 
 export const SLEEP_TIMER_TICK_MS = 500;
@@ -44,6 +45,7 @@ export const END_OF_TRACK_MARGIN_MS = 600;
 export const RESTORE_DELAY_MS = 1500;
 
 type Fade = { provider: PlaybackProviderId; originalVolume: number; lastSent: number | null; lastSentAt: number };
+type PendingRestore = { provider: PlaybackProviderId; volume: number; handle: unknown };
 
 export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
   private request: SleepTimerRequest | null = null;
@@ -51,6 +53,8 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
   private trackUri: string | null = null;
   private trackProvider: PlaybackProviderId | null = null;
   private fade: Fade | null = null;
+  /** The volume restore scheduled RESTORE_DELAY_MS after the pause. */
+  private pendingRestore: PendingRestore | null = null;
   private timer: unknown = null;
   private finishing = false;
   private current: SleepTimerStatus = INACTIVE_SLEEP_TIMER;
@@ -73,6 +77,7 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
     if (request.kind === "endOfTrack" && !state.track?.uri) return false;
     // Replacing a running timer first restores a fade in progress.
     this.stop(true);
+    this.cancelPendingRestore();
     this.request = request;
     this.finishing = false;
     if (request.kind === "minutes") {
@@ -99,7 +104,37 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
 
   public dispose(): void {
     this.stop(true);
+    this.cancelPendingRestore();
     this.removeAllListeners();
+  }
+
+  /**
+   * Hands back a volume this timer lowered on `provider`, before that provider stops (mode switch)
+   * or the application quits. Runs the restore through `execute` (the provider itself, since it is
+   * no longer, or soon not, the active one) and returns its promise so the caller can wait for it.
+   * A fade in progress restarts on the next provider; a pending post-pause restore runs now.
+   * Returns null when nothing needs restoring.
+   */
+  public releaseProvider(provider: PlaybackProviderId, execute: (command: PlayerCommand) => Promise<void>): Promise<void> | null {
+    let volume: number | null = null;
+    if (this.fade && this.fade.provider === provider) {
+      if (this.fade.lastSent !== null && this.fade.lastSent !== this.fade.originalVolume) volume = this.fade.originalVolume;
+      this.fade = null;
+      this.publish();
+    }
+    if (this.pendingRestore && this.pendingRestore.provider === provider) {
+      volume ??= this.pendingRestore.volume;
+      this.cancelPendingRestore();
+    }
+    if (volume === null) return null;
+    const command: PlayerCommand = { type: "setVolume", volume };
+    return execute(command).catch((error: unknown) => log.warn("Sleep timer could not restore the volume", error instanceof Error ? error.message : error));
+  }
+
+  private cancelPendingRestore(): void {
+    if (!this.pendingRestore) return;
+    (this.deps.clearTimeout ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.pendingRestore.handle);
+    this.pendingRestore = null;
   }
 
   private stop(restore: boolean): void {
@@ -170,7 +205,8 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
     const fadeMs = normalizeFadeSeconds(this.deps.fadeSeconds()) * 1000;
     if (!playing || remaining > fadeMs) return;
     if (!this.fade || this.fade.provider !== state.provider) {
-      // Start the fade, or restart it from the new provider's own volume after a mode switch.
+      // Start the fade, or restart it from the new provider's own volume after a mode switch
+      // (the PlaybackManager hook in registerSleepTimerIpc has already restored the old provider).
       this.fade = { provider: state.provider, originalVolume: Math.round(state.volume), lastSent: null, lastSentAt: 0 };
       this.publish();
     }
@@ -190,11 +226,14 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
     if (playing) this.send({ type: "pause" });
     this.stop(false);
     if (fade && fade.lastSent !== null && fade.provider === provider) {
+      this.cancelPendingRestore();
       const restore = () => {
-        // Only restore on the provider that faded; a mode switch in the meantime starts fresh.
+        this.pendingRestore = null;
+        // Only restore on the provider that faded; a mode switch in the meantime restores through releaseProvider().
         if (this.deps.getState().provider === provider) this.send({ type: "setVolume", volume: fade.originalVolume });
       };
-      (this.deps.setTimeout ?? ((callback: () => void, ms: number) => setTimeout(callback, ms)))(restore, RESTORE_DELAY_MS);
+      const handle = (this.deps.setTimeout ?? ((callback: () => void, ms: number) => setTimeout(callback, ms)))(restore, RESTORE_DELAY_MS);
+      this.pendingRestore = { provider, volume: fade.originalVolume, handle };
     }
     this.finishing = false;
     log.info("Sleep timer finished");
@@ -226,6 +265,7 @@ export class SleepTimer extends EventEmitter<{ status: [SleepTimerStatus] }> {
 }
 
 let instance: SleepTimer | null = null;
+let removeStopHook: (() => void) | null = null;
 
 /** Reads sleepTimer.fadeSeconds without requiring the key in StoreSchema yet. */
 function fadeSetting(store: unknown): number {
@@ -249,6 +289,9 @@ export function registerSleepTimerIpc(context: AppContext): SleepTimer {
     fadeSeconds: () => fadeSetting(context.store)
   });
   instance = timer;
+  // Put the volume back on a provider before it stops (mode switch) so it is not left faded.
+  removeStopHook?.();
+  removeStopHook = context.playback.beforeProviderStop(provider => timer.releaseProvider(provider.id, command => provider.execute(command)));
 
   ipcMain.on("sleepTimer:start", (event, input: unknown) => {
     if (!context.senderIs(event, "main")) return;

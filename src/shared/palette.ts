@@ -338,7 +338,7 @@ export function buildPaletteCommands(context: PaletteContext): PaletteEntry[] {
     ["openAmbient", "Ambient mode", "wb_twilight", ["ambient", "screensaver", "clock", "fullscreen", "now playing"]],
     ["openNowPlaying", "Now Playing", "album", ["now playing", "current"]],
     ["openLyrics", "Lyrics", "lyrics", ["lyrics", "words", "sing"]],
-    ["openStats", "Listening stats", "insights", ["stats", "top", "history", "wrapped"]],
+    ["openStats", "Listening stats", "insights", ["stats", "top", "history", "recap"]],
     ["openQueue", "Up next", "queue_music", ["queue", "next"]],
     ["openDevices", "Choose device", "devices", ["device", "speaker", "output", "connect"]]
   ];

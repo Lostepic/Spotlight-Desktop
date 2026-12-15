@@ -385,6 +385,46 @@ async function load(relative, extraRequire = {}) {
   await flush();
   same(sent.at(-1), { type: "setVolume", volume: 50 }, "restores the provider that faded");
 
+  // The PlaybackManager stop hook hands the faded volume back to the provider that is stopping.
+  sent.length = 0;
+  snapshot = makeSnapshot({ provider: "web", volume: 70 });
+  const releaseTimer = makeTimer(30);
+  releaseTimer.start({ kind: "minutes", minutes: 1 });
+  advance(45_000, releaseTimer);
+  await flush();
+  assert.ok(snapshot.volume < 70, "fading");
+  const released = [];
+  assert.equal(
+    releaseTimer.releaseProvider("connect", async command => released.push(command)),
+    null,
+    "other provider: nothing to restore"
+  );
+  await releaseTimer.releaseProvider("web", async command => released.push(command));
+  same(released, [{ type: "setVolume", volume: 70 }], "old provider restored before it stops");
+  assert.equal(releaseTimer.status.fading, false);
+  assert.equal(releaseTimer.status.active, true, "the timer keeps running");
+  assert.equal(
+    releaseTimer.releaseProvider("web", async command => released.push(command)),
+    null,
+    "only once"
+  );
+  releaseTimer.cancel();
+
+  // Quitting inside the restore delay runs the pending restore right away.
+  sent.length = 0;
+  timeouts.length = 0;
+  snapshot = makeSnapshot({ provider: "connect", volume: 60 });
+  const quitTimer = makeTimer(10);
+  quitTimer.start({ kind: "minutes", minutes: 1 });
+  advance(61_000, quitTimer);
+  await flush();
+  assert.equal(sent.filter(command => command.type === "pause").length, 1);
+  assert.equal(timeouts.length, 1, "restore scheduled");
+  const onQuit = [];
+  await quitTimer.releaseProvider("connect", async command => onQuit.push(command));
+  same(onQuit, [{ type: "setVolume", volume: 60 }]);
+  timeouts.length = 0;
+
   // User pauses during the fade: finish quietly and restore.
   sent.length = 0;
   snapshot = makeSnapshot({ volume: 40 });
@@ -461,7 +501,7 @@ async function load(relative, extraRequire = {}) {
   const pushes = [];
   const ipcContext = {
     store: { get: key => (key === "sleepTimer.fadeSeconds" ? 20 : undefined) },
-    playback: { execute: async command => executed.push(command) },
+    playback: { execute: async command => executed.push(command), beforeProviderStop: () => () => undefined },
     senderIs: (event, kind) => event.kind === kind,
     getMainWindow: () => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: (channel, value) => pushes.push([channel, value]) } })
   };

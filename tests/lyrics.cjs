@@ -259,6 +259,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     const reloaded = make();
     assert.equal((await reloaded.get("d")).plain, "d");
     assert.equal(await reloaded.get("b"), null);
+    // A cache that was never read or changed does not overwrite the file on quit.
+    const before = memory.files.get("/data/lyrics-cache.json");
+    await make().flush();
+    assert.equal(memory.files.get("/data/lyrics-cache.json"), before, "untouched cache keeps the file");
     // Negative entries expire.
     await reloaded.set("missing", { kind: "notFound" });
     assert.deepEqual(await reloaded.get("missing"), { kind: "notFound" });

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { activeLineIndex, activeWordCount, LYRICS_ATTRIBUTION, plainLyricsLines, type LyricLine } from "~shared/lyrics";
-import { refreshLyrics, seekTo, useLyricsState, usePlaybackClock } from "./LyricsBridge";
+import { canEnableLyrics, enableLyrics, refreshLyrics, seekTo, useLyricsState, usePlaybackClock } from "./LyricsBridge";
 
 // Karaoke lyrics: the current line is large and lit, the view follows playback smoothly using the
 // interpolated clock, tapping a line seeks there. Used by LyricsPanel (main window) and
@@ -166,7 +166,11 @@ function distance(index: number): number {
       </template>
       <template v-else-if="lyrics.status === 'disabled'">
         <span class="material-symbols-outlined big" aria-hidden="true">lyrics</span>
-        <p>Lyrics are turned off. Turn them on in Settings.</p>
+        <template v-if="canEnableLyrics()">
+          <p>Show synced lyrics from LRCLIB? The song's title, artist, album and length are sent to lrclib.net to find them.</p>
+          <button class="retry" @click="enableLyrics()">Turn on lyrics</button>
+        </template>
+        <p v-else>Lyrics are turned off. Turn them on in Settings.</p>
       </template>
       <template v-else-if="lyrics.status === 'idle'">
         <span class="material-symbols-outlined big" aria-hidden="true">lyrics</span>

@@ -172,7 +172,7 @@ const localTelemetryEnabled = ref<boolean>(integrations.localTelemetryEnabled ??
 const plugins = ref<Array<{ id: string; name: string; permissions: string[] }>>([]);
 const pluginPermissionGrants = ref<Record<string, string[]>>(integrations.pluginPermissionGrants ?? {});
 
-const lyricsEnabled = ref<boolean>(lyricsSettings?.enabled !== false);
+const lyricsEnabled = ref<boolean>(lyricsSettings?.enabled === true);
 const historyEnabled = ref<boolean>(historySettings?.enabled !== false);
 const sleepTimerFadeSeconds = ref<number>(sleepTimerSettings?.fadeSeconds ?? 30);
 const ambientIdleMinutes = ref<number>(ambientSettings?.idleMinutes ?? 10);
@@ -246,7 +246,7 @@ store.onDidAnyChange(newState => {
   localTelemetryEnabled.value = newState.integrations.localTelemetryEnabled ?? false;
   pluginPermissionGrants.value = newState.integrations.pluginPermissionGrants ?? {};
 
-  lyricsEnabled.value = newState.lyrics?.enabled !== false;
+  lyricsEnabled.value = newState.lyrics?.enabled === true;
   historyEnabled.value = newState.history?.enabled !== false;
   sleepTimerFadeSeconds.value = newState.sleepTimer?.fadeSeconds ?? 30;
   ambientIdleMinutes.value = newState.ambient?.idleMinutes ?? 10;
@@ -1449,7 +1449,7 @@ const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleas
             v-model="historyEnabled"
             type="checkbox"
             name="Record plays on this computer for listening stats"
-            description="Powers Your Stats and the Wrapped card. Nothing leaves this computer."
+            description="Powers Your Stats and the recap card. Nothing leaves this computer."
             @change="settingsChanged"
           />
           <AppSetting type="custom" flex-column indented name="Listening history" :description="historySummaryText">

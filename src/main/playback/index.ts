@@ -9,6 +9,10 @@ import { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlaybackProviderId
 export type { PlaybackProvider, PlaybackProviderContext } from "./provider";
 
 type ProviderFactory = (context: PlaybackProviderContext) => PlaybackProvider;
+export type ProviderStopHook = (provider: PlaybackProvider) => Promise<void> | null | void;
+
+/** Longest a stop hook may delay a mode switch or quit. */
+const STOP_HOOK_TIMEOUT_MS = 2500;
 
 const defaultFactories: Record<PlaybackProviderId, ProviderFactory> = {
   web: context => new WebPlayerProvider(context),
@@ -36,6 +40,8 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
   private switching: Promise<void> = Promise.resolve();
   /** Whether a queue view is open. Kept here so a provider started later (mode switch) gets it too. */
   private queueWatched = false;
+  /** Run before a provider stops (mode switch or quit), while it can still take commands. */
+  private readonly stopHooks = new Set<ProviderStopHook>();
   private readonly onSnapshot = (snapshot: Partial<PlayerSnapshot>) => {
     if (!this.active) return;
     playerStateStore.update({ ...snapshot, provider: this.active.id });
@@ -65,6 +71,31 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
     return this.context.store.get("playback.mode") === "connect" ? "connect" : "web";
   }
 
+  /** Registers a hook that runs before a provider stops. Returns a function that removes it. */
+  public beforeProviderStop(hook: ProviderStopHook): () => void {
+    this.stopHooks.add(hook);
+    return () => this.stopHooks.delete(hook);
+  }
+
+  private async runStopHooks(provider: PlaybackProvider): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const hook of this.stopHooks) {
+      try {
+        const result = hook(provider);
+        if (result) pending.push(result.catch(error => log.warn("Provider stop hook failed", error)));
+      } catch (error) {
+        log.warn("Provider stop hook failed", error);
+      }
+    }
+    if (pending.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>(resolve => {
+      timer = setTimeout(resolve, STOP_HOOK_TIMEOUT_MS);
+    });
+    await Promise.race([Promise.all(pending), timeout]);
+    clearTimeout(timer);
+  }
+
   /** Start the configured provider and follow later changes of playback.mode. */
   public start(): Promise<void> {
     this.context.store.onDidChange("playback", (current, previous) => {
@@ -79,6 +110,7 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
       const previous = this.active;
       this.active = null;
       if (previous) {
+        await this.runStopHooks(previous);
         previous.off("snapshot", this.onSnapshot);
         try {
           await previous.stop();
@@ -109,6 +141,7 @@ export class PlaybackManager extends EventEmitter<PlaybackManagerEvents> {
     const provider = this.active;
     this.active = null;
     if (!provider) return;
+    await this.runStopHooks(provider);
     provider.off("snapshot", this.onSnapshot);
     await provider.stop();
   }

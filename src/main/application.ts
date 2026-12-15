@@ -368,7 +368,8 @@ const defaultSettings: StoreSchema = {
     localTelemetryEnabled: false
   },
   lyrics: {
-    enabled: true
+    // Opt-in: lookups send the song's title, artist, album and length to lrclib.net.
+    enabled: false
   },
   history: {
     enabled: true
@@ -1331,11 +1332,16 @@ const createMainWindow = (): void => {
     }
   }
   mainWindow.once("ready-to-show", presentMainWindow);
-  mainWindow.webContents.on("did-finish-load", () => {
-    clearTimeout(startupTimeout);
-    // A reloaded renderer starts without overlays or Spotlight panels.
+  mainWindow.webContents.on("did-start-navigation", details => {
+    if (!details.isMainFrame || details.isSameDocument) return;
+    // A (re)loading renderer starts without overlays or Spotlight panels. Reset here, before the new
+    // page runs: Index.vue sends its web layout while mounting, which is before did-finish-load.
     mainOverlayCount = 0;
     webLayout = { left: 0, right: 0, hidden: false };
+    schedulePlayerViewBoundsUpdate();
+  });
+  mainWindow.webContents.on("did-finish-load", () => {
+    clearTimeout(startupTimeout);
     schedulePlayerViewBoundsUpdate();
     smallDisplay.sendPresentation();
     smallDisplay.publishState(true);
@@ -1654,7 +1660,22 @@ app.on("ready", async () => {
   nativeTheme.on("updated", setTrayIcon);
 });
 
-app.on("before-quit", () => {
+let quitVolumeRestored = false;
+app.on("before-quit", event => {
+  // A sleep timer fade (or its pending restore) lowered the volume: put it back before exiting,
+  // otherwise the Web API request or player view command is dropped when the process ends.
+  if (!quitVolumeRestored) {
+    quitVolumeRestored = true;
+    const provider = playback.provider;
+    const restore = provider ? getSleepTimer()?.releaseProvider(provider.id, command => provider.execute(command)) : null;
+    if (restore) {
+      event.preventDefault();
+      log.info("Restoring the volume lowered by the sleep timer before quitting");
+      const timeout = new Promise<void>(resolve => setTimeout(resolve, 2500));
+      void Promise.race([restore, timeout]).finally(() => app.quit());
+      return;
+    }
+  }
   log.info("Application quitting\n\n");
   applicationQuitting = true;
   saveState();
