@@ -5,7 +5,7 @@
 <p align="center">An independent, open-source desktop client for Spotify, built for big screens, small screens and Stream Deck.</p>
 
 <p align="center">
-  <a href="docs/CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.0-ff4f8b?style=flat-square"></a>
+  <a href="docs/CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.1-ff4f8b?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square"></a>
   <img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square">
   <a href="https://github.com/castlabs/electron-releases"><img alt="Electron 45 with Widevine (castlabs)" src="https://img.shields.io/badge/Electron-45%20%2B%20Widevine-47848f?style=flat-square&logo=electron&logoColor=white"></a>
