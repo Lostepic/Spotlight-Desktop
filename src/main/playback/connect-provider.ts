@@ -1,12 +1,31 @@
 import { shell } from "electron";
 import log from "electron-log";
 import { BasePlaybackProvider, type PlaybackProviderContext } from "./provider";
-import { isSpotifyUri, PlaybackState, RepeatMode } from "../../shared/playback";
-import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, QueueItem, Track } from "../../shared/playback";
+import { CONTEXT_PAGE_SIZE, isSpotifyUri, PlaybackState, RepeatMode } from "../../shared/playback";
+import type {
+  BrowsePage,
+  BrowseResult,
+  CommandResult,
+  ContextItemsKind,
+  ContextItemsPage,
+  MediaItem,
+  PlaybackDevice,
+  PlayerCommand,
+  PlayerSnapshot,
+  Queue,
+  QueueItem,
+  Track
+} from "../../shared/playback";
 import { ENGINE_DEFAULT_DEVICE_NAME, engineCanBecomeReady, type EnginePlayerAction, type EnginePlayerState, type EngineTrack } from "../../shared/engine";
+import type { EngineControlResult } from "../engine/types";
 import type { ConnectStatus } from "../../shared/store/schema";
 import {
+  albumTrackItem,
   browseResult,
+  collectPages,
+  MAX_PAGES,
+  playlistEntryItem,
+  savedTrackItem,
   CONNECT_AUDIO_QUALITY,
   ENGINE_AUDIO_QUALITY,
   describeError,
@@ -37,6 +56,12 @@ import type { ApiDevice } from "../spotify-api/types";
 /** Poll intervals for GET /me/player. */
 export const POLL_PLAYING_MS = 1000;
 export const POLL_PAUSED_MS = 5000;
+/** Another device is playing and no window shows live progress: a slower poll is enough for history and scrobbles. */
+export const POLL_BACKGROUND_MS = 4000;
+/** After this many failed polls in a row (network / Spotify down) the "offline" issue is published. */
+export const OFFLINE_AFTER_FAILURES = 2;
+/** How long a command failure message stays in the connect status. */
+const COMMAND_NOTICE_MS = 6000;
 export const POLL_IDLE_MAX_MS = 30_000;
 /** How often the queue is refreshed while playing (it is always refreshed on track changes). */
 const QUEUE_REFRESH_MS = 30_000;
@@ -64,6 +89,8 @@ export const POLL_ENGINE_MS = 5_000;
 export const ENGINE_DEVICE_CHECK_MS = 60_000;
 /** ENGINE: /me/player/devices must miss the engine this many times in a row before it is recreated (lists can be incomplete). */
 export const ENGINE_MISSES_BEFORE_RECOVER = 2;
+/** ENGINE: gap between the device-list checks after the computer woke up. */
+const RESUME_CHECK_GAP_MS = 3_000;
 /** ENGINE: the engine's volume is saved (engine.volume) this long after the last change. */
 const ENGINE_VOLUME_SAVE_MS = 1_000;
 
@@ -87,6 +114,9 @@ export function pickDevice(devices: PlaybackDevice[], preferredId: string | null
     null
   );
 }
+
+/** Items per Web API page when collecting the library. */
+const PAGE_SIZE = 50;
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -130,6 +160,18 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private errorStreak = 0;
   private rateLimitedUntil = 0;
   private startupDeviceCheckDone = false;
+  /** Why the command that is running (or just ran) failed, for executeChecked(). */
+  private lastFailure: string | null = null;
+  /** Consecutive polls that failed because Spotify could not be reached (NETWORK / 5xx). */
+  private networkFailures = 0;
+  /** A window (main, Small Display ...) is visible and shows live progress; see setPollingVisibility(). */
+  private pollingVisible = true;
+  /** The last command failure shown as the connect status message, until it expires. */
+  private commandNotice: { message: string; until: number } | null = null;
+  private commandNoticeTimer: NodeJS.Timeout | null = null;
+  /** When the computer last woke up (engine "resumed"): an engine state older than this is not proof that it is alive. */
+  private resumedAt = 0;
+  private engineResumeCheck: Promise<void> | null = null;
 
   private fields: ConnectPlaybackFields | null = null;
   private sample: Sample | null = null;
@@ -164,6 +206,15 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.schedulePoll(0);
   };
 
+  /**
+   * Every account status change. A cancelled or failed re-sign-in goes back to "signedIn" without a "signedIn" event,
+   * and polls ran empty while the status was "signingIn" without a usable token: start polling again.
+   */
+  private readonly onAccountStatus = (status: ConnectStatus) => {
+    if (!this.running || status.state !== "signedIn" || this.polling || this.pollTimer) return;
+    this.schedulePoll(0);
+  };
+
   private readonly onSignedOut = () => {
     if (!this.running) return;
     this.clearPoll();
@@ -176,7 +227,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
    * when nothing plays anywhere, make it the active device (engine.autoActivate).
    */
   private readonly onEngineReady = () => {
-    if (!this.running || !this.account.isSignedIn()) return;
+    if (!this.running || !this.sessionUsable()) return;
     this.engineDeviceCheckedAt = Date.now();
     this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
     void this.activateEngineIfIdle();
@@ -184,12 +235,23 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   /** ENGINE: the engine went offline; the next poll shows where playback is now. */
   private readonly onEngineNotReady = () => {
-    if (this.running && this.account.isSignedIn()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+    if (this.running && this.sessionUsable()) this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+  };
+
+  /**
+   * ENGINE: the computer woke up. Playback state and the device list from before sleep are stale: check at once that
+   * Spotify still lists the engine (twice, a few seconds apart), and recreate it when it does not.
+   */
+  private readonly onEngineResumed = () => {
+    if (!this.running || !this.sessionUsable()) return;
+    this.resumedAt = Date.now();
+    this.schedulePoll(0);
+    this.engineResumeCheck ??= this.checkEngineAfterResume().finally(() => (this.engineResumeCheck = null));
   };
 
   /** ENGINE: player_state_changed. null = playback left the engine: poll to see where it went. */
   private readonly onEnginePlayerState = (state: EnginePlayerState | null) => {
-    if (!this.running || !this.account.isSignedIn()) return;
+    if (!this.running || !this.sessionUsable()) return;
     if (state) this.applyEngineState(state);
     else this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
   };
@@ -203,7 +265,9 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.running = true;
     this.account.on("signedIn", this.onSignedIn);
     this.account.on("signedOut", this.onSignedOut);
+    this.account.on("status", this.onAccountStatus);
     this.context.engine?.on("ready", this.onEngineReady);
+    this.context.engine?.on("resumed", this.onEngineResumed);
     this.context.engine?.on("notReady", this.onEngineNotReady);
     this.context.engine?.on("playerState", this.onEnginePlayerState);
     this.emitSnapshot({ audioQuality: CONNECT_AUDIO_QUALITY });
@@ -219,10 +283,15 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.clearPoll();
     this.account.off("signedIn", this.onSignedIn);
     this.account.off("signedOut", this.onSignedOut);
+    this.account.off("status", this.onAccountStatus);
     this.context.engine?.off("ready", this.onEngineReady);
+    this.context.engine?.off("resumed", this.onEngineResumed);
     this.context.engine?.off("notReady", this.onEngineNotReady);
     this.context.engine?.off("playerState", this.onEnginePlayerState);
     this.flushEngineVolume();
+    if (this.commandNoticeTimer) clearTimeout(this.commandNoticeTimer);
+    this.commandNoticeTimer = null;
+    this.commandNotice = null;
     this.account.setIssue(undefined);
     await this.polling?.catch((): undefined => undefined);
     this.resetLocalState();
@@ -234,7 +303,28 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (watched && this.running) void this.refreshQueue(true);
   }
 
+  /**
+   * A window that shows live playback progress (main window, Small Display, mini-player) is visible or not. While none
+   * is, polling slows down when another device plays (see nextDelay). Defaults to visible.
+   */
+  public setPollingVisibility(visible: boolean): void {
+    if (this.pollingVisible === visible) return;
+    this.pollingVisible = visible;
+    if (visible && this.running) this.schedulePoll(0);
+  }
+
   // ---------------------------------------------------------------- polling
+
+  /** The session can be used for Web API calls: signed in, or signing in again on top of a working token. */
+  private sessionUsable(): boolean {
+    const account = this.account as Partial<Pick<SpotifyAccount, "hasUsableSession">> & SpotifyAccount;
+    return typeof account.hasUsableSession === "function" ? account.hasUsableSession() : this.account.isSignedIn();
+  }
+
+  /** When Spotify's rate limit window ends (epoch ms): the larger of this provider's and the shared client's. */
+  private rateLimitEnd(): number {
+    return Math.max(this.rateLimitedUntil, (this.account as { rateLimitedUntil?: number }).rateLimitedUntil ?? 0);
+  }
 
   private clearPoll(): void {
     if (this.pollTimer) clearTimeout(this.pollTimer);
@@ -249,9 +339,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private schedulePoll(delay: number): void {
     if (!this.running) return;
     const now = Date.now();
-    const wait = Math.max(delay, this.rateLimitedUntil - now, 0);
+    const limitEnd = this.rateLimitEnd();
+    const wait = Math.max(delay, limitEnd - now, 0);
     const dueAt = now + wait;
-    if (this.pollTimer && this.pollDueAt <= dueAt && this.pollDueAt >= this.rateLimitedUntil) return;
+    if (this.pollTimer && this.pollDueAt <= dueAt && this.pollDueAt >= limitEnd) return;
     this.clearPoll();
     this.pollDueAt = dueAt;
     this.pollTimer = setTimeout(() => {
@@ -271,14 +362,16 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (this.fields.state !== PlaybackState.Playing) return POLL_PAUSED_MS;
     // The engine reports track changes, pauses and seeks itself.
     if (this.engineActiveId()) return POLL_ENGINE_MS;
+    // Another device plays: 1 s while a window shows live progress, slower otherwise.
+    const interval = this.pollingVisible ? POLL_PLAYING_MS : POLL_BACKGROUND_MS;
     // Poll right after the track should end so the next track shows up promptly.
     const remaining = (this.fields.track.durationMs || 0) - estimateProgress(this.sampleFor(this.fields), Date.now());
-    return remaining > 0 && remaining < POLL_PLAYING_MS ? remaining + 250 : POLL_PLAYING_MS;
+    return remaining > 0 && remaining < interval ? remaining + 250 : interval;
   }
 
   private async poll(): Promise<void> {
     if (!this.running) return;
-    if (!this.account.isSignedIn()) return; // resumed by the signedIn event
+    if (!this.sessionUsable()) return; // resumed by the signedIn / status events
     const startedAt = Date.now();
     const generation = this.commandGeneration;
     let stale = false;
@@ -293,11 +386,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
       }
       const sampledAt = Date.now();
       this.errorStreak = 0;
+      this.networkFailures = 0;
       const fields = mapPlaybackState(api, sampledAt, sampledAt - startedAt);
       if (this.engineStateAt > startedAt && this.engineActiveId() && fields.device?.id === this.engineActiveId()) {
         // The engine reported newer state while this request was in flight; it is authoritative for its own playback.
         this.idleStreak = 0;
-        this.account.setIssue(undefined);
+        this.clearIssue();
         this.pendingRestore = null;
         await this.checkEngineListed();
         if (this.fields?.track) await this.afterPoll(this.fields.track);
@@ -308,7 +402,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
         if (!api) this.account.setIssue("noActiveDevice", "Nothing is playing on your Spotify devices. Press play or pick a device.");
       } else {
         this.idleStreak = 0;
-        this.account.setIssue(undefined);
+        this.clearIssue();
       }
       this.polledDevice = { id: fields.device?.active === false ? null : (fields.device?.id ?? null), at: sampledAt };
       this.apply(fields);
@@ -323,8 +417,12 @@ export default class ConnectProvider extends BasePlaybackProvider {
     } catch (error) {
       this.handleError(error, "poll");
       this.errorStreak++;
+      if (isSpotifyApiError(error, "NETWORK") || isSpotifyApiError(error, "SERVER_ERROR")) {
+        // One failed poll can be a blip; two in a row means Spotify cannot be reached.
+        if (++this.networkFailures >= OFFLINE_AFTER_FAILURES) this.account.setIssue("offline", describeError(error));
+      }
     } finally {
-      if (this.running && this.account.isSignedIn()) {
+      if (this.running && this.sessionUsable()) {
         const requested = this.pollRequested || stale;
         this.pollRequested = false;
         this.schedulePoll(requested ? COMMAND_CONFIRM_POLL_MS : this.errorStreak ? idleDelay(this.errorStreak) : this.nextDelay());
@@ -334,7 +432,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   private async afterPoll(track: Track): Promise<void> {
     if (track.uri !== this.queueTrackUri) {
-      if (Date.now() < this.rateLimitedUntil) return; // retried once the rate limit has passed
+      if (Date.now() < this.rateLimitEnd()) return; // retried once the rate limit has passed
       // Remember the attempt even if it fails, so a failing queue endpoint is retried on the normal
       // interval instead of on every poll.
       this.queueTrackUri = track.uri;
@@ -439,7 +537,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private async refreshQueue(force: boolean): Promise<void> {
     const now = Date.now();
     if (!force && now - this.queueFetchedAt < (this.queueWatched ? QUEUE_REFRESH_WATCHED_MS : QUEUE_REFRESH_MS)) return;
-    if (now < this.rateLimitedUntil) return;
+    if (now < this.rateLimitEnd()) return;
     this.queueFetchedAt = now;
     try {
       const queue = mapQueue(await this.account.api.getQueue());
@@ -484,13 +582,18 @@ export default class ConnectProvider extends BasePlaybackProvider {
     return id;
   }
 
-  /** ENGINE: runs an SDK call when the engine is the active device. False = not possible, use the Web API. */
-  private async engineControl(action: EnginePlayerAction, value?: number): Promise<boolean> {
-    if (!this.engineActiveId()) return false;
+  /**
+   * ENGINE: runs an SDK call when the engine is the active device. "ok" = done. "unavailable" (engine not active or
+   * not ready) and "failed" (the SDK said no): use the Web API. "timeout": the SDK did not answer, the call may still
+   * have happened, so non-idempotent commands (next, previous) must not be sent again; poll instead.
+   */
+  private async engineControl(action: EnginePlayerAction, value?: number): Promise<"ok" | "unavailable" | "failed" | "timeout"> {
+    if (!this.engineActiveId()) return "unavailable";
     try {
-      return (await this.context.engine?.control(action, value)) === true;
+      const result: EngineControlResult | undefined = await this.context.engine?.control(action, value);
+      return result === true ? "ok" : result === "timeout" ? "timeout" : "failed";
     } catch {
-      return false;
+      return "failed";
     }
   }
 
@@ -531,7 +634,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
       device
     });
     this.idleStreak = 0;
-    this.account.setIssue(undefined);
+    this.clearIssue();
     this.pendingRestore = null;
     if (track && track.uri !== this.queueTrackUri) {
       const queue = engineQueue(track, state.nextTracks, this.queue);
@@ -546,11 +649,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   /** ENGINE: recreate the engine's player when Spotify no longer lists its device (checked once a minute). */
-  private async checkEngineListed(listed?: PlaybackDevice[]): Promise<void> {
+  private async checkEngineListed(listed?: PlaybackDevice[], force = false): Promise<void> {
     const engine = this.context.engine;
     const id = engine?.deviceId;
     if (!engine || !id) return;
-    if (!listed && Date.now() - this.engineDeviceCheckedAt < ENGINE_DEVICE_CHECK_MS) return;
+    if (!listed && !force && Date.now() - this.engineDeviceCheckedAt < ENGINE_DEVICE_CHECK_MS) return;
     this.engineDeviceCheckedAt = Date.now();
     let devices = listed;
     if (!devices) {
@@ -567,14 +670,27 @@ export default class ConnectProvider extends BasePlaybackProvider {
       this.engineMisses = 0;
       if (devices.some(device => device.id === id)) return;
     }
-    // While the SDK is playing, the device is plainly connected: an incomplete list must not cut the song.
-    if (engine.playerState && !engine.playerState.paused) {
+    // While the SDK is playing, the device is plainly connected: an incomplete list must not cut the song. After the
+    // computer slept, a "playing" state that is older than the wake-up proves nothing (the SDK may be disconnected).
+    const stateIsFresh = this.resumedAt === 0 || this.engineStateAt > this.resumedAt;
+    if (engine.playerState && !engine.playerState.paused && stateIsFresh) {
       this.engineMisses = 0;
       return;
     }
     if (++this.engineMisses < ENGINE_MISSES_BEFORE_RECOVER) return;
     this.engineMisses = 0;
     engine.recover("not listed in /me/player/devices");
+  }
+
+  /** ENGINE: after waking up, two device-list checks a few seconds apart; two misses recreate the engine. */
+  private async checkEngineAfterResume(): Promise<void> {
+    for (let attempt = 0; attempt < ENGINE_MISSES_BEFORE_RECOVER; attempt++) {
+      if (!this.running || !this.context.engine?.deviceId) return;
+      if (attempt > 0) await sleep(RESUME_CHECK_GAP_MS);
+      await this.checkEngineListed(undefined, true);
+      // Listed (misses reset), recreated, or the list could not be fetched: nothing more to do. One miss: look again.
+      if (this.engineMisses === 0) return;
+    }
   }
 
   /** ENGINE: saves the engine's volume 0-100 as engine.volume (debounced); the next SDK player starts at it. */
@@ -613,7 +729,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     if (this.activatingEngine) return this.activatingEngine;
     this.activatingEngine = (async () => {
       const id = this.engineDeviceId();
-      if (!id || !this.running || !this.account.isSignedIn() || this.context.store.get("connect.autoTransfer") === false) return;
+      if (!id || !this.running || !this.sessionUsable() || this.context.store.get("connect.autoTransfer") === false) return;
       try {
         if (await this.account.api.getPlaybackState()) return; // something is active (playing or paused) somewhere
         const preferred = this.context.store.get("connect.preferredDeviceId");
@@ -692,7 +808,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
       // The engine is the default device: give it a moment to register (whenReady returns null at once when it cannot).
       const engine = this.context.engine;
       if (engine?.enabled && engine.autoActivate) {
+        // Not registered yet (starting up, or recreating after a problem): tell the UI why nothing happens for a moment.
+        const waiting = !engine.deviceId && this.engineCanRun();
+        if (waiting) this.account.setIssue("startingPlayer", "Starting the built-in player...");
         const engineId = await engine.whenReady(ENGINE_READY_WAIT_MS);
+        if (waiting) this.clearIssue();
         if (engineId && this.running) return engineId;
       }
       if (existing) return existing.id;
@@ -712,7 +832,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
         await sleep(APP_LAUNCH_POLL_MS);
         const device = await find().catch((): null => null);
         if (device) {
-          this.account.setIssue(undefined);
+          this.clearIssue();
           return device.id;
         }
       }
@@ -748,7 +868,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private async restoreSession(): Promise<void> {
     const request = this.pendingRestore;
     this.pendingRestore = null;
-    if (!request || !this.running || Date.now() > request.expiresAt || !this.account.isSignedIn()) return;
+    if (!request || !this.running || Date.now() > request.expiresAt || !this.sessionUsable()) return;
     try {
       const current = await this.account.api.getPlaybackState();
       if (!this.running || current?.item) return; // something is loaded now (e.g. after the device transfer)
@@ -767,7 +887,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   public async listDevices(): Promise<PlaybackDevice[]> {
-    if (!this.account.isSignedIn()) return [];
+    if (!this.sessionUsable()) return [];
     try {
       const devices = (await this.account.api.getDevices())
         .map((device: ApiDevice) => this.withEngineFlag(mapDevice(device)))
@@ -783,36 +903,52 @@ export default class ConnectProvider extends BasePlaybackProvider {
   // ---------------------------------------------------------------- commands
 
   public async execute(command: PlayerCommand): Promise<void> {
-    if (!this.running) return;
-    if (!this.account.isSignedIn()) {
+    await this.executeChecked(command);
+  }
+
+  /**
+   * Runs a command like execute() and reports whether it worked. A failure is also published as a status message
+   * (see handleError) and described in `message`.
+   */
+  public async executeChecked(command: PlayerCommand): Promise<CommandResult> {
+    this.lastFailure = null;
+    const ok = await this.run(command);
+    return ok ? { ok: true } : { ok: false, message: this.lastFailure ?? "That did not work. Try again." };
+  }
+
+  private async run(command: PlayerCommand): Promise<boolean> {
+    if (!this.running) return false;
+    if (!this.sessionUsable()) {
       log.info(`Connect: ignoring ${command.type}, not signed in to Spotify`);
-      return;
+      this.lastFailure = "Sign in to Spotify in Settings first.";
+      return false;
     }
     const api = this.account.api;
     this.commandGeneration++;
+    let ok = true;
     try {
       switch (command.type) {
         // ENGINE: play/pause/skip/seek/volume go to the SDK directly while the engine is the active device.
         case "play":
-          if (!(await this.engineControl("resume"))) await this.withDevice(deviceId => api.play(undefined, deviceId), true);
+          if ((await this.engineControl("resume")) !== "ok") await this.withDevice(deviceId => api.play(undefined, deviceId), true);
           this.optimistic({ state: PlaybackState.Playing });
           break;
         case "pause":
-          if (!(await this.engineControl("pause"))) await api.pause();
+          if ((await this.engineControl("pause")) !== "ok") await api.pause();
           this.optimistic({ state: PlaybackState.Paused });
           break;
         case "playPause":
-          return this.execute({ type: this.fields?.state === PlaybackState.Playing ? "pause" : "play" });
+          return this.run({ type: this.fields?.state === PlaybackState.Playing ? "pause" : "play" });
         case "next":
-          if (!(await this.engineControl("nextTrack"))) await this.withDevice(() => api.next());
+          await this.skip("nextTrack", () => api.next());
           break;
         case "previous":
-          if (!(await this.engineControl("previousTrack"))) await this.withDevice(() => api.previous());
+          await this.skip("previousTrack", () => api.previous());
           break;
         case "seekTo": {
           const duration = this.fields?.track?.durationMs;
           const position = duration ? Math.min(command.positionMs, Math.max(0, duration - 500)) : command.positionMs;
-          if (!(await this.engineControl("seek", position))) await this.withDevice(() => api.seek(position));
+          if ((await this.engineControl("seek", position)) !== "ok") await this.withDevice(() => api.seek(position));
           this.optimisticProgress(position);
           break;
         }
@@ -825,10 +961,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
         case "volumeDown": {
           // Normally normalised by the PlaybackManager; handled here too so the provider is self-contained.
           const step = command.step ?? 10;
-          return this.execute({ type: "setVolume", volume: Math.max(0, Math.min(100, this.volume + (command.type === "volumeUp" ? step : -step))) });
+          return this.run({ type: "setVolume", volume: Math.max(0, Math.min(100, this.volume + (command.type === "volumeUp" ? step : -step))) });
         }
         case "mute":
-          if (this.muted || this.volume === 0) return;
+          if (this.muted || this.volume === 0) return true;
           this.volumeBeforeMute = this.volume;
           await this.sendVolume(0);
           this.optimisticVolume(0, true);
@@ -841,7 +977,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
           break;
         }
         case "toggleShuffle":
-          return this.execute({ type: "setShuffle", shuffle: !(this.fields?.shuffle ?? false) });
+          return this.run({ type: "setShuffle", shuffle: !(this.fields?.shuffle ?? false) });
         case "setShuffle":
           await this.withDevice(() => api.setShuffle(command.shuffle));
           this.optimistic({ shuffle: command.shuffle });
@@ -853,11 +989,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
         case "cycleRepeat": {
           const order = ["off", "context", "track"] as const;
           const current = this.fields?.repeat ?? "off";
-          return this.execute({ type: "setRepeat", repeat: order[(order.indexOf(current) + 1) % order.length] as PlayerSnapshot["repeat"] });
+          return this.run({ type: "setRepeat", repeat: order[(order.indexOf(current) + 1) % order.length] as PlayerSnapshot["repeat"] });
         }
         case "toggleLike":
           await this.toggleLike();
-          return;
+          return true;
         case "playQueueIndex":
           await this.playQueueIndex(command.index, command.uri);
           break;
@@ -865,18 +1001,61 @@ export default class ConnectProvider extends BasePlaybackProvider {
           await this.withDevice(deviceId => api.play(playBody(command.uri, command.contextUri), deviceId), true);
           this.optimistic({ state: PlaybackState.Playing });
           break;
+        case "addToQueue":
+          // Spotify can only append to the end of the queue.
+          await this.withDevice(() => api.addToQueue(command.uri));
+          await this.refreshQueue(true);
+          break;
         case "transferToDevice":
-          await api.transferPlayback(command.deviceId, command.play);
+          await this.transferTo(command.deviceId, command.play);
           this.context.store.set("connect.preferredDeviceId", command.deviceId);
-          this.account.setIssue(undefined);
+          this.clearIssue();
           break;
       }
     } catch (error) {
-      this.handleError(error, command.type);
+      this.handleError(error, command.type, true);
+      ok = false;
     }
     // Also invalidates polls that started while the command was running (Spotify may not have applied it yet).
     this.commandGeneration++;
     this.schedulePoll(COMMAND_CONFIRM_POLL_MS);
+    return ok && this.lastFailure === null;
+  }
+
+  /**
+   * next / previous. While the engine is the active device the SDK does it. Only an explicit "no" from the SDK (or an
+   * engine that is not active) falls back to the Web API: after a timeout the skip may already have happened, and
+   * sending it again would skip two tracks. Then the next poll shows where playback is.
+   */
+  private async skip(action: "nextTrack" | "previousTrack", viaApi: () => Promise<void>): Promise<void> {
+    const result = await this.engineControl(action);
+    if (result === "ok" || result === "timeout") return;
+    await this.withDevice(viaApi);
+  }
+
+  /** PUT /me/player. When Spotify says the engine's device does not exist, the engine is recreated and the transfer retried once. */
+  private async transferTo(deviceId: string, play?: boolean): Promise<void> {
+    try {
+      await this.account.api.transferPlayback(deviceId, play);
+    } catch (error) {
+      const retryId = await this.recoverMissingEngine(error, deviceId);
+      if (!retryId) throw error;
+      await this.account.api.transferPlayback(retryId, play);
+    }
+  }
+
+  /**
+   * ENGINE: Spotify answered 404 for the engine's device id (it dropped the device, e.g. after sleep): recreate the
+   * engine and wait for its new id. Returns it, or null when the error is something else or the engine did not come back.
+   */
+  private async recoverMissingEngine(error: unknown, deviceId: string | undefined): Promise<string | null> {
+    const engine = this.context.engine;
+    if (!engine || !deviceId || engine.deviceId !== deviceId || !isSpotifyApiError(error, "NOT_FOUND")) return null;
+    engine.recover("device not found (404)", true);
+    this.account.setIssue("startingPlayer", "Restarting the built-in player...");
+    const id = await engine.whenReady(ENGINE_READY_WAIT_MS);
+    this.clearIssue();
+    return id && this.running ? id : null;
   }
 
   /**
@@ -893,26 +1072,34 @@ export default class ConnectProvider extends BasePlaybackProvider {
     }
     if (this.context.store.get("connect.autoTransfer") === false) {
       this.account.setIssue("noActiveDevice", "No active Spotify device. Pick a device or start playback in the Spotify app.");
+      this.lastFailure = "No active Spotify device. Pick a device first.";
       return;
     }
     const deviceId = await this.ensureDevice(canTarget);
     if (!deviceId) {
       this.account.setIssue("noActiveDevice", "No Spotify device found. Pick a device, or check the built-in player in Settings.");
+      this.lastFailure = "No Spotify device found. Pick a device first.";
       return;
     }
     if (canTarget) {
-      await run(deviceId);
+      try {
+        await run(deviceId);
+      } catch (error) {
+        const retryId = await this.recoverMissingEngine(error, deviceId);
+        if (!retryId) throw error;
+        await run(retryId);
+      }
     } else {
-      await this.account.api.transferPlayback(deviceId, false);
+      await this.transferTo(deviceId, false);
       await sleep(500);
       await run();
     }
-    this.account.setIssue(undefined);
+    this.clearIssue();
   }
 
   /** Volume 0-100: through the SDK while the engine is active (it reports the change to Spotify), else the Web API. */
   private async sendVolume(volume: number): Promise<void> {
-    if (await this.engineControl("setVolume", volume / 100)) {
+    if ((await this.engineControl("setVolume", volume / 100)) === "ok") {
       this.saveEngineVolume(volume);
       return;
     }
@@ -957,7 +1144,18 @@ export default class ConnectProvider extends BasePlaybackProvider {
       return;
     }
     for (let i = 0; i < skips; i++) {
-      await this.account.api.next();
+      // While the engine is the active device the SDK skips (no Web API request per track).
+      const result = await this.engineControl("nextTrack");
+      if (result === "timeout") return; // may have been applied: look at the player instead of skipping again
+      if (result !== "ok") {
+        // Do not keep sending skips into a rate limit: stop and say so.
+        if (Date.now() < this.rateLimitEnd()) {
+          this.account.setIssue("rateLimited", "Spotify asked us to slow down. Try again in a moment.");
+          this.lastFailure = "Spotify asked us to slow down. Try again in a moment.";
+          return;
+        }
+        await this.account.api.next();
+      }
       if (i < skips - 1) await sleep(150);
     }
   }
@@ -994,9 +1192,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
   public async search(query: string): Promise<BrowseResult> {
     const trimmed = query.trim().slice(0, 200);
     if (!trimmed) return browseResult("Search", []);
-    if (!this.account.isSignedIn()) return signedOutResult();
+    if (!this.sessionUsable()) return signedOutResult();
     try {
-      return mapSearch(trimmed, await this.account.api.search(trimmed, ["track", "artist", "album", "playlist"]));
+      // Songs, artists, albums, playlists, podcasts and episodes: up to 10 of each (Spotify's search limit).
+      return mapSearch(trimmed, await this.account.api.search(trimmed, ["track", "artist", "album", "playlist", "show", "episode"]));
     } catch (error) {
       this.handleError(error, "search");
       return browseResult(describeError(error), []);
@@ -1004,7 +1203,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
   }
 
   public async browse(page: BrowsePage): Promise<BrowseResult> {
-    if (!this.account.isSignedIn()) return signedOutResult();
+    if (!this.sessionUsable()) return signedOutResult();
     const api = this.account.api;
     const settled = async <T>(promise: Promise<T>): Promise<T | null> => {
       try {
@@ -1042,32 +1241,137 @@ export default class ConnectProvider extends BasePlaybackProvider {
         section("All-time favourites", (allTime?.items ?? []).map(trackItem))
       ]);
     }
-    const [playlists, albums] = await Promise.all([settled(api.getMyPlaylists(50)), settled(api.getSavedAlbums(50))]);
+    const [playlists, albums] = await Promise.all([
+      settled(collectPages(offset => api.getMyPlaylists(PAGE_SIZE, offset), PAGE_SIZE, MAX_PAGES)),
+      settled(collectPages(offset => api.getSavedAlbums(PAGE_SIZE, offset), PAGE_SIZE, MAX_PAGES))
+    ]);
+    const max = PAGE_SIZE * MAX_PAGES + 1;
     return browseResult("Library", [
-      section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...(playlists?.items ?? []).map(playlistItem)]),
+      section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...(playlists?.items ?? []).map(playlistItem)], max),
       section(
         "Albums",
-        (albums?.items ?? []).map(saved => albumItem(saved?.album))
+        (albums?.items ?? []).map(saved => albumItem(saved?.album)),
+        max
       )
     ]);
   }
 
   public async listPlaylists(): Promise<MediaItem[]> {
-    if (!this.account.isSignedIn()) return [];
+    if (!this.sessionUsable()) return [];
     try {
-      const playlists = await this.account.api.getMyPlaylists(50);
-      return section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...(playlists?.items ?? []).map(playlistItem)])?.items ?? [];
+      const api = this.account.api;
+      const playlists = await collectPages(offset => api.getMyPlaylists(PAGE_SIZE, offset), PAGE_SIZE, MAX_PAGES);
+      return section("Playlists", [likedSongsItem(this.account.userProfile?.id), ...playlists.items.map(playlistItem)], PAGE_SIZE * MAX_PAGES + 1)?.items ?? [];
     } catch (error) {
       this.handleError(error, "playlists");
       return [];
     }
   }
 
+  /** Which of these songs or albums are in the user's library (same order); null when unknown. */
+  public async libraryContains(uris: string[]): Promise<boolean[] | null> {
+    if (!this.sessionUsable()) return null;
+    try {
+      const out: boolean[] = [];
+      for (let i = 0; i < uris.length; i += 40) out.push(...(await this.account.api.libraryContains(uris.slice(i, i + 40))));
+      return out.length === uris.length ? out.map(Boolean) : null;
+    } catch (error) {
+      log.debug("Connect: library state unavailable", error instanceof Error ? error.message : error);
+      return null;
+    }
+  }
+
+  /** Save or remove a song, episode or album in the library. */
+  public async setSaved(uri: string, saved: boolean): Promise<CommandResult> {
+    if (!this.sessionUsable()) return { ok: false, message: "Sign in to change your library." };
+    try {
+      if (saved) await this.account.api.saveToLibrary([uri]);
+      else await this.account.api.removeFromLibrary([uri]);
+      if (this.track?.uri === uri) {
+        this.likedCache = { uri, liked: saved };
+        this.setLiked(uri, saved);
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: describeError(error) };
+    }
+  }
+
+  // ---------------------------------------------------------------- album / playlist / artist pages
+
+  /**
+   * One page of the contents of an album, playlist, artist (their albums and singles) or Liked Songs, starting at
+   * `offset`. Spotify only lets this app list playlists the user owns or collaborates on: for others `message` explains
+   * and items is empty (playing the playlist still works). null = signed out or not a context URI.
+   */
+  public async getContextItems(uri: string, offset = 0): Promise<ContextItemsPage | null> {
+    if (!this.sessionUsable() || !isContextUri(uri)) return null;
+    const kind = contextKind(uri);
+    if (!kind) return null;
+    const start = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+    const id = uri.split(":")[2] ?? "";
+    const api = this.account.api;
+    const page = (items: MediaItem[], raw: { items?: unknown[] | null; next?: string | null; total?: number | null } | null): ContextItemsPage => {
+      const count = raw?.items?.length ?? 0;
+      return {
+        uri,
+        kind,
+        items,
+        offset: start,
+        total: typeof raw?.total === "number" ? raw.total : null,
+        nextOffset: raw?.next && count > 0 ? start + count : null
+      };
+    };
+    try {
+      switch (kind) {
+        case "album": {
+          const result = await api.getAlbumTracks(id, CONTEXT_PAGE_SIZE, start);
+          return page(
+            (result?.items ?? []).map(track => albumTrackItem(track)).filter((item): item is MediaItem => !!item),
+            result
+          );
+        }
+        case "playlist": {
+          const result = await api.getPlaylistItems(id, CONTEXT_PAGE_SIZE, start);
+          return page(
+            (result?.items ?? []).map(entry => playlistEntryItem(entry)).filter((item): item is MediaItem => !!item),
+            result
+          );
+        }
+        case "artist": {
+          const result = await api.getArtistAlbums(id, CONTEXT_PAGE_SIZE, start);
+          return page(
+            (result?.items ?? []).map(album => albumItem(album)).filter((item): item is MediaItem => !!item),
+            result
+          );
+        }
+        case "collection": {
+          const result = await api.getSavedTracks(CONTEXT_PAGE_SIZE, start);
+          return page(
+            (result?.items ?? []).map(entry => savedTrackItem(entry)).filter((item): item is MediaItem => !!item),
+            result
+          );
+        }
+      }
+    } catch (error) {
+      if (isSpotifyApiError(error, "FORBIDDEN") || (kind === "playlist" && isSpotifyApiError(error, "NOT_FOUND"))) {
+        const message =
+          kind === "playlist"
+            ? "Spotify only lets this app list the songs of your own and collaborative playlists. You can still play this one."
+            : "Spotify did not allow listing this. You can still play it.";
+        return { uri, kind, items: [], offset: start, total: null, nextOffset: null, message };
+      }
+      this.handleError(error, "context");
+      return { uri, kind, items: [], offset: start, total: null, nextOffset: null, message: describeError(error) };
+    }
+  }
+
   // ---------------------------------------------------------------- errors
 
-  private handleError(error: unknown, operation: string): void {
+  private handleError(error: unknown, operation: string, command = false): void {
     if (!isSpotifyApiError(error)) {
       log.warn(`Connect: ${operation} failed`, error instanceof Error ? error.message : error);
+      if (command) this.failCommand("Something went wrong. Try again.");
       return;
     }
     const issue = issueFor(error.code);
@@ -1080,9 +1384,46 @@ export default class ConnectProvider extends BasePlaybackProvider {
         // The account signs out by itself when the refresh token is rejected.
         break;
     }
-    if (issue) this.account.setIssue(issue, describeError(error));
+    const message = describeError(error);
+    if (issue) this.account.setIssue(issue, message);
+    if (command) {
+      // A command that Spotify could not be asked to run: say so now instead of waiting for the next poll to fail.
+      if (error.code === "NETWORK") this.account.setIssue("offline", message);
+      else if (!issue) this.showNotice(message);
+      this.lastFailure = message;
+    }
     const level = error.code === "RESTRICTED" || error.code === "NETWORK" ? "debug" : "warn";
     log[level](`Connect: ${operation} failed (${error.code}${error.reason ? `/${error.reason}` : ""})`, error.message);
+  }
+
+  private failCommand(message: string): void {
+    this.lastFailure = message;
+    this.showNotice(message);
+  }
+
+  /** Shows a short message in the connect status (no issue kind); polls keep it until it expires. */
+  private showNotice(message: string): void {
+    this.commandNotice = { message, until: Date.now() + COMMAND_NOTICE_MS };
+    this.account.setIssue(undefined, message);
+    if (this.commandNoticeTimer) clearTimeout(this.commandNoticeTimer);
+    this.commandNoticeTimer = setTimeout(() => {
+      this.commandNoticeTimer = null;
+      if (this.commandNotice && Date.now() >= this.commandNotice.until) {
+        this.commandNotice = null;
+        if (this.running) this.account.setIssue(undefined);
+      }
+    }, COMMAND_NOTICE_MS + 50);
+    this.commandNoticeTimer.unref?.();
+  }
+
+  /** Clears the connect issue, but keeps a recent command failure message visible until it expires. */
+  private clearIssue(): void {
+    const notice = this.commandNotice;
+    if (notice && Date.now() < notice.until) this.account.setIssue(undefined, notice.message);
+    else {
+      this.commandNotice = null;
+      this.account.setIssue(undefined);
+    }
   }
 
   private resetLocalState(): void {
@@ -1095,8 +1436,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.likedCache = null;
     this.idleStreak = 0;
     this.errorStreak = 0;
+    this.networkFailures = 0;
     this.engineStateAt = 0;
     this.polledDevice = null;
+    this.resumedAt = 0;
   }
 }
 
@@ -1143,6 +1486,21 @@ export function engineQueue(current: Track, next: EngineTrack[], previous: Queue
   const index = previous?.items.findIndex(item => item.uri === current.uri) ?? -1;
   if (previous && index >= 0) return { items: previous.items.slice(index), currentIndex: 0 };
   return { items: [engineQueueItem(current), ...next.map(engineQueueItem)], currentIndex: 0 };
+}
+
+function contextKind(uri: string): ContextItemsKind | null {
+  switch (uriKind(uri)) {
+    case "album":
+      return "album";
+    case "playlist":
+      return "playlist";
+    case "artist":
+      return "artist";
+    case "user":
+      return "collection";
+    default:
+      return null;
+  }
 }
 
 function issueFor(code: string): ConnectStatus["issue"] | undefined {

@@ -4,6 +4,7 @@ import { ambientPalette } from "~shared/palette";
 import type { SmallDisplayCommand, SmallDisplayPlayer } from "~shared/small-display";
 import { sampleArtwork } from "./artwork-color";
 import { formatTime, useLiveProgress } from "./player-clock";
+import { pageHidden } from "./page-visibility";
 
 // Ambient mode: a full-window Now Playing with a slowly drifting, blurred gradient generated from
 // the artwork's dominant colour, a large clock, the song and its progress. The "idle" variant is
@@ -23,6 +24,10 @@ const controlsVisible = ref(true);
 const failedArtwork = ref("");
 const progress = useLiveProgress(() => props.player);
 let clockTimer: ReturnType<typeof setInterval> | undefined;
+let stillTimer: ReturnType<typeof setTimeout> | undefined;
+/** The idle clock stops drifting after a while: a static backdrop costs nothing on a screen that stays on all night. */
+const still = ref(false);
+const STILL_AFTER_MS = 20 * 60_000;
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
 
@@ -69,14 +74,28 @@ function keydown(event: KeyboardEvent) {
   wake();
 }
 
+// The clock shows minutes only: tick every few seconds, and not at all while the window is hidden.
+watch(
+  pageHidden,
+  hidden => {
+    if (clockTimer) clearInterval(clockTimer);
+    clockTimer = undefined;
+    if (hidden) return;
+    now.value = new Date();
+    clockTimer = setInterval(() => (now.value = new Date()), 5000);
+  },
+  { immediate: true }
+);
+
 onMounted(() => {
-  clockTimer = setInterval(() => (now.value = new Date()), 1000);
+  if (idle.value) stillTimer = setTimeout(() => (still.value = true), STILL_AFTER_MS);
   window.addEventListener("keydown", keydown);
   wake();
   void nextTick(() => root.value?.focus());
 });
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
+  if (stillTimer) clearTimeout(stillTimer);
   if (hideTimer) clearTimeout(hideTimer);
   window.removeEventListener("keydown", keydown);
 });
@@ -86,7 +105,7 @@ onBeforeUnmount(() => {
   <section
     ref="root"
     class="ambient"
-    :class="{ idle, 'hide-cursor': !controlsVisible && !idle, light }"
+    :class="{ idle, 'hide-cursor': !controlsVisible && !idle, light, still }"
     :style="style"
     role="dialog"
     aria-modal="true"
@@ -441,5 +460,9 @@ onBeforeUnmount(() => {
   .bar span {
     transition: none;
   }
+}
+/* After a long idle period (and whenever the window is hidden, see app.css) the backdrop stops drifting. */
+.ambient.still .blob {
+  animation-play-state: paused;
 }
 </style>

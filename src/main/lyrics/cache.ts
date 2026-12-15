@@ -16,6 +16,10 @@ export type CacheFs = {
   writeFile(path: string, data: string, encoding: "utf8"): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   mkdir(path: string, options: { recursive: true }): Promise<unknown>;
+  /** Optional: lets the cache refuse an oversized file before reading it. */
+  stat?(path: string): Promise<{ size: number }>;
+  /** Optional: removes a leftover temp file after a failed write. */
+  rm?(path: string, options: { force: true }): Promise<unknown>;
 };
 
 export type LyricsCacheOptions = {
@@ -24,6 +28,8 @@ export type LyricsCacheOptions = {
   dirname(path: string): string;
   maxBytes?: number;
   maxEntries?: number;
+  /** A cache file bigger than this is not read; it is moved aside to <file>.bad. Default 8 MB. */
+  maxFileBytes?: number;
   now?: () => number;
   saveDelayMs?: number;
   log?: (message: string, error?: unknown) => void;
@@ -36,6 +42,8 @@ export const SYNCED_TTL_MS = 60 * DAY;
 export const PLAIN_TTL_MS = 14 * DAY;
 export const NOT_FOUND_TTL_MS = 3 * DAY;
 const FILE_VERSION = 1;
+const DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024;
+let tempCounter = 0;
 
 export function ttlFor(result: LrclibResult): number {
   if (result.kind === "synced" || result.kind === "instrumental") return SYNCED_TTL_MS;
@@ -71,11 +79,13 @@ export class LyricsCache {
   private dirty = false;
   private readonly maxBytes: number;
   private readonly maxEntries: number;
+  private readonly maxFileBytes: number;
   private readonly now: () => number;
 
   constructor(private readonly options: LyricsCacheOptions) {
     this.maxBytes = options.maxBytes ?? 8 * 1024 * 1024;
     this.maxEntries = options.maxEntries ?? 2000;
+    this.maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
     this.now = options.now ?? Date.now;
   }
 
@@ -89,8 +99,28 @@ export class LyricsCache {
 
   private load(): Promise<void> {
     this.loading ??= (async () => {
+      const { file, fs } = this.options;
+      let raw: string;
       try {
-        const parsed = JSON.parse(await this.options.fs.readFile(this.options.file, "utf8")) as { version?: number; entries?: unknown };
+        if (fs.stat) {
+          const { size } = await fs.stat(file);
+          if (size > this.maxFileBytes) {
+            await this.quarantine(`the file is ${size} bytes`);
+            return;
+          }
+        }
+        raw = await fs.readFile(file, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") this.options.log?.("Lyrics cache could not be read; starting empty", error);
+        return;
+      }
+      try {
+        // A read that raced a bigger write still has to respect the cap (stat is optional).
+        if (raw.length > this.maxFileBytes) {
+          await this.quarantine("the file is too large");
+          return;
+        }
+        const parsed = JSON.parse(raw) as { version?: number; entries?: unknown };
         if (parsed?.version !== FILE_VERSION || !Array.isArray(parsed.entries)) return;
         const now = this.now();
         for (const item of parsed.entries) {
@@ -101,10 +131,22 @@ export class LyricsCache {
         }
         this.evict();
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") this.options.log?.("Lyrics cache could not be read; starting empty", error);
+        this.options.log?.("Lyrics cache could not be read; starting empty", error);
+        await this.quarantine("it is not valid JSON");
       }
     })();
     return this.loading;
+  }
+
+  /** Moves an unusable cache file aside (replacing an older .bad) so it is neither read again nor overwritten blindly. */
+  private async quarantine(reason: string): Promise<void> {
+    const { file, fs } = this.options;
+    try {
+      await fs.rename(file, `${file}.bad`);
+      this.options.log?.(`Lyrics cache moved to ${file}.bad: ${reason}`);
+    } catch (error) {
+      this.options.log?.("Lyrics cache could not be moved aside", error);
+    }
   }
 
   private insert(key: string, entry: LyricsCacheEntry): void {
@@ -183,13 +225,15 @@ export class LyricsCache {
         version: FILE_VERSION,
         entries: [...this.entries.entries()].map(([key, { value, storedAt, expiresAt }]) => [key, { value, storedAt, expiresAt }])
       });
-      const temp = `${this.options.file}.tmp`;
+      // A temp name per process and write, so two instances (or an interrupted write) never share a file.
+      const temp = `${this.options.file}.${process.pid}-${++tempCounter}.tmp`;
       try {
         await this.options.fs.mkdir(this.options.dirname(this.options.file), { recursive: true });
         await this.options.fs.writeFile(temp, data, "utf8");
         await this.options.fs.rename(temp, this.options.file);
       } catch (error) {
         this.dirty = true;
+        await this.options.fs.rm?.(temp, { force: true }).catch((): void => undefined);
         this.options.log?.("Lyrics cache could not be written", error);
       }
     });

@@ -12,6 +12,9 @@ import { createHistoryBridge } from "~shared/history";
 import { WindowsEventArguments } from "~shared/types";
 import MemoryStore from "../../store-ipc/memory-store";
 
+/** A boolean, or an object when the main process has more to say. false / ok:false means cancelled or failed. */
+type MaintenanceResult = boolean | { ok: true; path?: string } | { ok: false; reason?: string };
+
 const store = new Store<SettingsSnapshot>();
 const memoryStore = new MemoryStore<MemoryStoreSchema>();
 
@@ -85,6 +88,12 @@ const api = {
   openRepository: () => ipcRenderer.send("app:openRepository"),
   checkForUpdates: () => ipcRenderer.send("app:checkForUpdates"),
   openReleases: () => ipcRenderer.send("app:openReleases"),
+  /** Support tools (src/main diagnostics). Reset asks for confirmation in the main process. */
+  maintenance: {
+    openLogsFolder: (): Promise<boolean> => ipcRenderer.invoke("diagnostics:openLogs"),
+    exportDiagnostics: (): Promise<MaintenanceResult> => ipcRenderer.invoke("diagnostics:export"),
+    resetAllData: (): Promise<MaintenanceResult> => ipcRenderer.invoke("diagnostics:reset")
+  },
   getTrueFilePath: (file: File) => webUtils.getPathForFile(file),
   listPlugins: async (): Promise<Array<{ id: string; name: string; permissions: string[] }>> => await ipcRenderer.invoke("plugins:list")
 };

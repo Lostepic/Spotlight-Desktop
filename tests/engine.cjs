@@ -233,7 +233,7 @@ function fakeTimers() {
     const config = { deviceName: "Desk", volume: 0.4 };
     const env = {
       bridge: {
-        getToken: async () => (tokens.length ? tokens.shift() : null),
+        getToken: options.getToken ?? (async () => (tokens.length ? tokens.shift() : null)),
         getConfig: async () => ({ ...config }),
         emit: event => events.push(plain(event)),
         onCommand: callback => {
@@ -437,6 +437,31 @@ function fakeTimers() {
   }
   console.log("PASS: the engine page's CSP matches ENGINE_CSP and allows no local WebSockets");
 
+  // Transient token failures (offline) are retried with backoff and never reported as an authentication error.
+  {
+    let attempts = 0;
+    const t = makeController({
+      getToken: async () => {
+        if (++attempts <= 2) throw new Error("token-unavailable");
+        return "token-ok";
+      }
+    });
+    await t.controller.start();
+    await tick();
+    const [player] = t.sdk.players;
+    const received = [];
+    player.options.getOAuthToken(token => received.push(token));
+    await tick();
+    assert.deepEqual(received, [], "no token yet");
+    assert.ok(!t.events.some(event => event.type === "error" && event.kind === "authentication"), "a network failure is not an authentication error");
+    await t.timers.runAll();
+    await t.timers.runAll();
+    assert.deepEqual(received, ["token-ok"], "the token request is retried until main can answer");
+    assert.equal(attempts, 3);
+    assert.ok(!t.events.some(event => event.type === "error" && event.kind === "authentication"));
+  }
+  console.log("PASS: a transient token failure is retried without an authentication error");
+
   // Widevine: a failed installation (offline on first run) is retried by the next call; success is cached.
   {
     let attempts = 0;
@@ -586,7 +611,7 @@ function fakeTimers() {
   assert.equal(await pending, true);
   assert.equal(await host.control("setVolume", Number.NaN), false);
   const timedOut = await host.control("pause", undefined, 10);
-  assert.equal(timedOut, false);
+  assert.equal(timedOut, "timeout", "no answer is reported as a timeout, not as a failure (the call may have happened)");
 
   // recover() is throttled right after registering, then recreates the player.
   host.recover("test");
@@ -653,6 +678,102 @@ function fakeTimers() {
   assert.equal(await host.getToken(), null);
   await host.stop();
   console.log("PASS: the host tracks readiness, answers player calls, recovers, and reports Widevine/Premium/sign-in problems");
+
+  // Host: transient token failures, crash cap with a slow retry, unresponsive window, resume, forced recovery.
+  {
+    const account = Object.assign(new EventEmitter(), {
+      signedIn: true,
+      failure: null,
+      isSignedIn() {
+        return this.signedIn;
+      },
+      hasEngineScopes: () => true,
+      async getAccessToken() {
+        if (this.failure) throw this.failure;
+        return "access";
+      }
+    });
+    const memory2 = {};
+    const host2 = new EngineHost({
+      store: { get: key => storeValues[key], onDidChange: () => () => {} },
+      memoryStore: { get: key => memory2[key], set: (key, value) => (memory2[key] = value) },
+      account,
+      preload: "/app/engine/preload.cjs",
+      page: { file: "/app/engine/index.html" },
+      packaged: true,
+      devTools: () => false,
+      isQuitting: () => false
+    });
+    host2.start();
+    await host2.sync();
+    const firstWindow = windows.at(-1);
+
+    // A network problem rejects (the page retries); a rejected sign-in answers null (authentication error).
+    account.failure = Object.assign(new Error("offline"), { name: "SpotifyApiError", code: "NETWORK" });
+    await assert.rejects(host2.getToken(), /token-unavailable/);
+    account.failure = Object.assign(new Error("busy"), { name: "SpotifyApiError", code: "SERVER_ERROR" });
+    await assert.rejects(host2.getToken(), /token-unavailable/);
+    account.failure = new Error("fetch failed");
+    await assert.rejects(host2.getToken(), /token-unavailable/, "an unexpected failure (timeout) is transient too");
+    account.failure = Object.assign(new Error("revoked"), { name: "SpotifyApiError", code: "UNAUTHORIZED" });
+    assert.equal(await host2.getToken(), null);
+    account.failure = null;
+    assert.equal(await host2.getToken(), "access");
+
+    // Unresponsive for 15 s: the window is destroyed and recreated. Responding again cancels that.
+    firstWindow.webContents.emit("unresponsive");
+    assert.ok(host2.unresponsiveTimer, "a restart is scheduled");
+    firstWindow.webContents.emit("responsive");
+    assert.equal(host2.unresponsiveTimer, null);
+    firstWindow.webContents.emit("unresponsive");
+    assert.equal(host2.unresponsiveTimer._idleTimeout, 15_000);
+    host2.unresponsiveTimer._onTimeout();
+    assert.equal(firstWindow.destroyed, true, "an engine window that stays unresponsive is closed");
+    assert.equal(host2.restartTimer._idleTimeout, 1_000, "and recreated shortly");
+    clearTimeout(host2.restartTimer);
+    host2.crashes = [];
+    await host2.sync();
+    assert.equal(windows.at(-1) === firstWindow, false);
+
+    // More than three crashes a minute: stop restarting quickly, but try again in five minutes.
+    for (let crash = 0; crash < 4; crash++) {
+      windows.at(-1).webContents.emit("render-process-gone", {}, { reason: "crashed", exitCode: 1 });
+      if (crash < 3) {
+        assert.equal(host2.restartTimer._idleTimeout, 1_000);
+        clearTimeout(host2.restartTimer);
+        await host2.sync();
+      }
+    }
+    assert.equal(memory2.engineStatus.state, "error");
+    assert.match(memory2.engineStatus.message, /few minutes/);
+    assert.equal(host2.restartTimer._idleTimeout, 300_000, "a slow retry is scheduled after too many crashes");
+    clearTimeout(host2.restartTimer);
+    host2.crashes = [];
+    await host2.sync();
+    assert.equal(memory2.engineStatus.state, "starting", "the slow retry creates the engine again");
+
+    // Waking up from sleep while registered: the provider is told (device list and SDK state may be stale).
+    host2.handleEvent({ type: "ready", deviceId: DEVICE });
+    let resumed = 0;
+    host2.on("resumed", () => resumed++);
+    powerMonitor.emit("resume");
+    assert.equal(host2.resumeNotifyTimer._idleTimeout, 2_000);
+    host2.resumeNotifyTimer._onTimeout();
+    assert.equal(resumed, 1);
+
+    // Forced recovery (Spotify answered 404 for the device) ignores the grace period but not a repeat within 15 s.
+    const gone = [];
+    host2.on("notReady", id => gone.push(id));
+    host2.recover("404");
+    assert.deepEqual(gone, [], "unforced recovery waits for the grace period after registering");
+    host2.recover("404", true);
+    assert.deepEqual(gone, [DEVICE]);
+    host2.handleEvent({ type: "ready", deviceId: DEVICE });
+    host2.recover("404 again", true);
+    assert.deepEqual(gone, [DEVICE], "forced recoveries are at least 15 seconds apart");
+    await host2.stop();
+  }
+  console.log("PASS: the host retries transient token failures, restarts hung or crashed engines and tells the provider about sleep");
 
   // Provider: the engine is picked after the preferred and the active device, before other computers.
   const electron = { shell: { openExternal: async () => {} } };

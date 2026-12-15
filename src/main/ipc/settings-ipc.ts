@@ -95,8 +95,10 @@ export function registerSettingsIpc(context: AppContext): void {
     const command = parsePlayerCommand({ type: "transferToDevice", deviceId, ...(play === undefined ? {} : { play }) });
     if (!command) return false;
     try {
-      await context.playback.execute(command);
-      return true;
+      // executeChecked: a rejected transfer (device gone, Spotify unreachable) must not look like a success.
+      const result = await context.playback.executeChecked(command);
+      if (!result.ok) log.warn("Could not transfer playback", result.message);
+      return result.ok;
     } catch {
       log.warn("Could not transfer playback");
       return false;

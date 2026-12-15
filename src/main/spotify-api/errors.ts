@@ -97,6 +97,25 @@ export function mapApiError(status: number, body: unknown, retryAfterMs?: number
   return new SpotifyApiError("UNKNOWN", message, status, reason);
 }
 
+/** An AbortSignal that fires after ms, or undefined where AbortSignal.timeout does not exist (some test sandboxes). */
+export function timeoutSignal(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined;
+}
+
+/** A failed or timed-out request as a NETWORK error (a timeout surfaces as a TimeoutError / AbortError). */
+export function networkError(error: unknown): SpotifyApiError {
+  // Duck-typed: the DOMException of an aborted fetch is not always an `instanceof Error` here.
+  const { name, message } = (error && typeof error === "object" ? error : {}) as { name?: unknown; message?: unknown };
+  if (name === "TimeoutError" || name === "AbortError") return new SpotifyApiError("NETWORK", "The request to Spotify timed out");
+  return new SpotifyApiError("NETWORK", typeof message === "string" && message ? message : "Network error");
+}
+
+/** Failures worth retrying later: the network, Spotify's servers or a rate limit. UNAUTHORIZED and the like are not. */
+export function isTransientError(error: unknown): boolean {
+  if (!isSpotifyApiError(error)) return true; // timeouts and other unexpected failures: the session itself was not rejected
+  return error.code === "NETWORK" || error.code === "SERVER_ERROR" || error.code === "RATE_LIMITED" || error.code === "QUOTA_EXCEEDED";
+}
+
 export function isSpotifyApiError(error: unknown, code?: SpotifyErrorCode): error is SpotifyApiError {
   // Duck-typed as well, so errors from another bundle or realm (tests) are recognised.
   const isApiError =
@@ -107,7 +126,7 @@ export function isSpotifyApiError(error: unknown, code?: SpotifyErrorCode): erro
 
 /** A short, user-facing explanation for status lines in the UI. */
 export function describeError(error: unknown): string {
-  if (!(error instanceof SpotifyApiError)) return "Could not reach Spotify.";
+  if (!isSpotifyApiError(error)) return "Could not reach Spotify.";
   switch (error.code) {
     case "NO_ACTIVE_DEVICE":
       return "No active Spotify device. Open the Spotify app or pick a device.";

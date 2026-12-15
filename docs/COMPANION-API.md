@@ -13,7 +13,7 @@ Source: `src/main/integrations/companion-server/**`.
 
 | Version | Shape                                                                                | Use it for                                                                                  |
 | ------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `v1`    | The JSON shape of the YTMDesktop companion API (`player`, `video`, numeric states).  | Existing YTMDesktop Stream Deck plugins and scripts: change the port to 9873 and they work. |
+| `v1`    | The JSON shape of the YTM Desktop companion API (`player`, `video`, numeric states).  | Existing YTM Desktop Stream Deck plugins and scripts: change the port to 9873 and they work. |
 | `v2`    | The app's own `PlayerSnapshot` and `PlayerCommand` types (`src/shared/playback.ts`). | New clients. Spotify URIs, milliseconds, device and Connect commands.                       |
 
 `GET /metadata` returns `{ "apiVersions": ["v1", "v2"] }`.
@@ -48,7 +48,7 @@ A token from the pairing flow works with both versions.
 
 Pairing again with the same `appId` replaces that app's previous token.
 
-## v1 (YTMDesktop compatible)
+## v1 (YTM Desktop compatible)
 
 ### `GET /api/v1/state`
 
@@ -81,7 +81,7 @@ Rate limit: 1 request per 100 ms per token. Use the realtime socket for updates.
     "metadataFilled": true
   },                            // or null
   "playlistId": "spotify:playlist:...",   // current context URI or null
-  // Spotlight additions, ignored by YTMDesktop clients:
+  // Spotlight additions, ignored by YTM Desktop clients:
   "provider": "connect",        // always "connect" (earlier versions also reported "web")
   "shuffle": false,
   "device": { "id": "...", "name": "...", "type": "Computer" }   // Connect device or null
@@ -215,7 +215,7 @@ HTTP errors are JSON with `statusCode`, `code`, `error` and `message`.
 | `PLAYER_TIME_OUT`                                                                                                 | 504    | The provider did not answer within 30 s                                     |
 | (rate limit)                                                                                                      | 429    | Too many requests                                                           |
 
-## Porting a YTMDesktop Stream Deck plugin
+## Porting a YTM Desktop Stream Deck plugin
 
 1. Change the port from 9863 to 9873 and give the plugin its own `appId`.
 2. Treat `video.id` / `videoId` as opaque strings. They are Spotify URIs.

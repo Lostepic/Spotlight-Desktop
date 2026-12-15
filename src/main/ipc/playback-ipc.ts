@@ -1,7 +1,7 @@
 import { ipcMain } from "electron";
 import playerStateStore from "../player-state-store";
 import type { AppContext } from "../app-context";
-import { BrowsePage, parsePlayerCommand, PlayerSnapshot } from "../../shared/playback";
+import { BrowsePage, CommandResult, isSpotifyUri, parsePlayerCommand, PlayerSnapshot } from "../../shared/playback";
 
 // OWNER: ui agent. Renderer-facing playback channels for the desktop UI (main window).
 //
@@ -11,6 +11,11 @@ import { BrowsePage, parsePlayerCommand, PlayerSnapshot } from "../../shared/pla
 //   playback:search       invoke  (query: string) => BrowseResult    main window
 //   playback:browse       invoke  (page: BrowsePage) => BrowseResult main window
 //   playback:listDevices  invoke  () => PlaybackDevice[]             main window, settings window
+//   playback:executeChecked invoke (command: PlayerCommand) => CommandResult   main window: like playback:execute but answers
+//                                                                    {ok, message?} (Add to queue, Play on picker). Add to queue is
+//                                                                    {type: "addToQueue", uri}.
+//   playback:getContextItems invoke (uri: string, offset?: number) => ContextItemsPage | null   main window: tracks of an album /
+//                                                                    playlist, albums of an artist, Liked Songs (see ContextItemsPage)
 
 const browsePages = new Set<BrowsePage>(["home", "explore", "library"]);
 export const PLAYBACK_QUERY_LIMIT = 200;
@@ -20,6 +25,30 @@ export function registerPlaybackIpc(context: AppContext): void {
     if (!context.senderIs(event, "main")) return;
     const command = parsePlayerCommand(input);
     if (command) void context.playback.execute(command);
+  });
+
+  ipcMain.handle("playback:executeChecked", async (event, input: unknown): Promise<CommandResult> => {
+    if (!context.senderIs(event, "main")) return { ok: false, message: "Not allowed." };
+    const command = parsePlayerCommand(input);
+    if (!command) return { ok: false, message: "That command is not valid." };
+    return context.playback.executeChecked(command);
+  });
+
+  ipcMain.handle("playback:getContextItems", async (event, uri: unknown, offset?: unknown) => {
+    if (!context.senderIs(event, "main") || !isSpotifyUri(uri)) return null;
+    const start = typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0 && offset <= 100_000 ? offset : 0;
+    return context.playback.getContextItems(uri, start);
+  });
+
+  ipcMain.handle("playback:libraryContains", async (event, uris: unknown) => {
+    if (!context.senderIs(event, "main") || !Array.isArray(uris) || uris.length === 0 || uris.length > 200) return null;
+    if (!uris.every(uri => isSpotifyUri(uri))) return null;
+    return context.playback.libraryContains(uris as string[]);
+  });
+
+  ipcMain.handle("playback:setSaved", async (event, uri: unknown, saved: unknown): Promise<CommandResult> => {
+    if (!context.senderIs(event, "main") || !isSpotifyUri(uri) || typeof saved !== "boolean") return { ok: false, message: "Not allowed." };
+    return context.playback.setSaved(uri, saved);
   });
 
   ipcMain.handle("playback:getState", event => {

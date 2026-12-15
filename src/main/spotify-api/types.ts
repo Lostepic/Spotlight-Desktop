@@ -121,6 +121,11 @@ export type ApiSimplePlaylist = {
   tracks?: { total?: number | null } | null;
 };
 
+/** GET /playlists/{id}/items. The February 2026 API calls the entry `item`; older responses used `track`. */
+export type ApiPlaylistItem = { added_at?: string | null; item?: ApiPlayable | null; track?: ApiPlayable | null; is_local?: boolean | null };
+
+export type ApiSavedTrack = { added_at?: string | null; track?: ApiTrack | null };
+
 export type ApiSavedAlbum = { added_at?: string | null; album?: ApiSimpleAlbum | null };
 
 export type ApiPlayHistory = { track?: ApiTrack | null; played_at?: string | null; context?: { uri?: string | null; type?: string | null } | null };

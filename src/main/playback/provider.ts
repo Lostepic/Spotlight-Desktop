@@ -3,7 +3,17 @@ import type Conf from "conf";
 import type MemoryStore from "../memory-store";
 import type { EngineHandle } from "../engine/types";
 import type { MemoryStoreSchema, StoreSchema } from "../../shared/store/schema";
-import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlaybackProviderId, PlayerCommand, PlayerSnapshot } from "../../shared/playback";
+import type {
+  BrowsePage,
+  BrowseResult,
+  CommandResult,
+  ContextItemsPage,
+  MediaItem,
+  PlaybackDevice,
+  PlaybackProviderId,
+  PlayerCommand,
+  PlayerSnapshot
+} from "../../shared/playback";
 
 /** What the application gives the provider. Providers must not reach into application.ts. */
 export interface PlaybackProviderContext {
@@ -39,6 +49,9 @@ export interface PlaybackProvider {
   on<K extends keyof PlaybackProviderEvents>(event: K, listener: (...args: PlaybackProviderEvents[K]) => void): this;
   off<K extends keyof PlaybackProviderEvents>(event: K, listener: (...args: PlaybackProviderEvents[K]) => void): this;
 
+  /** Like execute(), but reports whether the command worked (and why not). */
+  executeChecked?(command: PlayerCommand): Promise<CommandResult>;
+
   // Optional capabilities. The manager returns an empty result when a provider lacks one.
 
   /** Search. null when there is nothing to show (e.g. signed out). */
@@ -51,6 +64,14 @@ export interface PlaybackProvider {
   listPlaylists?(): Promise<MediaItem[]>;
   /** A queue view (Small Display "Up Next") opened or closed; providers may refresh the queue more eagerly while watched. */
   setQueueWatched?(watched: boolean): void;
+  /** Whether any window that shows live playback progress is visible; providers may poll more slowly while none is. */
+  setPollingVisibility?(visible: boolean): void;
+  /** One page of an album's / playlist's / artist's / Liked Songs' contents (null when not available). */
+  getContextItems?(uri: string, offset?: number): Promise<ContextItemsPage | null>;
+  /** Which songs/albums are in the user's library; null when unknown. */
+  libraryContains?(uris: string[]): Promise<boolean[] | null>;
+  /** Save (true) or remove (false) a song, episode or album in the library. */
+  setSaved?(uri: string, saved: boolean): Promise<CommandResult>;
 }
 
 /** Convenience base class with a typed emitter. Providers may extend it. */

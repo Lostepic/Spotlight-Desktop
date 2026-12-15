@@ -6,6 +6,7 @@ import SleepTimerChip from "./SleepTimerChip.vue";
 import DevicePicker from "./DevicePicker.vue";
 import UiTruncate from "./ui/UiTruncate.vue";
 import { formatTime, useLiveProgress } from "./player-clock";
+import { useSeek } from "./seek-input";
 
 // Desktop player bar (main window) and, with `compact`, the always-on-top mini-player.
 // Desktop: three columns (track | transport + seek | extras). The side columns share the leftover width equally so
@@ -26,22 +27,23 @@ const deviceButton = ref<HTMLButtonElement | null>(null);
 const title = computed(() => (props.player.ready ? props.player.title : "Nothing playing"));
 const artist = computed(() => (props.player.ready ? props.player.artist : props.compact ? "Start something in Spotlight" : "Pick something to play"));
 const failedArtwork = ref("");
-const seekDraft = ref<number | null>(null);
 const volumeDraft = ref<number | null>(null);
 const liveProgress = useLiveProgress(() => props.player);
-const progress = computed(() => seekDraft.value ?? liveProgress.value);
-const volume = computed(() => volumeDraft.value ?? props.player.volume);
 const seekable = computed(() => props.player.ready && props.player.duration > 0);
+const seeking = useSeek({
+  progress: () => liveProgress.value,
+  duration: () => props.player.duration,
+  seekable: () => seekable.value,
+  commit: seconds => emit("command", "seekTo", seconds)
+});
+const progress = computed(() => seeking.draft.value ?? liveProgress.value);
+const volume = computed(() => volumeDraft.value ?? props.player.volume);
 const badge = computed(() => deviceBadge(props.player));
 const repeatLabel = computed(() => ({ off: "Repeat off", context: "Repeat all", track: "Repeat one" })[props.player.repeatMode] ?? "Repeat off");
 watch(
   () => props.player.title,
-  () => (seekDraft.value = null)
+  () => seeking.reset()
 );
-function seek() {
-  if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", Math.min(seekDraft.value, props.player.duration));
-  seekDraft.value = null;
-}
 function changeVolume() {
   if (volumeDraft.value !== null) emit("command", "setVolume", volumeDraft.value);
   volumeDraft.value = null;
@@ -83,7 +85,7 @@ function wheelVolume(event: WheelEvent) {
       <button
         v-if="!compact"
         class="icon like fill-pressed"
-        :aria-label="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
+        aria-label="Liked Songs"
         :title="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
         :aria-pressed="player.liked"
         :disabled="!player.ready"
@@ -136,7 +138,7 @@ function wheelVolume(event: WheelEvent) {
           <span class="spacer" aria-hidden="true"></span>
           <button
             class="icon fill-pressed"
-            :aria-label="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
+            aria-label="Liked Songs"
             :title="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
             :aria-pressed="player.liked"
             :disabled="!player.ready"
@@ -162,9 +164,11 @@ function wheelVolume(event: WheelEvent) {
           :aria-valuetext="`${formatTime(progress)} of ${formatTime(player.duration)}`"
           :disabled="!seekable"
           :style="{ '--fill': (seekable ? (progress / player.duration) * 100 : 0) + '%' }"
-          @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
-          @change="seek"
-          @blur="seekDraft = null"
+          @input="seeking.onInput"
+          @keydown="seeking.onKeydown"
+          @keyup="seeking.onKeyup"
+          @change="seeking.onChange"
+          @blur="seeking.onBlur"
         />
         <span v-if="!compact" class="time">{{ formatTime(player.duration) }}</span>
       </div>
@@ -599,6 +603,37 @@ input[type="range"]:disabled::-webkit-slider-runnable-track {
 @media (max-height: 156px) {
   .compact .device {
     display: none;
+  }
+}
+
+/* Forced colors (high contrast): borders replace tints and shadows; the play button is an outlined disc. */
+@media (forced-colors: active) {
+  .player-bar {
+    border-top: 1px solid CanvasText;
+  }
+  .play,
+  .art {
+    border: 1px solid ButtonText;
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .play:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .device-button,
+  .device-button.remote {
+    border: 1px solid ButtonText;
+    color: ButtonText;
+  }
+  .device-copy small,
+  .device-copy span,
+  .idle .copy .artist {
+    color: ButtonText;
+  }
+  .icon[aria-pressed="true"]:not(.fill-pressed, :disabled)::after {
+    background: HighlightText;
   }
 }
 </style>

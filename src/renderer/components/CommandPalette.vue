@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { THEMES } from "~shared/themes";
-import type { SmallDisplayPlayer } from "~shared/small-display";
+import { opensDetailPage, parseSpotifyLink, type SmallDisplayPlayer } from "~shared/small-display";
 import {
   buildPaletteCommands,
   INACTIVE_SLEEP_TIMER,
@@ -20,6 +20,7 @@ import UiModal from "./ui/UiModal.vue";
 // Command palette (Ctrl+K / Cmd+K): fuzzy search over app and playback commands plus provider
 // search results. Keyboard-first: ↑/↓ choose, Enter runs, Esc closes,
 // Backspace on an empty field leaves the playlist picker. Combobox + listbox semantics.
+// Paste a Spotify link or URI and it becomes "Play" (and "Open" for albums, playlists and artists).
 // Rendered by the shared UiModal on the palette layer (teleported, scrim, focus restore); the field and the footer
 // stay put and only the result list scrolls.
 
@@ -35,7 +36,7 @@ const props = withDefaults(
   }>(),
   { smallDisplay: false, compact: false, hostActions: () => [], shortcut: true }
 );
-const emit = defineEmits<{ host: [action: PaletteHostAction]; openChange: [open: boolean] }>();
+const emit = defineEmits<{ host: [action: PaletteHostAction]; openChange: [open: boolean]; openLink: [uri: string] }>();
 
 const bridge = window.spotlight as unknown as PartialPowerBridge;
 const playback = window.spotlight.playback;
@@ -62,6 +63,37 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined;
 const listId = `palette-list-${Math.random().toString(36).slice(2, 8)}`;
 const optionId = (index: number) => `${listId}-option-${index}`;
 
+/** In-app shortcut hints for entries the shared command list does not know about (see ConnectHome.vue). */
+const SHORTCUT_HINTS: Record<string, string> = {
+  toggleLike: "Ctrl+L",
+  openQueue: "Ctrl+Q",
+  openStats: "Ctrl+4",
+  openNowPlaying: "Ctrl+5",
+  openLyrics: "Ctrl+6"
+};
+const withHints = (list: PaletteEntry[]) =>
+  mac ? list : list.map(entry => (SHORTCUT_HINTS[entry.id] && !entry.hint ? { ...entry, hint: SHORTCUT_HINTS[entry.id] } : entry));
+
+type LinkEntry = PaletteEntry & { openInApp?: boolean };
+/** "Open link or URI": a pasted Spotify link turns into Play (and Open for pages) entries. */
+function linkEntries(uri: string): LinkEntry[] {
+  const kind = /^spotify:([a-z]+):/.exec(uri)?.[1] ?? "item";
+  const entries: LinkEntry[] = [];
+  if (props.smallDisplay === false && props.compact === false && (opensDetailPage(uri) || kind === "artist")) {
+    entries.push({
+      id: "link-open",
+      title: `Open ${kind}`,
+      subtitle: uri,
+      group: "Suggested",
+      icon: "open_in_new",
+      action: { kind: "playUri", uri },
+      openInApp: true
+    });
+  }
+  entries.push({ id: "link-play", title: `Play ${kind}`, subtitle: uri, group: "Suggested", icon: "play_arrow", action: { kind: "playUri", uri } });
+  return entries;
+}
+
 const commands = computed(() =>
   buildPaletteCommands({
     ready: props.player.ready,
@@ -79,11 +111,14 @@ const commands = computed(() =>
     themes: typeof bridge.appearance?.setTheme === "function" ? THEMES : []
   })
 );
+const hintedCommands = computed(() => withHints(commands.value));
 
 const entries = computed<PaletteEntry[]>(() => {
   const text = query.value.trim();
   if (view.value === "playlists") return rankPaletteEntries(text, playlists.value, 100);
-  const ranked = rankPaletteEntries(text, commands.value, text ? 8 : 60);
+  const link = parseSpotifyLink(text);
+  if (link) return linkEntries(link);
+  const ranked = rankPaletteEntries(text, hintedCommands.value, text ? 8 : 60);
   const items = [...quickActions(text, { ready: props.player.ready }), ...ranked];
   if (text.length >= 2) items.push(...results.value);
   return items;
@@ -107,7 +142,7 @@ watch(query, value => {
   if (searchTimer) clearTimeout(searchTimer);
   const text = value.trim();
   const generation = ++searchGeneration;
-  if (text.length < 2) {
+  if (text.length < 2 || parseSpotifyLink(text)) {
     results.value = [];
     searching.value = false;
     return;
@@ -182,6 +217,10 @@ async function showPlaylists() {
 
 async function run(entry: PaletteEntry | undefined) {
   if (!entry) return;
+  if ((entry as LinkEntry).openInApp && entry.action.kind === "playUri") {
+    closePalette();
+    return emit("openLink", entry.action.uri);
+  }
   const action = entry.action;
   switch (action.kind) {
     case "player":

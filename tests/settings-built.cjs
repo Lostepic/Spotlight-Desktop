@@ -66,6 +66,10 @@ if (!process.versions.electron) {
         return true;
       }
       if (channel === "settings:getRedirectUri") return redirectUri;
+      if (channel === "diagnostics:openLogs" || channel === "diagnostics:export" || channel === "diagnostics:reset") {
+        saved.push([channel]);
+        return true;
+      }
       if (channel === "playback:listDevices")
         return [
           { id: "device1", name: "Living room", type: "Speaker" },
@@ -299,10 +303,22 @@ if (!process.versions.electron) {
         await showUpdate("ready", "Restart to update");
         await run("document.querySelector('.update-button').click()");
         await showUpdate("disabled", "View latest release");
+        assert.ok((await text()).includes("Updates are managed manually"));
         await run("[...document.querySelectorAll('.repository-button')].find(b => b.textContent.includes('View latest release')).click()");
         await waitFor("!document.querySelector('.update-check-button')");
         assert.deepEqual(actions, ["app:checkForUpdates", "app:restartApplicationForUpdate", "app:openReleases"]);
         console.log("PASS: Settings restores update progress, retries, restarts and links to manual releases");
+
+        // About > Support: logs folder, redacted diagnostics and reset (confirmation happens in the main process).
+        await run("document.querySelector('.logs-button').click()");
+        await run("document.querySelector('.diagnostics-button').click()");
+        await waitFor("document.body.innerText.includes('Diagnostics saved')");
+        await run("document.querySelector('.reset-button').click()");
+        for (let n = 0; n < 100 && !saved.some(entry => entry[0] === "diagnostics:reset"); n++) await sleep(30);
+        for (const channel of ["diagnostics:openLogs", "diagnostics:export", "diagnostics:reset"]) {
+          assert.ok(saved.some(entry => entry[0] === channel && entry.length === 1), channel + " was invoked without arguments");
+        }
+        console.log("PASS: Settings About opens the logs folder, exports diagnostics and requests a reset");
 
         // Layout: the title bar, search and content fit at the minimum size and larger; nothing scrolls sideways.
         window.webContents.setZoomFactor(1);

@@ -6,7 +6,7 @@ import { WindowsEventArguments } from "~shared/types";
 import { MemoryStoreSchema } from "~shared/store/schema";
 import MemoryStore from "../../store-ipc/memory-store";
 import type { SmallDisplayPlayer, SmallDisplayPresentation, SmallDisplayCommand, SmallDisplayQueue, SmallDisplayBrowsePage } from "~shared/small-display";
-import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot } from "~shared/playback";
+import type { BrowsePage, BrowseResult, CommandResult, ContextItemsPage, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot } from "~shared/playback";
 import type { LyricsState } from "~shared/lyrics";
 import { createHistoryBridge } from "~shared/history";
 import type { PlaylistToolsResult, SleepTimerRequest, SleepTimerStatus } from "~shared/palette";
@@ -30,8 +30,46 @@ const api = {
     onState: (callback: (value: PlayerSnapshot) => void) => subscribe("playback:state", callback),
     search: (query: string): Promise<BrowseResult> => ipcRenderer.invoke("playback:search", query),
     browse: (page: BrowsePage): Promise<BrowseResult> => ipcRenderer.invoke("playback:browse", page),
-    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices")
+    listDevices: (): Promise<PlaybackDevice[]> => ipcRenderer.invoke("playback:listDevices"),
+    /** Like execute, but answers whether it worked (Add to queue). Falls back to a generic message when the channel is missing. */
+    executeChecked: (command: PlayerCommand): Promise<CommandResult> =>
+      ipcRenderer.invoke("playback:executeChecked", command).then(
+        (result: CommandResult | null) => result ?? { ok: false, message: "That did not work. Try again." },
+        (): CommandResult => ({ ok: false, message: "That is not available in this version." })
+      ),
+    /** Tracks of an album or playlist (and an artist's albums), one page at a time. null: unavailable. */
+    getContextItems: (uri: string, offset = 0): Promise<ContextItemsPage | null> =>
+      ipcRenderer.invoke("playback:getContextItems", uri, offset).then(
+        (page: ContextItemsPage | null) => page ?? null,
+        (): null => null
+      ),
+    /** Which of these songs or albums are in the user's library (same order); null when unknown or unavailable. */
+    libraryContains: (uris: string[]): Promise<boolean[] | null> =>
+      ipcRenderer.invoke("playback:libraryContains", uris).then(
+        (value: boolean[] | null) => (Array.isArray(value) ? value : null),
+        (): null => null
+      ),
+    /** Save (true) or remove (false) a song or album in the library. */
+    setSaved: (uri: string, saved: boolean): Promise<CommandResult> =>
+      ipcRenderer.invoke("playback:setSaved", uri, saved).then(
+        (result: CommandResult | boolean | null) => (typeof result === "boolean" ? { ok: result } : (result ?? { ok: false })),
+        (): CommandResult => ({ ok: false, message: "That is not available in this version." })
+      )
   },
+  /** Links: copy or open a song, album or playlist on open.spotify.com, and links handed to Spotlight (src/main/application.ts). */
+  links: {
+    copy: (uri: string): Promise<boolean> => ipcRenderer.invoke("link:copy", uri).then(Boolean, () => false),
+    openInSpotify: (uri: string): Promise<boolean> => ipcRenderer.invoke("link:openInSpotify", uri).then(Boolean, () => false),
+    /** A spotlight://open/... link that arrived before this page was ready (cold start). Call once, then use onOpen. */
+    takePending: (): Promise<string | null> =>
+      ipcRenderer.invoke("link:takePending").then(
+        (uri: unknown) => (typeof uri === "string" ? uri : null),
+        (): string | null => null
+      ),
+    onOpen: (callback: (uri: string) => void) => subscribe("mainWindow:openLink", callback)
+  },
+  /** The network came back: ask the connection to retry now instead of waiting for its backoff (connect:retryNow). */
+  retryConnection: () => ipcRenderer.send("connect:retryNow"),
   /** Synced lyrics from LRCLIB (src/main/lyrics). Seeking reuses playback.execute({ type: "seekTo" }). */
   lyrics: {
     get: (): Promise<LyricsState | null> => ipcRenderer.invoke("lyrics:get"),
@@ -51,7 +89,13 @@ const api = {
   /** Add the current song to one of your playlists (src/main/playlist-tools.ts, needs a Connect sign-in). */
   playlists: {
     listWritable: (): Promise<PlaylistToolsResult<MediaItem[]>> => ipcRenderer.invoke("playlists:listWritable"),
-    addCurrent: (playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>> => ipcRenderer.invoke("playlists:addCurrent", playlistUri)
+    addCurrent: (playlistUri: string): Promise<PlaylistToolsResult<{ title: string }>> => ipcRenderer.invoke("playlists:addCurrent", playlistUri),
+    /** Add a song, episode or whole album to one of your playlists (playlists:addUri). */
+    addUri: (playlistUri: string, itemUri: string): Promise<PlaylistToolsResult<{ title: string }>> =>
+      ipcRenderer.invoke("playlists:addUri", playlistUri, itemUri).then(
+        (result: PlaylistToolsResult<{ title: string }>) => result,
+        (): PlaylistToolsResult<{ title: string }> => ({ ok: false, message: "That is not available in this version." })
+      )
   },
   /**
    * Spotify account setup for first-run onboarding in the main window (src/main/ipc/connect-ipc.ts,

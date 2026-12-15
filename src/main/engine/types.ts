@@ -12,7 +12,12 @@ export type EngineHostEvents = {
   playerState: [state: EnginePlayerState | null];
   /** Every status change (also published as memory key engineStatus). */
   status: [status: EngineStatus];
+  /** The computer woke up from sleep while the engine was registered: the SDK's state and Spotify's device list may be stale. */
+  resumed: [];
 };
+
+/** control(): true = done, false = failed or not possible (safe to use the Web API instead), "timeout" = no answer (the call may still have happened). */
+export type EngineControlResult = boolean | "timeout";
 
 /**
  * What the playback provider may use of the engine. Implemented by EngineHost; tests pass a fake.
@@ -31,12 +36,16 @@ export interface EngineHandle {
   /** The SDK's last player state while the engine is ready; null when playback is not on the engine. */
   readonly playerState: EnginePlayerState | null;
   /**
-   * An SDK player call on the engine. Resolves false when the engine is not ready, the call failed or timed out
-   * (callers fall back to the Web API). value: seek position in ms, or volume 0..1.
+   * An SDK player call on the engine. Resolves false when the engine is not ready or the call failed (callers fall
+   * back to the Web API) and "timeout" when it did not answer: next/previous may have been applied, so callers poll
+   * instead of sending them again. value: seek position in ms, or volume 0..1.
    */
-  control(action: EnginePlayerAction, value?: number): Promise<boolean>;
-  /** The engine's device is missing from /me/player/devices: recreate the player (throttled inside). */
-  recover(reason: string): void;
+  control(action: EnginePlayerAction, value?: number): Promise<EngineControlResult>;
+  /**
+   * The engine's device is missing from /me/player/devices: recreate the player (throttled inside). force = Spotify
+   * itself said the device does not exist (404): skip the grace period after registering.
+   */
+  recover(reason: string, force?: boolean): void;
   /**
    * Resolves with the device id once the engine is ready, or null after timeoutMs or right away when it cannot
    * become ready (disabled, unsupported, signed out, needs consent, account error).

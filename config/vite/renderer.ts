@@ -16,6 +16,11 @@ try {
   // A source archive can be built without Git. About will show the app version only.
 }
 
+/** The connect-src directive of a page's CSP meta tag and its sources. */
+const CONNECT_SRC = /connect-src ([^;"]*)/;
+const DEV_WEBSOCKETS = "ws://localhost:* ws://127.0.0.1:*";
+const LOCAL_WEBSOCKET = /\bwss?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[\d*]+)?/g;
+
 // https://vitejs.dev/config
 export default defineConfig({
   root: "src/renderer",
@@ -39,13 +44,28 @@ export default defineConfig({
   },
   plugins: [
     {
-      // Development only: let the engine page reach Vite's HMR WebSocket. The built page keeps the strict CSP
-      // (ENGINE_CSP in src/main/engine/session.ts), so the packaged engine cannot open local WebSockets.
-      name: "spotlight-engine-dev-csp",
+      // Development only: let every window reach Vite's HMR WebSocket. The pages in src keep the strict production CSP
+      // (no ws: sources); this is the only place that adds them, and only while serving.
+      name: "spotlight-dev-csp",
       apply: "serve",
-      transformIndexHtml(html, context) {
-        if (!context.filename.replace(/\\/g, "/").endsWith("/engine/index.html")) return html;
-        return html.replace("connect-src 'self'", "connect-src 'self' ws://localhost:* ws://127.0.0.1:*");
+      transformIndexHtml(html) {
+        return html.replace(CONNECT_SRC, (_match, sources: string) => (sources.includes("ws://") ? _match : `connect-src ${sources} ${DEV_WEBSOCKETS}`));
+      }
+    },
+    {
+      // Production builds: no page may ship a local WebSocket source, whatever its source file says
+      // (tests/bundles.cjs asserts the same on the emitted pages).
+      name: "spotlight-production-csp",
+      apply: "build",
+      transformIndexHtml(html) {
+        return html.replace(
+          CONNECT_SRC,
+          (_match, sources: string) =>
+            `connect-src ${sources
+              .replace(LOCAL_WEBSOCKET, "")
+              .replace(/\s{2,}/g, " ")
+              .trim()}`
+        );
       }
     },
     vue({

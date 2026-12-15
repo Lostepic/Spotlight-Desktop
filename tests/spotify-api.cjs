@@ -26,6 +26,7 @@ async function load(file, mocks = {}) {
     console,
     URL,
     URLSearchParams,
+    AbortSignal,
     setTimeout,
     clearTimeout,
     require: name => mocks[name] ?? (name === "electron-log" ? quietLog : require(name))
@@ -122,7 +123,12 @@ const apiTrack = (id = ID, name = "Song") => ({
   assert.equal(tokens.refreshDelay(now + 10_000, now), 5_000, "never schedule a refresh in the past");
   assert.equal(tokens.refreshRetryDelay(0), 5_000);
   assert.equal(tokens.refreshRetryDelay(2), 20_000);
-  assert.equal(tokens.refreshRetryDelay(50), 300_000);
+  assert.equal(tokens.refreshRetryDelay(3), 40_000);
+  assert.equal(tokens.refreshRetryDelay(4), 60_000, "a PC that comes back online is retried at least every minute");
+  assert.equal(tokens.refreshRetryDelay(50), 60_000);
+  assert.equal(tokens.refreshRetryDelay(0, 120_000), 120_000, "Retry-After from a 429 wins when it is longer");
+  assert.equal(tokens.refreshRetryDelay(0, 2_000), 5_000, "a short Retry-After does not shorten the backoff");
+  assert.equal(tokens.refreshRetryDelay(0, 9_999_999), 300_000);
 
   const tokenRequests = [];
   const tokenFetch = async (url, init) => {
@@ -531,6 +537,275 @@ const apiTrack = (id = ID, name = "Song") => ({
 
     await provider.stop();
     assert.deepEqual(shellCalls, [], "the official app is not launched unless needed and allowed");
+  }
+
+  // ---------------------------------------------------------------- timeouts, retries and the shared rate limit
+  {
+    const { SpotifyApiClient: Client, collectPages } = await load("spotify-api/client.ts");
+
+    // E1: every request is aborted after a while; a hung connection ends in a NETWORK error.
+    const hung = calls => (url, init) => {
+      calls.push(url);
+      return new Promise((resolve, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+    };
+    const hungCalls = [];
+    const keepAlive = setInterval(() => {}, 20); // AbortSignal.timeout timers do not keep Node alive
+    const hungClient = new Client({ fetch: hung(hungCalls), getAccessToken: async () => "t", sleep: async () => {}, timeoutMs: 20 });
+    await assert.rejects(hungClient.getQueue(), error => error.code === "NETWORK" && /timed out/.test(error.message));
+    assert.equal(hungCalls.length, 3, "GETs are retried twice");
+    hungCalls.length = 0;
+    await assert.rejects(hungClient.next(), error => error.code === "NETWORK");
+    assert.equal(hungCalls.length, 1, "next is never sent twice");
+    hungCalls.length = 0;
+    await assert.rejects(hungClient.pause(), error => error.code === "NETWORK");
+    assert.equal(hungCalls.length, 2, "an idempotent write is retried once");
+    clearInterval(keepAlive);
+
+    // The token endpoint requests carry an abort signal too, and a timeout becomes NETWORK.
+    let tokenSignal = null;
+    await assert.rejects(
+      tokens.refreshAccessToken(
+        async (url, init) => {
+          tokenSignal = init.signal;
+          throw Object.assign(new Error("The operation timed out"), { name: "TimeoutError" });
+        },
+        { clientId: "c", refreshToken: "r" }
+      ),
+      error => error.code === "NETWORK" && /timed out/.test(error.message)
+    );
+    assert.ok(tokenSignal && typeof tokenSignal.aborted === "boolean", "token requests have an abort signal");
+
+    // E12: idempotent writes are retried once on 502/503/504; next/previous/queue never.
+    const calls = [];
+    const slept = [];
+    const responses = {
+      pause: [jsonResponse(503, null), jsonResponse(204)],
+      next: [jsonResponse(503, null), jsonResponse(204)],
+      queue: [jsonResponse(502, null), jsonResponse(204)]
+    };
+    const retrying = new Client({
+      fetch: async url => {
+        calls.push(url);
+        return responses[url.includes("pause") ? "pause" : url.includes("next") ? "next" : "queue"].shift();
+      },
+      getAccessToken: async () => "t",
+      sleep: async ms => slept.push(ms)
+    });
+    await retrying.pause();
+    assert.equal(calls.length, 2, "pause is retried once on 503");
+    assert.deepEqual(slept, [500]);
+    await assert.rejects(retrying.next(), error => error.code === "SERVER_ERROR");
+    assert.equal(calls.length, 3, "next is not retried");
+    await assert.rejects(retrying.addToQueue(`spotify:track:${ID}`), error => error.code === "SERVER_ERROR");
+    assert.equal(calls.length, 4, "adding to the queue is not retried");
+
+    // E12: one shared backoff. After a 429, background requests fail fast without touching the network and user
+    // commands wait once; a newer volume change replaces an older one that is still waiting.
+    let time = 1_000_000;
+    const requests = [];
+    const waits = [];
+    const limitedMs = [];
+    let first = true;
+    const shared = new Client({
+      fetch: async (url, init) => {
+        requests.push(`${init.method} ${url}`);
+        if (first) {
+          first = false;
+          return jsonResponse(429, null, { "retry-after": "3" });
+        }
+        return jsonResponse(204);
+      },
+      getAccessToken: async () => "t",
+      sleep: async ms => {
+        waits.push(ms);
+        await null; // commands started in the same tick all see the window before it passes
+        time += ms;
+      },
+      now: () => time,
+      onRateLimited: ms => limitedMs.push(ms)
+    });
+    await shared.setShuffle(true); // 429 -> waits the 3 s Retry-After and retries once
+    assert.deepEqual(limitedMs, [3000]);
+    assert.equal(requests.length, 2);
+    // Make the window active again by hand.
+    first = true;
+    time += 10;
+    await shared.getDevices().catch(() => {}); // 429 on a GET: window opens (retry-after 3 s), the retry succeeds
+    requests.length = 0;
+    waits.length = 0;
+    shared.rateLimitedUntil = time + 2000;
+    await assert.rejects(shared.getDevices(), error => error.code === "RATE_LIMITED" && error.retryAfterMs === 2000);
+    await assert.rejects(shared.getQueue(), error => error.code === "RATE_LIMITED");
+    assert.deepEqual(requests, [], "background requests fail fast while rate limited");
+    const results = await Promise.all([shared.setVolume(10), shared.setVolume(20), shared.pause()]);
+    assert.deepEqual(waits.length, 3, "each user command waits for the window once");
+    assert.equal(requests.filter(request => request.includes("volume")).length, 1, "the older volume change was replaced by the newer one");
+    assert.match(
+      requests.find(request => request.includes("volume")),
+      /volume_percent=20/
+    );
+    assert.equal(results.length, 3);
+    shared.rateLimitedUntil = time + 60_000;
+    await assert.rejects(shared.pause(), error => error.code === "RATE_LIMITED", "a long window is reported instead of waited for");
+
+    // Paging.
+    const offsets = [];
+    const pages = await collectPages(
+      async offset => {
+        offsets.push(offset);
+        return { items: Array.from({ length: 50 }, (_, i) => offset + i + 1), next: "more", total: 130 };
+      },
+      50,
+      3
+    );
+    assert.deepEqual(offsets, [0, 50, 100]);
+    assert.equal(pages.items.length, 150);
+    assert.equal(pages.truncated, true, "capped at maxPages");
+    const short = await collectPages(async offset => (offset === 0 ? { items: [1, 2, null], next: null, total: 2 } : null));
+    assert.deepEqual([...short.items], [1, 2]);
+    assert.equal(short.truncated, false);
+    const partial = await collectPages(async offset => {
+      if (offset > 0) throw new Error("rate limited");
+      return { items: Array.from({ length: 50 }, (_, i) => i + 1), next: "more" };
+    });
+    assert.equal(partial.items.length, 50, "a later page failing keeps what was loaded");
+    await assert.rejects(
+      collectPages(async () => {
+        throw new Error("down");
+      })
+    );
+
+    // Album / playlist / artist endpoints.
+    const urls = [];
+    const ctx = new Client({
+      fetch: async url => {
+        urls.push(url);
+        return jsonResponse(200, { items: [] });
+      },
+      getAccessToken: async () => "t"
+    });
+    await ctx.getAlbumTracks(ID, 50, 100);
+    assert.match(urls[0], /\/v1\/albums\/4uLU6hMCjMI75M1A2tKUQC\/tracks\?limit=50&offset=100$/);
+    await ctx.getPlaylistItems(ID2);
+    assert.match(urls[1], /\/v1\/playlists\/7ouMYWpwJ422jRcDASZB7P\/items\?limit=50&offset=0&additional_types=track%2Cepisode$/);
+    await ctx.getArtistAlbums(ID);
+    assert.match(urls[2], /\/v1\/artists\/4uLU6hMCjMI75M1A2tKUQC\/albums\?include_groups=album%2Csingle/);
+    await assert.rejects(ctx.getAlbumTracks("../me"), error => error.code === "NOT_FOUND", "ids are validated before they reach a URL");
+    await ctx.search("x");
+    assert.match(urls.at(-1), /type=track%2Cartist%2Calbum%2Cplaylist%2Cshow%2Cepisode&limit=10/, "podcasts and episodes are searched too");
+  }
+
+  // ---------------------------------------------------------------- shared playback model
+  {
+    const playbackModel = await load("../shared/playback.ts");
+    assert.deepEqual(
+      { ...playbackModel.parsePlayerCommand({ type: "addToQueue", uri: `spotify:track:${ID}`, extra: 1 }) },
+      { type: "addToQueue", uri: `spotify:track:${ID}` }
+    );
+    assert.ok(playbackModel.parsePlayerCommand({ type: "addToQueue", uri: `spotify:episode:${ID}` }));
+    assert.equal(
+      playbackModel.parsePlayerCommand({ type: "addToQueue", uri: "spotify:album:1DFixLWuPkv3KT3TnV35m3" }),
+      null,
+      "only songs and episodes can be queued"
+    );
+    assert.equal(playbackModel.parsePlayerCommand({ type: "addToQueue", uri: "javascript:alert(1)" }), null);
+    assert.equal(playbackModel.parsePlayerCommand({ type: "addToQueue" }), null);
+  }
+
+  // ---------------------------------------------------------------- context pages mapping
+  {
+    const albumTrack = { ...apiTrack(ID, "Intro"), track_number: 3, album: undefined };
+    assert.equal(mapping.albumTrackItem(albumTrack, "https://i.scdn.co/image/x").trackNumber, 3);
+    assert.equal(mapping.albumTrackItem({ ...albumTrack, is_local: true }), null);
+    const entry = mapping.playlistEntryItem({ item: apiTrack(ID2, "New shape") });
+    assert.equal(entry.title, "New shape", "February 2026 playlist entries use `item`");
+    assert.equal(mapping.playlistEntryItem({ track: apiTrack(ID, "Old shape") }).title, "Old shape");
+    assert.equal(mapping.playlistEntryItem({ item: null }), null);
+    assert.equal(mapping.playlistEntryItem({ item: apiTrack(), is_local: true }), null);
+    assert.equal(
+      mapping.playlistEntryItem({ item: { type: "episode", id: ID, uri: `spotify:episode:${ID}`, name: "Ep", duration_ms: 5, show: { name: "Show" } } }).kind,
+      "episode"
+    );
+    const found = mapping.mapSearch("pod", {
+      shows: { items: [{ uri: `spotify:show:${ID}`, name: "A Show", publisher: "Pub" }] },
+      episodes: { items: [{ type: "episode", uri: `spotify:episode:${ID2}`, name: "Ep", duration_ms: 60_000, show: { name: "A Show" } }] }
+    });
+    assert.deepEqual([...found.sections.map(s => s.title)], ["Podcasts", "Episodes"]);
+  }
+
+  // ---------------------------------------------------------------- SpotifyAccount: faster retry, best-effort profile (E2/E4)
+  {
+    const EventEmitter = require("node:events");
+    const powerMonitor = new EventEmitter();
+    const electronAccount = {
+      net: {},
+      shell: {},
+      powerMonitor,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: value => Buffer.from(value),
+        decryptString: buffer => buffer.toString()
+      }
+    };
+    const { SpotifyAccount } = await load("spotify-api/account.ts", { electron: electronAccount });
+    const makeAccount = fetchImpl => {
+      const values = { "connect.clientId": "0123456789abcdef0123456789abcdef", "connect.refreshToken": Buffer.from("stored-refresh").toString("hex") };
+      const store = { get: key => values[key], set: (key, value) => (values[key] = value), onDidChange: () => () => {} };
+      const memory = { set() {}, get() {} };
+      return new SpotifyAccount({ store, memoryStore: memory, fetch: fetchImpl, openExternal: async () => {} });
+    };
+    const until = async (condition, label) => {
+      for (let i = 0; i < 200; i++) {
+        if (condition()) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.fail(`timed out waiting for ${label}`);
+    };
+
+    // A start-up that fails because the network is down is retried right away when the PC wakes up / is online again.
+    let online = false;
+    let profileOk = false;
+    const requests = [];
+    const account = makeAccount(async url => {
+      requests.push(url);
+      if (!online) throw new Error("net::ERR_INTERNET_DISCONNECTED");
+      if (url.includes("/api/token"))
+        return jsonResponse(200, { access_token: "access", expires_in: 3600, scope: "streaming user-read-email user-read-private" });
+      if (url.endsWith("/v1/me"))
+        return profileOk ? jsonResponse(200, { id: "me", display_name: "Alex", product: "premium" }) : jsonResponse(400, { error: { message: "bad" } });
+      return jsonResponse(204);
+    });
+    const statuses = [];
+    account.on("status", status => statuses.push(status.state));
+    const signedIn = [];
+    account.on("signedIn", () => signedIn.push(true));
+    await account.restore();
+    assert.equal(account.status.state, "error", "an offline start-up is an error, not a sign-out");
+    assert.ok(account.hasSession(), "the stored session is kept");
+    assert.equal(account.hasUsableSession(), false);
+    online = true;
+    powerMonitor.emit("resume");
+    await until(() => account.status.state === "signedIn", "signedIn after resume");
+    assert.equal(signedIn.length, 1);
+    assert.equal(account.userProfile, null, "the profile failed to load (400) but the session is usable");
+    assert.equal(account.hasUsableSession(), true);
+    assert.equal(account.api.rateLimitRemainingMs(), 0);
+
+    // signingIn on top of a working token still counts as usable.
+    account.currentStatus = { state: "signingIn" };
+    assert.equal(account.hasUsableSession(), true);
+    account.token = null;
+    assert.equal(account.hasUsableSession(), false, "a first-time sign-in has no token yet");
+    account.dispose();
+
+    // The profile load is retried in the background and never blocks the session.
+    const second = makeAccount(async url => {
+      if (url.includes("/api/token")) return jsonResponse(200, { access_token: "a", expires_in: 3600, scope: "streaming user-read-email user-read-private" });
+      return jsonResponse(400, { error: { message: "bad" } });
+    });
+    await second.restore();
+    assert.equal(second.status.state, "signedIn", "restore does not wait for (or fail on) the profile");
+    second.dispose();
   }
 
   console.log("spotify-api tests passed");

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import UiMenu from "./ui/UiMenu.vue";
+import { pageHidden } from "./page-visibility";
 import UiMenuItem from "./ui/UiMenuItem.vue";
 import {
   formatCountdown,
@@ -37,11 +38,14 @@ const description = computed(() => {
   return `Sleep timer: pauses in ${label.value}${status.value.fading ? ", fading out" : ""}`;
 });
 
+// The countdown only needs to tick while the window is visible; it catches up the moment it shows again.
 watch(
-  () => status.value.active,
-  activeTimer => {
-    if (activeTimer && !ticker) ticker = setInterval(() => (now.value = Date.now()), 1000);
-    else if (!activeTimer && ticker) {
+  () => [status.value.active, pageHidden.value] as const,
+  ([activeTimer, hidden]) => {
+    if (activeTimer && !hidden && !ticker) {
+      now.value = Date.now();
+      ticker = setInterval(() => (now.value = Date.now()), 1000);
+    } else if ((!activeTimer || hidden) && ticker) {
       clearInterval(ticker);
       ticker = undefined;
     }

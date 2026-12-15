@@ -32,5 +32,18 @@ import "~assets/app.css";
 import { createApp } from "vue";
 import App from "./Index.vue";
 
+// The icon font is a local file: wait for it (at most 1.5 s) so icon names never show as text.
+const root = document.documentElement;
+root.classList.add("icons-pending");
+const iconsReady = () => root.classList.remove("icons-pending");
+const iconTimer = setTimeout(iconsReady, 1500);
+void document.fonts
+  .load('24px "Material Symbols Outlined"')
+  .catch((): void => undefined)
+  .finally(() => {
+    clearTimeout(iconTimer);
+    iconsReady();
+  });
+
 const app = createApp(App);
 app.mount("#app");

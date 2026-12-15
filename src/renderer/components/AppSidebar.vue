@@ -10,8 +10,21 @@ import DevicePicker from "./DevicePicker.vue";
 
 type SidebarItem = { view: string; label: string; icon: string };
 
-const props = defineProps<{ view: string; player: SmallDisplayPlayer; primary: SidebarItem[]; browse: SidebarItem[] }>();
-const emit = defineEmits<{ open: [view: string] }>();
+const props = defineProps<{
+  view: string;
+  player: SmallDisplayPlayer;
+  primary: SidebarItem[];
+  browse: SidebarItem[];
+  /** Small counts beside a view (songs up next). */
+  badges?: Record<string, number>;
+}>();
+/** keyboard: the click came from the keyboard (Enter or Space), so the page heading takes focus afterwards. */
+const emit = defineEmits<{ open: [view: string, keyboard: boolean] }>();
+const badgeText = (count: number) => (count > 99 ? "99+" : String(count));
+const itemLabel = (item: SidebarItem) => {
+  const count = props.badges?.[item.view];
+  return count ? `${item.label}, ${count} ${count === 1 ? "song" : "songs"}` : undefined;
+};
 
 const badge = computed(() => deviceBadge(props.player));
 const devicesOpen = ref(false);
@@ -26,10 +39,12 @@ const deviceCard = ref<HTMLButtonElement | null>(null);
         :key="item.view"
         class="nav-item"
         :aria-current="view === item.view ? 'page' : undefined"
+        :aria-label="itemLabel(item)"
         :title="item.label"
-        @click="emit('open', item.view)"
+        @click="emit('open', item.view, $event.detail === 0)"
       >
-        <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span>
+        <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span
+        ><span v-if="badges?.[item.view]" class="badge" aria-hidden="true">{{ badgeText(badges[item.view]) }}</span>
       </button>
       <hr />
       <button
@@ -37,10 +52,12 @@ const deviceCard = ref<HTMLButtonElement | null>(null);
         :key="item.view"
         class="nav-item"
         :aria-current="view === item.view ? 'page' : undefined"
+        :aria-label="itemLabel(item)"
         :title="item.label"
-        @click="emit('open', item.view)"
+        @click="emit('open', item.view, $event.detail === 0)"
       >
-        <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span>
+        <span class="material-symbols-outlined" aria-hidden="true">{{ item.icon }}</span><span class="nav-label">{{ item.label }}</span
+        ><span v-if="badges?.[item.view]" class="badge" aria-hidden="true">{{ badgeText(badges[item.view]) }}</span>
       </button>
     </nav>
     <button
@@ -111,6 +128,22 @@ const deviceCard = ref<HTMLButtonElement | null>(null);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.nav-item {
+  position: relative;
+}
+.badge {
+  flex: none;
+  min-width: 22px;
+  padding: 1px 7px;
+  margin-left: auto;
+  border-radius: var(--radius-pill);
+  background: var(--surface-strong);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .nav-item:hover {
   color: var(--text);
@@ -196,6 +229,17 @@ hr {
     padding: 0;
     height: 44px;
   }
+  .badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 18px;
+    padding: 0 4px;
+    margin: 0;
+    font-size: 10px;
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
   .nav-label,
   .device-copy {
     position: absolute;
@@ -210,6 +254,37 @@ hr {
     height: 48px;
     padding: 0;
     border-radius: var(--radius-md);
+  }
+}
+
+/* Forced colors (high contrast): the current view is the Highlight row; the device card is outlined. */
+@media (forced-colors: active) {
+  .sidebar {
+    border-right: 1px solid CanvasText;
+  }
+  .nav-item {
+    border: 1px solid transparent;
+    color: ButtonText;
+  }
+  .nav-item[aria-current="page"] .material-symbols-outlined {
+    color: inherit;
+  }
+  .nav-item:hover {
+    border-color: Highlight;
+  }
+  hr {
+    border-top-color: CanvasText;
+  }
+  .device-card,
+  .device-card.none {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .device-card .device-copy > *,
+  .device-copy strong,
+  .device-copy small {
+    color: ButtonText;
   }
 }
 </style>

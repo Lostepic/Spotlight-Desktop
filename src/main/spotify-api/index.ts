@@ -20,7 +20,7 @@ import type { ConnectStatus } from "../../shared/store/schema";
 export * from "./errors";
 export * from "./mapping";
 export * from "./pkce";
-export { SpotifyApiClient, SEARCH_LIMIT_MAX, LIBRARY_URIS_MAX } from "./client";
+export { SpotifyApiClient, SEARCH_LIMIT_MAX, LIBRARY_URIS_MAX, MAX_PAGES, collectPages } from "./client";
 export { getSpotifyAccount, SpotifyAccount } from "./account";
 export type { SpotifyAccountDeps, SpotifyProfile } from "./account";
 export type { TokenSet } from "./tokens";

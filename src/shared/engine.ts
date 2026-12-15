@@ -44,7 +44,7 @@ export type EngineState =
   | "unsupported"
   /** Waiting for the Widevine CDM component. */
   | "waitingForWidevine"
-  /** No Spotify sign-in (Settings -> Connect). */
+  /** No Spotify sign-in (Settings -> Spotify account). */
   | "signedOut"
   /** Signed in, but the session predates the engine scopes: "Sign in again to enable the built-in player". */
   | "needsConsent"

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
-import type { BrowsePage, BrowseResult, MediaItem, PlayerSnapshot } from "~shared/playback";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import type { BrowsePage, BrowseResult, MediaItem, MediaItemKind, PlayerSnapshot } from "~shared/playback";
 import type { ConnectStatus } from "~shared/store/schema";
 import {
+  opensDetailPage,
+  playbackNotice,
   smallDisplayQueue,
+  type MediaDetail,
   type SmallDisplayCommand,
   type SmallDisplayPlayer as PlayerModel,
   type SmallDisplayQueue as QueuePage
@@ -18,11 +21,16 @@ import DevicePicker from "./DevicePicker.vue";
 import LyricsPanel from "./LyricsPanel.vue";
 import Stats from "./Stats.vue";
 import Onboarding from "./Onboarding.vue";
+import MediaDetailPage from "./MediaDetailPage.vue";
+import { notify } from "./notify";
 import type { EngineStatus } from "~shared/engine";
 
 // The main window's screens: first-run onboarding until the account is connected, then a native Now Playing,
 // Up Next, Home, Search and Library screen built from the Small Display components at desktop scale,
 // plus Spotlight's own Lyrics (LRCLIB) and listening Stats views.
+// Albums, playlists and artists open a page on top of the current view (browseHistory); Back, Alt+Left and the
+// back shortcut pop it. In-app shortcuts: Ctrl+F search, Ctrl+L like, Ctrl+Q Up Next, Ctrl+1..4 Home, Search,
+// Your Library, Stats, Ctrl+5 Now Playing, Ctrl+6 Lyrics.
 
 type ConnectView = "now" | "lyrics" | "queue" | "search" | "stats" | BrowsePage;
 type View = ConnectView;
@@ -47,6 +55,7 @@ const queuePageStart = ref<number | undefined>(undefined);
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 let searchGeneration = 0;
 
+const notice = computed(() => playbackNotice(props.status, props.engine));
 const signedIn = computed(() => props.status?.state === "signedIn");
 const needsConsent = computed(() => signedIn.value && (props.status?.needsConsent === true || props.engine?.state === "needsConsent"));
 const engineAvailable = computed(() => !!props.engine && props.engine.state !== "disabled" && props.engine.state !== "unsupported");
@@ -139,14 +148,93 @@ function clearSearch() {
   runSearch();
   searchField.value?.focus();
 }
-function open(next: View) {
+// Album / playlist / artist pages stacked above the current view.
+type DetailEntry = { item: MediaItem; detail: MediaDetail | null; loading: boolean; loadingMore: boolean; failed: boolean };
+const browseHistory = shallowRef<DetailEntry[]>([]);
+const detailEntry = computed(() => browseHistory.value.at(-1) ?? null);
+const detailMessages: Record<string, string> = { album: "Album", playlist: "Playlist", artist: "Artist", collection: "Liked Songs" };
+
+function mergeDetail(item: MediaItem, page: NonNullable<Awaited<ReturnType<typeof playback.getContextItems>>>, before: MediaDetail | null): MediaDetail {
+  return {
+    uri: page.uri,
+    kind: page.kind,
+    title: item.title,
+    subtitle: item.subtitle,
+    artworkUrl: item.artworkUrl,
+    tracks: [...(before?.tracks ?? []), ...page.items],
+    nextOffset: page.nextOffset,
+    total: page.total,
+    message: page.message
+  };
+}
+async function loadDetail(entry: DetailEntry, more = false) {
+  if (more) entry.loadingMore = true;
+  else {
+    entry.loading = true;
+    entry.failed = false;
+  }
+  try {
+    const page = await playback.getContextItems(entry.item.uri, more ? (entry.detail?.nextOffset ?? 0) : 0);
+    if (!page) {
+      entry.failed = true;
+      if (!more) entry.detail = null;
+    } else entry.detail = mergeDetail(entry.item, page, more ? entry.detail : null);
+  } finally {
+    entry.loading = false;
+    entry.loadingMore = false;
+  }
+}
+function openDetail(item: MediaItem) {
+  const entry = reactive<DetailEntry>({ item, detail: null, loading: false, loadingMore: false, failed: false });
+  browseHistory.value = [...browseHistory.value, entry].slice(-12);
+  focusHeading();
+  void loadDetail(entry);
+}
+/** Pops the top page. Returns false when there was none (the caller may close something else). */
+function back(): boolean {
+  if (!browseHistory.value.length) return false;
+  browseHistory.value = browseHistory.value.slice(0, -1);
+  return true;
+}
+function playDetailTrack(track: MediaItem) {
+  const entry = detailEntry.value;
+  const context = entry?.detail?.uri ?? entry?.item.uri;
+  playback.execute({ type: "playUri", uri: track.uri, ...(context && entry?.item.kind !== "artist" ? { contextUri: context } : {}) });
+}
+/** A Spotify link (pasted into the palette, dropped, or a spotlight://open link): pages open, everything else plays. */
+function openUri(uri: string, play = false) {
+  const kind = /^spotify:(track|episode|album|playlist|artist|show):/.exec(uri)?.[1] ?? (uri.endsWith(":collection") ? "playlist" : "");
+  if (!kind) return;
+  if (!play && (opensDetailPage(uri) || kind === "artist" || uri.endsWith(":collection"))) {
+    openDetail({ uri, kind: kind as MediaItemKind, title: uri.endsWith(":collection") ? "Liked Songs" : (detailMessages[kind] ?? "Collection") });
+  } else playback.execute({ type: "playUri", uri });
+}
+/** Moves focus to the page heading after a keyboard-driven view change, so screen readers announce where they are. */
+function focusHeading() {
+  void nextTick(() =>
+    setTimeout(() => {
+      const heading = document.querySelector<HTMLElement>(".content [data-page-heading], .content h1");
+      if (!heading) return;
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+    }, 80)
+  );
+}
+
+function open(next: View, keyboard = false) {
+  browseHistory.value = [];
   view.value = next;
+  if (keyboard && next !== "search") focusHeading();
   if (next === "home" || next === "library" || next === "explore") void load(next);
   if (next === "queue") queuePageStart.value = undefined;
   if (next === "search") void nextTick(() => searchField.value?.focus());
 }
 function play(item: MediaItem) {
   playback.execute({ type: "playUri", uri: item.uri });
+}
+/** Items shown inside an album or playlist page: songs play in their context, albums and playlists open. */
+function openItem(item: MediaItem) {
+  openDetail(item);
 }
 function playQueueItem(index: number, uri: string) {
   playback.execute({ type: "playQueueIndex", index, uri });
@@ -159,12 +247,40 @@ function refresh() {
   else if (view.value === "home" || view.value === "library" || view.value === "explore") void load(view.value, true);
 }
 
+const digitViews: Record<string, View> = { "1": "home", "2": "search", "3": "library", "4": "stats", "5": "now", "6": "lyrics" };
+/** Ctrl+L like, Ctrl+Q Up Next, Ctrl+1..6 views. Returns true when the key was a shortcut. */
+function shortcut(event: KeyboardEvent): boolean {
+  const key = event.key.toLowerCase();
+  if (key === "l") {
+    event.preventDefault();
+    if (props.player.ready) emit("command", "toggleLike");
+    else notify("Nothing is playing to like.");
+    return true;
+  }
+  if (key === "q") {
+    event.preventDefault();
+    open(view.value === "queue" ? "now" : "queue", true);
+    return true;
+  }
+  const target = digitViews[key];
+  if (target) {
+    event.preventDefault();
+    open(target, true);
+    return true;
+  }
+  return false;
+}
 function keydown(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null;
   const typing = !!target?.closest("input, textarea, select, [contenteditable]");
+  const modal = !!document.querySelector('[aria-modal="true"]');
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && !modal && shortcut(event)) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
     event.preventDefault();
     open("search");
+  } else if (event.altKey && event.key === "ArrowLeft" && browseHistory.value.length) {
+    event.preventDefault();
+    back();
   } else if (event.key === " " && !typing && !target?.closest("button")) {
     event.preventDefault();
     if (props.player.ready) emit("command", "playPause");
@@ -182,7 +298,14 @@ watch(
     if (ready && !before && view.value === "home" && !results.value.home?.sections.length) view.value = "now";
   }
 );
-defineExpose({ open });
+defineExpose({ open, back, openUri });
+
+const queueBadge = computed(() => {
+  const items = props.state?.queue?.items;
+  if (!items?.length) return 0;
+  return Math.max(0, items.length - 1 - Math.max(0, props.state?.queue?.currentIndex ?? -1));
+});
+const badges = computed(() => (queueBadge.value ? { queue: queueBadge.value } : undefined));
 
 onMounted(() => {
   void load("home");
@@ -197,7 +320,14 @@ onBeforeUnmount(() => {
 <template>
   <Onboarding v-if="!signedIn" class="onboarding-screen" :status="status" />
   <div v-else class="connect-home">
-    <AppSidebar :view="view" :player="player" :primary="navigation" :browse="browseNavigation" @open="open($event as View)" />
+    <AppSidebar
+      :view="view"
+      :player="player"
+      :primary="navigation"
+      :browse="browseNavigation"
+      :badges="badges"
+      @open="(next, keyboard) => open(next as View, keyboard)"
+    />
 
     <main class="content">
       <div v-if="needsConsent" class="device-banner consent" role="status">
@@ -212,7 +342,11 @@ onBeforeUnmount(() => {
         <span class="material-symbols-outlined" aria-hidden="true">workspace_premium</span>
         <span>{{ premiumMessage }}</span>
       </div>
-      <div v-if="status?.issue && status.message && status.issue !== 'premiumRequired'" class="device-banner" role="status">
+      <div v-if="notice" class="device-banner" role="status">
+        <span class="material-symbols-outlined" aria-hidden="true">{{ notice.icon }}</span>
+        <span>{{ notice.text }}</span>
+      </div>
+      <div v-else-if="status?.issue && status.message && status.issue !== 'premiumRequired'" class="device-banner" role="status">
         <span class="material-symbols-outlined" aria-hidden="true">{{ status.issue === "noActiveDevice" ? "devices_off" : "info" }}</span>
         <span>{{ status.message }}</span>
         <button v-if="status.issue === 'noActiveDevice'" @click="openDevices">Play on…</button>
@@ -226,7 +360,22 @@ onBeforeUnmount(() => {
       </div>
 
       <Transition name="view">
-        <NowPlaying v-if="view === 'now'" key="now" class="fill" :player="player" @command="forward" @browse="open('home')" />
+        <MediaDetailPage
+          v-if="detailEntry"
+          :key="`detail:${browseHistory.length}:${detailEntry.item.uri}`"
+          class="fill"
+          :item="detailEntry.item"
+          :detail="detailEntry.detail"
+          :loading="detailEntry.loading"
+          :loading-more="detailEntry.loadingMore"
+          :failed="detailEntry.failed"
+          @back="back"
+          @play="play"
+          @play-track="playDetailTrack"
+          @open="openItem"
+          @more="loadDetail(detailEntry, true)"
+        />
+        <NowPlaying v-else-if="view === 'now'" key="now" class="fill" :player="player" @command="forward" @browse="open('home')" />
         <LyricsPanel v-else-if="view === 'lyrics'" key="lyrics" class="fill" />
         <UpNext
           v-else-if="view === 'queue'"
@@ -277,6 +426,7 @@ onBeforeUnmount(() => {
             :empty-title="emptyState.title"
             :empty-text="emptyState.text"
             @play="play"
+            @open="openItem"
           />
         </UiScrollArea>
       </Transition>

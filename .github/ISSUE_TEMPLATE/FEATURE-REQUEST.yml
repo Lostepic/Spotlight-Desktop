@@ -9,6 +9,8 @@ body:
       options:
         - label: I searched open and closed issues for this suggestion.
           required: true
+        - label: This is not a request to block or skip ads, capture or decrypt streams, or bypass DRM, which the project will not add.
+          required: true
   - type: textarea
     attributes:
       label: Problem or use case

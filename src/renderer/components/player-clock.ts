@@ -1,9 +1,10 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from "vue";
 import type { SmallDisplayPlayer } from "~shared/small-display";
+import { pageHidden } from "./page-visibility";
 
 /**
  * Advances the displayed position between snapshots while playing. Playback state is polled from the Web API,
- * so updates can be seconds apart; the next snapshot always wins.
+ * so updates can be seconds apart; the next snapshot always wins. The 250 ms ticker stops while the window is hidden.
  */
 export function useLiveProgress(player: () => SmallDisplayPlayer): ComputedRef<number> {
   const base = ref({ progress: 0, at: performance.now() });
@@ -14,12 +15,15 @@ export function useLiveProgress(player: () => SmallDisplayPlayer): ComputedRef<n
     timer = undefined;
   };
   watch(
-    () => [player().progress, player().playing, player().title] as const,
-    ([progress, playing]) => {
-      base.value = { progress, at: performance.now() };
-      now.value = base.value.at;
-      if (playing && !timer) timer = setInterval(() => (now.value = performance.now()), 250);
-      else if (!playing) stop();
+    () => [player().progress, player().playing, player().title, pageHidden.value] as const,
+    ([progress, playing, title, hidden], previous) => {
+      // A new snapshot rebases the position; coming back from hidden only restarts the ticker (the time keeps counting).
+      if (!previous || progress !== previous[0] || playing !== previous[1] || previous[2] !== title) {
+        base.value = { progress, at: performance.now() };
+      }
+      now.value = performance.now();
+      if (playing && !hidden && !timer) timer = setInterval(() => (now.value = performance.now()), 250);
+      else if (!playing || hidden) stop();
     },
     { immediate: true }
   );

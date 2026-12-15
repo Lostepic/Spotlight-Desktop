@@ -13,6 +13,7 @@ import {
   nativeTheme,
   safeStorage,
   screen,
+  session,
   shell,
   Tray
 } from "electron";
@@ -29,8 +30,9 @@ import playerStateStore from "./player-state-store";
 import { PlaybackManager } from "./playback";
 import { configureEngineCommandLine, EngineHost, registerEngineIpc } from "./engine";
 import { getSpotifyAccount } from "./spotify-api";
-import { MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
-import { currentProgressMs, isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot } from "../shared/playback";
+import { ConnectStatus, MemoryStoreSchema, StoreSchema, ThemePreset, TrayIconStyle } from "../shared/store/schema";
+import type { EngineStatus } from "../shared/engine";
+import { currentProgressMs, isSpotifyUri, PlaybackState, PlayerCommand, PlayerSnapshot, RepeatMode } from "../shared/playback";
 
 import CompanionServer from "./integrations/companion-server";
 import CustomCSS from "./integrations/custom-css";
@@ -40,7 +42,18 @@ import Enhancements from "./integrations/enhancements";
 import MediaKeys from "./integrations/media-keys";
 import { SmallDisplayController } from "./small-display";
 import { configureRendererIsolation, isolatedRendererPreferences } from "./renderer-isolation";
-import { isCloseWindowShortcut, settingsWindowPlacement, showAuxiliaryWindow, visibleWindowBounds } from "./window-behavior";
+import {
+  isAllowedNavigation,
+  isCloseWindowShortcut,
+  isPermissionAllowed,
+  nowPlayingText,
+  settingsWindowPlacement,
+  showAuxiliaryWindow,
+  visibleWindowBounds,
+  windowStateToPersist
+} from "./window-behavior";
+import { linkRequestsFromArgv, parseLinkRequest, type LinkRequest } from "../shared/small-display";
+import { registerDiagnostics } from "./diagnostics";
 import type { AppContext, IpcEvent, SenderKind } from "./app-context";
 import { registerPlaybackIpc } from "./ipc/playback-ipc";
 import { registerSettingsIpc } from "./ipc/settings-ipc";
@@ -100,7 +113,7 @@ log.hooks.push((message, transport) => {
   };
 });
 
-// Logging is main-process only. Do not install a logging preload in remote sessions.
+// Logging is main-process only. The renderers never get a logging preload.
 log.errorHandler.startCatching({
   showDialog: false,
   onError({ error, processType, versions }) {
@@ -182,10 +195,12 @@ const mediaKeys = new MediaKeys();
 
 let mainWindow: BrowserWindow = null;
 let preCompactBounds: Electron.Rectangle | null = null;
+let preCompactMaximized = false;
 let settingsWindow: BrowserWindow = null;
 let desktopRendererReported = false;
 let tray: Tray = null;
-let trayContextMenu = null;
+let trayUpdateTimer: NodeJS.Timeout | null = null;
+let trayKey = "";
 
 enum CloseAction {
   MinimizeToTray,
@@ -207,27 +222,77 @@ if (!gotTheLock) {
       mainWindow.focus();
     }
 
-    handleProtocol(commandLine[commandLine.length - 1]);
+    queueLinks(linkRequestsFromArgv(commandLine));
   });
 }
 
-// Protocol handler: spotlight://play/spotify:track:<id> or spotlight://play/track/<id>
-function handleProtocol(url: string) {
-  if (typeof url !== "string" || !url.startsWith("spotlight://")) return;
+//#region   Links: spotlight:// deep links, Spotify URIs and open.spotify.com links on the command line
+// spotlight://play/<uri|kind/id> plays, spotlight://open/<uri|kind/id> opens the album or playlist page,
+// spotlight://control/<playPause|next|previous> is what the jump list sends. A Spotify URI or open.spotify.com link
+// as an argument plays too. Spotlight never registers the spotify: protocol. Everything is validated by
+// parseLinkRequest (isSpotifyUri-shaped ids only); playback requests wait until playback can take them.
+const pendingLinks: LinkRequest[] = [];
+const MAX_PENDING_LINKS = 5;
+const LINK_PATIENCE_MS = 90_000;
+let pendingLinksSince = 0;
+let pendingOpenUri: string | null = null;
+let rendererLinksReady = false;
 
-  try {
-    const protocolUrl = new URL(url);
-    if (protocolUrl.protocol !== "spotlight:" || protocolUrl.hostname !== "play") return;
-    const parts = protocolUrl.pathname.split("/").filter(Boolean).map(decodeURIComponent);
-    const uri = parts.length === 1 ? parts[0] : parts.length === 2 ? `spotify:${parts[0]}:${parts[1]}` : "";
-    if (!isSpotifyUri(uri)) return;
+function playbackAcceptsLinks(): boolean {
+  const connect = memoryStore.get("connectStatus") as ConnectStatus | undefined;
+  const engineStatus = memoryStore.get("engineStatus") as EngineStatus | undefined;
+  if (connect?.state !== "signedIn") return false;
+  return engineStatus?.state === "ready" || !!playerStateStore.getState().device;
+}
 
-    log.info("Handling play protocol request");
-    void playback.execute({ type: "playUri", uri });
-  } catch {
-    log.warn("Ignored malformed spotlight protocol request");
+function deliverOpenLink(uri: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (rendererLinksReady && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("mainWindow:openLink", uri);
+  else pendingOpenUri = uri;
+}
+
+function runLink(request: LinkRequest): void {
+  if (request.type === "control") runCommand({ type: request.command });
+  else if (request.type === "open") deliverOpenLink(request.uri);
+  else runCommand({ type: "playUri", uri: request.uri });
+}
+
+function flushLinks(): void {
+  if (!pendingLinks.length) return;
+  if (Date.now() - pendingLinksSince > LINK_PATIENCE_MS) {
+    log.warn("Dropped link requests that waited too long for playback");
+    pendingLinks.length = 0;
+    return;
+  }
+  // Opening a page needs only the window; playing and controlling need a device or a ready engine.
+  const ready = playbackAcceptsLinks();
+  for (let index = 0; index < pendingLinks.length;) {
+    const request = pendingLinks[index];
+    if (request.type === "open" || ready) {
+      pendingLinks.splice(index, 1);
+      runLink(request);
+    } else index++;
   }
 }
+
+function queueLinks(requests: LinkRequest[]): void {
+  if (!requests.length) return;
+  log.info("Handling link request");
+  if (!pendingLinks.length) pendingLinksSince = Date.now();
+  for (const request of requests) if (pendingLinks.length < MAX_PENDING_LINKS) pendingLinks.push(request);
+  flushLinks();
+}
+
+// Protocol handler (macOS open-url and the Windows protocol launch).
+function handleProtocol(url: string) {
+  const request = parseLinkRequest(url);
+  if (request) queueLinks([request]);
+  else if (typeof url === "string" && url.startsWith("spotlight://")) log.warn("Ignored malformed spotlight protocol request");
+}
+//#endregion
 
 // Development and portable builds must never take over an installed protocol handler.
 if (app.isPackaged && (process.platform !== "win32" || installedOnWindows) && !app.isDefaultProtocolClient("spotlight")) {
@@ -397,7 +462,7 @@ const defaultSettings: StoreSchema = {
 };
 
 // Create the persistent config store. This is a new application: there is no migration from
-// YTMDesktop data (it uses its own profile folder). Add Conf migrations here once a released schema has to change.
+// another app's data (Spotlight uses its own profile folder). Add Conf migrations here once a released schema has to change.
 // Conf merges defaults per top-level section, so the engine/audio sections reach existing profiles; leftovers from
 // the removed web player (playback.mode, playback.audioOutputDeviceId, state.lastUrl) are ignored.
 const store = new Conf<StoreSchema>({
@@ -498,6 +563,8 @@ store.onDidAnyChange(async (newState, oldState) => {
     const wasCompact = oldState.appearance.compactMode && !oldState.appearance.smallDisplayMode;
     if (newState.appearance.compactMode && !small) {
       preCompactBounds = mainWindow.getNormalBounds();
+      preCompactMaximized = mainWindow.isMaximized();
+      if (preCompactMaximized) mainWindow.unmaximize();
       mainWindow.setAlwaysOnTop(true, "floating");
       mainWindow.setMinimumSize(390, 145);
       mainWindow.setSize(430, 165, true);
@@ -505,7 +572,14 @@ store.onDidAnyChange(async (newState, oldState) => {
       mainWindow.setAlwaysOnTop(false);
       const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
       mainWindow.setMinimumSize(Math.min(small ? 320 : MAIN_MIN_WIDTH, area.width), Math.min(small ? 300 : MAIN_MIN_HEIGHT, area.height));
-      if (wasCompact && preCompactBounds) mainWindow.setBounds(getVisibleWindowBounds(preCompactBounds), true);
+      if (wasCompact && preCompactBounds) {
+        mainWindow.setBounds(getVisibleWindowBounds(preCompactBounds), true);
+        if (preCompactMaximized) mainWindow.maximize();
+      }
+      if (wasCompact) {
+        preCompactBounds = null;
+        preCompactMaximized = false;
+      }
     }
   }
 
@@ -795,17 +869,7 @@ const createOrShowSettingsWindow = (): void => {
     };
   });
 
-  settingsWindow.webContents.on("will-navigate", event => {
-    if (
-      !app.isPackaged &&
-      ALL_WINDOWS_VITE_DEV_SERVER_URL &&
-      URL.canParse(event.url) &&
-      new URL(event.url).origin === new URL(ALL_WINDOWS_VITE_DEV_SERVER_URL).origin
-    )
-      return;
-
-    event.preventDefault();
-  });
+  denyNavigation(settingsWindow.webContents);
 
   settingsWindow.on("ready-to-show", () => {
     settingsWindow.show();
@@ -826,6 +890,46 @@ const createOrShowSettingsWindow = (): void => {
   if (ALL_WINDOWS_VITE_DEV_SERVER_URL) settingsWindow.loadURL(ALL_WINDOWS_VITE_DEV_SERVER_URL + "/windows/settings/index.html");
   else settingsWindow.loadFile(path.join(__dirname, `../renderer/windows/settings/index.html`));
 };
+
+/** No window navigates away from its page (a dropped file, a link, a redirect): the dev server's own origin is the only exception. */
+function denyNavigation(contents: Electron.WebContents): void {
+  const guard = (event: Electron.Event & { url: string }) => {
+    if (!isAllowedNavigation(event.url, ALL_WINDOWS_VITE_DEV_SERVER_URL, app.isPackaged)) event.preventDefault();
+  };
+  contents.on("will-navigate", guard);
+  contents.on("will-redirect", guard);
+  contents.on("will-attach-webview", event => event.preventDefault());
+}
+
+function saveWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const compact = store.get("appearance.compactMode") === true && store.get("appearance.smallDisplayMode") !== true;
+  const { bounds, maximized } = windowStateToPersist({
+    compact,
+    preCompactBounds,
+    preCompactMaximized,
+    normalBounds: mainWindow.getNormalBounds(),
+    maximized: mainWindow.isMaximized()
+  });
+  if (bounds) store.set("state.windowBounds", bounds);
+  store.set("state.windowMaximized", maximized);
+}
+
+let windowStateTimer: NodeJS.Timeout | null = null;
+/** Resizing and moving fire many events: save the bounds once the window settles, so a crash does not lose the layout. */
+function scheduleWindowStateSave(): void {
+  if (windowStateTimer) clearTimeout(windowStateTimer);
+  windowStateTimer = setTimeout(() => {
+    windowStateTimer = null;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || mainWindow.isFullScreen()) return;
+    saveWindowState();
+  }, 800);
+}
+
+/** Live progress only matters while the window can be seen: tell the provider so it can poll less when hidden or minimized. */
+function updatePollingVisibility(): void {
+  playback.setPollingVisibility(!!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
+}
 
 function getVisibleWindowBounds(bounds: Electron.Rectangle | null): Electron.Rectangle {
   return visibleWindowBounds(
@@ -852,6 +956,7 @@ function handleMainWindowInput(event: Electron.Event, input: Electron.Input): vo
 const createMainWindow = (): void => {
   desktopRendererReported = false;
   smallDisplay.resetWindow();
+  rendererLinksReady = false;
   // Create the browser window.
   const windowBounds = getVisibleWindowBounds(store.get("state").windowBounds);
   mainWindow = new BrowserWindow({
@@ -902,9 +1007,14 @@ const createMainWindow = (): void => {
       }
     }
 
-    store.set("state.windowBounds", mainWindow.getNormalBounds());
-    store.set("state.windowMaximized", mainWindow.isMaximized());
+    saveWindowState();
   });
+  mainWindow.on("resize", scheduleWindowStateSave);
+  mainWindow.on("move", scheduleWindowStateSave);
+  mainWindow.on("show", updatePollingVisibility);
+  mainWindow.on("hide", updatePollingVisibility);
+  mainWindow.on("minimize", updatePollingVisibility);
+  mainWindow.on("restore", updatePollingVisibility);
 
   mainWindow.once("closed", () => {
     mainWindow = null;
@@ -917,17 +1027,7 @@ const createMainWindow = (): void => {
     };
   });
 
-  mainWindow.webContents.on("will-navigate", event => {
-    if (
-      !app.isPackaged &&
-      ALL_WINDOWS_VITE_DEV_SERVER_URL &&
-      URL.canParse(event.url) &&
-      new URL(event.url).origin === new URL(ALL_WINDOWS_VITE_DEV_SERVER_URL).origin
-    )
-      return;
-
-    event.preventDefault();
-  });
+  denyNavigation(mainWindow.webContents);
 
   mainWindow.webContents.on("before-input-event", handleMainWindowInput);
   const startupWindow = mainWindow;
@@ -962,6 +1062,8 @@ const createMainWindow = (): void => {
     startupPresented = true;
     if (store.get("appearance.compactMode") && !store.get("appearance.smallDisplayMode")) {
       preCompactBounds = mainWindow.getNormalBounds();
+      preCompactMaximized = mainWindow.isMaximized();
+      if (preCompactMaximized) mainWindow.unmaximize();
       mainWindow.setAlwaysOnTop(true, "floating");
       mainWindow.setMinimumSize(390, 145);
       mainWindow.setSize(430, 165);
@@ -1057,6 +1159,32 @@ function registerWindowIpc(): void {
 }
 
 function registerAppIpc(): void {
+  // Links (copy link, open on open.spotify.com, links handed to Spotlight). Only the main window, only Spotify URIs.
+  ipcMain.handle("link:copy", (event, uri: unknown) => {
+    if (!senderIs(event, "main") || !isSpotifyUri(uri)) return false;
+    const link = spotifyWebLink(uri);
+    if (!link) return false;
+    clipboard.writeText(link);
+    return true;
+  });
+
+  ipcMain.handle("link:openInSpotify", (event, uri: unknown) => {
+    if (!senderIs(event, "main") || !isSpotifyUri(uri)) return false;
+    const link = spotifyWebLink(uri);
+    if (!link) return false;
+    openSpotifyLink(link);
+    return true;
+  });
+
+  // The renderer calls this once when it can show a page; a link that arrived earlier (cold start) is returned here.
+  ipcMain.handle("link:takePending", event => {
+    if (!senderIs(event, "main")) return null;
+    rendererLinksReady = true;
+    const uri = pendingOpenUri;
+    pendingOpenUri = null;
+    return uri;
+  });
+
   ipcMain.on("mainWindow:openCurrentSongInBrowser", event => {
     if (!senderIs(event, "main")) return;
     const uri = playerStateStore.getState().track?.uri;
@@ -1091,17 +1219,13 @@ function registerAppIpc(): void {
 }
 //#endregion
 
-function createTray(): void {
-  tray = new Tray(getTrayIconPath());
-  trayContextMenu = Menu.buildFromTemplate([
-    {
-      label: APP_NAME,
-      type: "normal",
-      enabled: false
-    },
-    {
-      type: "separator"
-    },
+function trayMenu(state: PlayerSnapshot): Electron.Menu {
+  const hasTrack = !!state.track;
+  const playing = state.state === PlaybackState.Playing;
+  const liked = state.track?.liked === true;
+  return Menu.buildFromTemplate([
+    { label: nowPlayingText(state.track, APP_NAME), type: "normal", enabled: false },
+    { type: "separator" },
     {
       label: "Show/Hide Window",
       type: "normal",
@@ -1115,24 +1239,19 @@ function createTray(): void {
         }
       }
     },
+    { label: playing ? "Pause" : "Play", type: "normal", click: () => runCommand({ type: "playPause" }) },
+    { label: "Previous", type: "normal", click: () => runCommand({ type: "previous" }) },
+    { label: "Next", type: "normal", click: () => runCommand({ type: "next" }) },
+    { type: "separator" },
     {
-      label: "Play/Pause",
+      label: liked ? "Remove from Liked Songs" : "Save to Liked Songs",
       type: "normal",
-      click: () => runCommand({ type: "playPause" })
+      enabled: hasTrack,
+      click: () => runCommand({ type: "toggleLike" })
     },
-    {
-      label: "Previous",
-      type: "normal",
-      click: () => runCommand({ type: "previous" })
-    },
-    {
-      label: "Next",
-      type: "normal",
-      click: () => runCommand({ type: "next" })
-    },
-    {
-      type: "separator"
-    },
+    { label: "Shuffle", type: "checkbox", checked: state.shuffle === true, click: () => runCommand({ type: "toggleShuffle" }) },
+    { label: "Repeat", type: "checkbox", checked: state.repeat !== RepeatMode.Off, click: () => runCommand({ type: "cycleRepeat" }) },
+    { type: "separator" },
     {
       label: "Quit",
       type: "normal",
@@ -1141,8 +1260,30 @@ function createTray(): void {
       }
     }
   ]);
-  tray.setToolTip(APP_NAME);
-  tray.setContextMenu(trayContextMenu);
+}
+
+/** Rebuilds the tray menu and tooltip when something they show changed (not on every progress tick). */
+function updateTray(state: PlayerSnapshot = playerStateStore.getState()): void {
+  if (!tray || tray.isDestroyed()) return;
+  const key = [state.track?.uri, state.track?.title, state.track?.liked, state.state === PlaybackState.Playing, state.shuffle, state.repeat].join("|");
+  if (key === trayKey) return;
+  trayKey = key;
+  tray.setToolTip(nowPlayingText(state.track, APP_NAME, 120));
+  tray.setContextMenu(trayMenu(state));
+}
+
+function scheduleTrayUpdate(state: PlayerSnapshot): void {
+  if (trayUpdateTimer) return;
+  trayUpdateTimer = setTimeout(() => {
+    trayUpdateTimer = null;
+    updateTray(state);
+  }, 250);
+}
+
+function createTray(): void {
+  tray = new Tray(getTrayIconPath());
+  updateTray();
+  playerStateStore.addEventListener(state => scheduleTrayUpdate(playerStateStore.getState() ?? state));
   tray.on("click", () => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) {
@@ -1152,6 +1293,28 @@ function createTray(): void {
       }
     }
   });
+}
+
+/** Windows jump list: Play/Pause, Next and Previous from the taskbar icon, sent to the running instance as spotlight://control links. */
+function setupJumpList(): void {
+  if (process.platform !== "win32" || !app.isPackaged) return;
+  const task = (command: string, title: string, description: string): Electron.Task => ({
+    program: process.execPath,
+    arguments: `spotlight://control/${command}`,
+    iconPath: process.execPath,
+    iconIndex: 0,
+    title,
+    description
+  });
+  try {
+    app.setUserTasks([
+      task("playPause", "Play/Pause", "Play or pause the music"),
+      task("next", "Next", "Skip to the next song"),
+      task("previous", "Previous", "Go back to the previous song")
+    ]);
+  } catch {
+    log.warn("Could not set the jump list");
+  }
 }
 
 // This method will be called when Electron has finished
@@ -1174,8 +1337,14 @@ app.on("ready", async () => {
   registerHistoryIpc(appContext);
   registerSleepTimerIpc(appContext);
   registerPlaylistToolsIpc(appContext);
+  registerDiagnostics(appContext);
   smallDisplay.register();
   log.info("Setup IPC handlers");
+
+  // Windows load only Spotlight's own pages: nothing asks for camera, microphone, location, notifications and so on.
+  // (The engine window has its own session with its own list, see src/main/engine/session.ts.)
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback) => callback(isPermissionAllowed(permission)));
+  session.defaultSession.setPermissionCheckHandler((_contents, permission) => isPermissionAllowed(permission));
 
   // Register global shortcuts
   registerShortcuts();
@@ -1196,7 +1365,14 @@ app.on("ready", async () => {
 
   // Setup taskbar features
   setupTaskbarFeatures();
+  setupJumpList();
   log.info("Setup taskbar features");
+
+  // Links on the command line (cold start) wait until playback can take them.
+  queueLinks(linkRequestsFromArgv(process.argv));
+  playerStateStore.addEventListener(() => flushLinks());
+  memoryStore.onStateChanged(() => flushLinks());
+  updatePollingVisibility();
 
   // Integrations setup
   log.info("Starting enabled integrations");

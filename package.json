@@ -1,7 +1,7 @@
 {
   "name": "spotlight-desktop",
   "productName": "Spotlight Desktop",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "An independent desktop client for Spotify",
   "main": ".vite/main/index.cjs",
   "private": true,
@@ -16,7 +16,8 @@
     "lint": "eslint --ext .ts,.tsx,.vue .",
     "lint:fix": "eslint --ext .ts,.tsx,.vue . --fix",
     "typecheck": "vue-tsc --noEmit",
-    "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/integrations.cjs && node tests/dependencies.cjs && node tests/exports.cjs && node tests/spotify-api.cjs && node tests/engine.cjs && node tests/lyrics.cjs && node tests/history.cjs && node tests/power.cjs",
+    "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/integrations.cjs && node tests/dependencies.cjs && node tests/exports.cjs && node tests/spotify-api.cjs && node tests/engine.cjs && node tests/playback-routing.cjs && node tests/lyrics.cjs && node tests/history.cjs && node tests/power.cjs && node tests/diagnostics.cjs && node tests/ipc-guards.cjs",
+    "audit": "yarn npm audit --severity high",
     "test:built": "node tests/bundles.cjs && node tests/settings-built.cjs && node tests/small-display.cjs",
     "test:windows-startup": "node tests/windows-packaged-startup.cjs",
     "test:windows-installer": "pwsh -NoProfile -File tests/windows-installer.ps1",

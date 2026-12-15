@@ -28,6 +28,7 @@ const emit = defineEmits<{
   toggle: [];
   fullscreen: [];
   play: [item: MediaItem];
+  open: [item: MediaItem];
 }>();
 const query = defineModel<string>("query", { required: true });
 const field = ref<HTMLInputElement | null>(null);
@@ -85,6 +86,7 @@ function openTab(page: SmallDisplayBrowsePage) {
       :loading="loading"
       empty-text="Search, or pick Home or Library below."
       @play="emit('play', $event)"
+      @open="emit('open', $event)"
     />
     <nav class="browse-toolbar" aria-label="Small display navigation" :style="{ height: SMALL_DISPLAY_TABS_HEIGHT + 'px' }">
       <button

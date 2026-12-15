@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import { QUEUE_PAGE_SIZE, type SmallDisplayQueue } from "~shared/small-display";
+import { QUEUE_PAGE_SIZE, type SmallDisplayQueue, type SmallDisplayQueueItem } from "~shared/small-display";
+import type { MediaItem } from "~shared/playback";
 import { UiScrollArea } from "./ui";
+import ItemMenu from "./ItemMenu.vue";
+import { rovingKeydown } from "./roving";
 
 // Main window Up Next: one scroll area with a sticky header, fixed-height rows that truncate, the current track
 // highlighted and brought into view when the queue first arrives, and paging rows for very long queues.
+// Each row has an actions menu (right click, Menu key / Shift+F10, More): play now, play this next / add again,
+// save, add to playlist, copy link, open in Spotify. Arrow keys, J/K, Home and End move between rows.
 // (The Small Display keeps its own touch queue, SmallDisplayQueue.vue.)
 
 const props = defineProps<{ queue: SmallDisplayQueue; playing: boolean; disabled: boolean }>();
@@ -17,6 +22,49 @@ const upcoming = computed(() => {
   return props.queue.items.filter(item => item.index > index).length;
 });
 let positioned = false;
+
+const menuOpen = ref(false);
+const menuAnchor = ref<HTMLElement | null>(null);
+const menuReturn = ref<HTMLElement | null>(null);
+const menuQueueItem = ref<SmallDisplayQueueItem | null>(null);
+const pointAnchor = ref<HTMLElement | null>(null);
+const pointAt = ref({ x: 0, y: 0 });
+const toMedia = (item: SmallDisplayQueueItem): MediaItem => ({
+  uri: item.id,
+  kind: item.id.startsWith("spotify:episode:") ? "episode" : "track",
+  title: item.title,
+  subtitle: item.artist,
+  artworkUrl: item.artwork || undefined
+});
+const menuMedia = computed(() => (menuQueueItem.value ? toMedia(menuQueueItem.value) : null));
+const menuPlayed = computed(() => !!menuQueueItem.value && !!current.value && menuQueueItem.value.index <= current.value.index);
+function showMenu(item: SmallDisplayQueueItem, anchor: HTMLElement, returnTo: HTMLElement | null) {
+  menuQueueItem.value = item;
+  menuAnchor.value = anchor;
+  menuReturn.value = returnTo;
+  menuOpen.value = true;
+}
+function contextMenu(event: MouseEvent, item: SmallDisplayQueueItem) {
+  const row = (event.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-roving-item]");
+  pointAt.value = { x: event.clientX, y: event.clientY };
+  void nextTick(() => pointAnchor.value && showMenu(item, pointAnchor.value, row));
+}
+function moreMenu(event: MouseEvent, item: SmallDisplayQueueItem) {
+  const button = event.currentTarget as HTMLElement;
+  showMenu(item, button, button.parentElement?.querySelector<HTMLElement>("[data-roving-item]") ?? button);
+}
+function rowKeydown(event: KeyboardEvent, item: SmallDisplayQueueItem) {
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+  event.preventDefault();
+  const element = event.currentTarget as HTMLElement;
+  const rect = element.getBoundingClientRect();
+  pointAt.value = { x: rect.left + Math.min(rect.width / 2, 160), y: rect.bottom - 8 };
+  void nextTick(() => pointAnchor.value && showMenu(item, pointAnchor.value, element));
+}
+function playFromMenu() {
+  const item = menuQueueItem.value;
+  if (item && !props.disabled) emit("play", item.index, item.id);
+}
 
 watch(
   () => props.queue,
@@ -50,6 +98,13 @@ watch(
     </header>
 
     <div class="list-wrap">
+      <p v-if="queue.items.length" class="limits">
+        <span class="material-symbols-outlined" aria-hidden="true">info</span>
+        <span
+          >Spotify lets Spotlight add songs to the end of your queue and jump to a song. It cannot reorder or remove songs, and it only reports the next part of
+          a long queue.</span
+        >
+      </p>
       <div v-if="!queue.items.length && !queue.start && !queue.hasMore" class="state-panel">
         <span class="material-symbols-outlined" aria-hidden="true">queue_music</span>
         <h2>Nothing queued yet</h2>
@@ -57,20 +112,22 @@ watch(
         <button class="btn primary" @click="emit('browse')"><span class="material-symbols-outlined" aria-hidden="true">home</span>Browse music</button>
       </div>
 
-      <ol v-else class="list" aria-label="Queue">
+      <ol v-else class="list" aria-label="Queue" data-roving="y" @keydown="rovingKeydown">
         <li v-if="queue.start > 0">
           <button class="pager" @click="emit('page', Math.max(0, queue.start - QUEUE_PAGE_SIZE))">
             <span class="material-symbols-outlined" aria-hidden="true">expand_less</span>Earlier songs
           </button>
         </li>
-        <li v-for="item in queue.items" :key="`${item.index}:${item.id}`">
+        <li v-for="item in queue.items" :key="`${item.index}:${item.id}`" class="queue-row" @contextmenu.prevent="contextMenu($event, item)">
           <button
             class="track"
+            data-roving-item
             :class="{ past: current && item.index < current.index }"
             :aria-current="item.current ? 'true' : undefined"
             :disabled="disabled"
             :title="`${item.title} · ${item.artist}`"
             @click="emit('play', item.index, item.id)"
+            @keydown="rowKeydown($event, item)"
           >
             <span class="num" aria-hidden="true">
               <span v-if="item.current" class="material-symbols-outlined">{{ playing ? "graphic_eq" : "pause" }}</span>
@@ -91,6 +148,16 @@ watch(
             <span v-if="item.current" class="now-tag">Now playing</span>
             <span v-else class="duration">{{ item.duration }}</span>
           </button>
+          <button
+            class="row-more"
+            tabindex="-1"
+            :aria-label="`More actions for ${item.title}`"
+            title="More actions"
+            aria-haspopup="menu"
+            @click.stop="moreMenu($event, item)"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+          </button>
         </li>
         <li v-if="queue.hasMore">
           <button class="pager" @click="emit('page', queue.start + QUEUE_PAGE_SIZE)">
@@ -99,6 +166,8 @@ watch(
         </li>
       </ol>
     </div>
+    <span ref="pointAnchor" class="point-anchor" :style="{ left: pointAt.x + 'px', top: pointAt.y + 'px' }" aria-hidden="true"></span>
+    <ItemMenu v-model:open="menuOpen" :anchor="menuAnchor" :item="menuMedia" queue :played="menuPlayed" :return-focus="menuReturn" @play="playFromMenu" />
   </UiScrollArea>
 </template>
 
@@ -147,6 +216,59 @@ h1 {
 .btn {
   flex: none;
   min-height: 36px;
+}
+.limits {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.limits .material-symbols-outlined {
+  flex: none;
+  font-size: 16px;
+  margin-top: 1px;
+}
+.queue-row {
+  position: relative;
+}
+.row-more {
+  position: absolute;
+  top: 14px;
+  right: var(--space-3);
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0;
+  cursor: pointer;
+}
+.row-more .material-symbols-outlined {
+  font-size: 20px;
+}
+.queue-row:hover .row-more,
+.queue-row:focus-within .row-more {
+  opacity: 1;
+  background: var(--surface-strong);
+  color: var(--text);
+}
+.queue-row:hover .duration,
+.queue-row:focus-within .duration,
+.queue-row:hover .now-tag,
+.queue-row:focus-within .now-tag {
+  opacity: 0;
+}
+.point-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
 }
 .btn .material-symbols-outlined {
   font-size: 20px;
@@ -273,5 +395,30 @@ h1 {
 }
 .state-panel .btn {
   margin-top: var(--space-3);
+}
+
+/* Forced colors (high contrast): the current row is a Highlight row, the badge is outlined. */
+@media (forced-colors: active) {
+  .head {
+    border-bottom: 1px solid CanvasText;
+  }
+  .track[aria-current="true"] .copy strong,
+  .track[aria-current="true"] .copy span,
+  .track[aria-current="true"] .num,
+  .track[aria-current="true"] .num .material-symbols-outlined {
+    color: HighlightText;
+  }
+  .track[aria-current="true"] .now-tag {
+    background: HighlightText;
+    color: Highlight;
+    border: 1px solid HighlightText;
+  }
+  .track.past {
+    opacity: 1;
+  }
+  .track:hover:not(:disabled, [aria-current="true"]) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 </style>

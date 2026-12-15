@@ -1,5 +1,5 @@
 import { EventEmitter } from "events";
-import { net, safeStorage, shell } from "electron";
+import { net, powerMonitor, safeStorage, shell } from "electron";
 import log from "electron-log";
 import type Conf from "conf";
 import type MemoryStore from "../memory-store";
@@ -29,6 +29,11 @@ export type SpotifyAccountEvents = {
 };
 
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
+/** retryNow() calls closer together than this are ignored (resume and "online" often arrive together). */
+const RETRY_NOW_THROTTLE_MS = 3_000;
+/** A profile that could not be loaded is retried this often (up to PROFILE_RETRIES times) while signed in. */
+const PROFILE_RETRY_MS = 15_000;
+const PROFILE_RETRIES = 6;
 
 /**
  * The Spotify account: PKCE sign-in, token refresh and storage, the shared API client and the memory-store key
@@ -54,12 +59,32 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
   private currentStatus: ConnectStatus = { state: "signedOut" };
   private generation = 0;
   private restoring: Promise<void> | null = null;
+  private profileTimer: NodeJS.Timeout | null = null;
+  private profileRetries = 0;
+  private lastRetryNowAt = 0;
+  /** Epoch ms until which Spotify asked this app to slow down (shared with the API client, see rateLimitedUntil). */
+  public rateLimitedUntil = 0;
+
+  private readonly onResume = () => this.retryNow();
 
   constructor(private readonly deps: SpotifyAccountDeps) {
     super();
     this.fetchImpl = deps.fetch ?? ((input, init) => net.fetch(input, init));
     this.openExternal = deps.openExternal ?? (url => shell.openExternal(url));
-    this.api = new SpotifyApiClient({ fetch: this.fetchImpl, getAccessToken: force => this.getAccessToken(force) });
+    this.api = new SpotifyApiClient({
+      fetch: this.fetchImpl,
+      getAccessToken: force => this.getAccessToken(force),
+      onRateLimited: retryAfterMs => {
+        this.rateLimitedUntil = Math.max(this.rateLimitedUntil, Date.now() + retryAfterMs);
+        log.warn(`Spotify rate limited this app for ${Math.round(retryAfterMs / 1000)} s`);
+      }
+    });
+    // After sleep a failed start-up or refresh should not wait for its (up to 60 s) backoff timer.
+    try {
+      powerMonitor?.on("resume", this.onResume);
+    } catch (error) {
+      log.debug("Spotify account: power monitor unavailable", error instanceof Error ? error.message : error);
+    }
 
     deps.store.onDidChange("connect", (current, previous) => {
       // A refresh token only works with the Client ID that issued it.
@@ -92,6 +117,14 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
   }
 
   /**
+   * Signed in, or signing in again on top of a session that still has a working token (the old token stays valid
+   * until the new sign-in completes, and the sign-in may be cancelled): playback control keeps working.
+   */
+  public hasUsableSession(): boolean {
+    return this.currentStatus.state === "signedIn" || (this.currentStatus.state === "signingIn" && !!this.token);
+  }
+
+  /**
    * True when the current session was granted the built-in engine's scopes (streaming, user-read-email,
    * user-read-private). False while signed out or for sessions from before the engine: sign in again.
    */
@@ -117,15 +150,54 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
     }
     try {
       await this.getAccessToken(true);
-      await this.loadProfile();
-      this.setStatus(this.signedInStatus());
-      this.emit("signedIn");
     } catch (error) {
       if (!this.readRefreshToken()) return; // refresh() already signed out
       log.warn("Could not restore the Spotify session", error instanceof Error ? error.message : error);
       this.setStatus({ state: "error", message: describeError(error) });
-      this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++));
+      this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++, retryAfterOf(error)));
+      return;
     }
+    // The profile (name, product) is only decoration: a flaky network must not keep a valid session signed out.
+    await this.loadProfile().catch(error => log.warn("Could not load the Spotify profile", error instanceof Error ? error.message : error));
+    this.setStatus(this.signedInStatus());
+    this.emit("signedIn");
+    this.ensureProfile();
+  }
+
+  /**
+   * Retries a failed or pending start-up/refresh now instead of waiting for its backoff timer: call it when the
+   * computer wakes up (done here) or the network comes back (connect:retryNow, sent by the main window).
+   * Also reloads a missing profile. Throttled; does nothing while signed out or signing in.
+   */
+  public retryNow(): void {
+    const now = Date.now();
+    if (now - this.lastRetryNowAt < RETRY_NOW_THROTTLE_MS) return;
+    this.lastRetryNowAt = now;
+    if (!this.hasSession() || this.currentStatus.state === "signingIn" || this.currentStatus.state === "signedOut") return;
+    if (this.refreshing) return;
+    if (this.currentStatus.state === "signedIn" && this.token && !needsRefresh(this.token, now)) {
+      this.ensureProfile();
+      return;
+    }
+    log.info("Spotify account: retrying the session now");
+    this.scheduleRefresh(0);
+  }
+
+  /** Loads a missing profile in the background (a few tries), then updates the status with the name. */
+  private ensureProfile(): void {
+    if (this.profile || this.profileTimer || this.profileRetries >= PROFILE_RETRIES || !this.token) return;
+    this.profileTimer = setTimeout(() => {
+      this.profileTimer = null;
+      this.profileRetries++;
+      this.loadProfile()
+        .then(() => {
+          if (this.profile && this.currentStatus.state === "signedIn")
+            this.setStatus({ ...this.signedInStatus(), ...(this.currentStatus.issue ? { issue: this.currentStatus.issue } : {}) });
+          else this.ensureProfile();
+        })
+        .catch(() => this.ensureProfile());
+    }, PROFILE_RETRY_MS);
+    this.profileTimer.unref?.();
   }
 
   /**
@@ -196,6 +268,8 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
       this.setStatus(this.signedInStatus());
       log.info("Signed in to Spotify");
       this.emit("signedIn");
+      this.profileRetries = 0;
+      this.ensureProfile();
       return true;
     } catch (error) {
       if (generation !== this.generation) return false;
@@ -238,6 +312,9 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
     this.profile = null;
     this.refreshing = null;
     this.refreshFailures = 0;
+    this.profileRetries = 0;
+    if (this.profileTimer) clearTimeout(this.profileTimer);
+    this.profileTimer = null;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
     try {
@@ -265,8 +342,15 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
 
   public dispose(): void {
     this.cancelSignIn();
+    try {
+      powerMonitor?.off("resume", this.onResume);
+    } catch {
+      // Ignore: shutting down.
+    }
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = null;
+    if (this.profileTimer) clearTimeout(this.profileTimer);
+    this.profileTimer = null;
   }
 
   private refresh(): Promise<TokenSet> {
@@ -316,11 +400,12 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
           if (!this.profile) await this.loadProfile().catch((): undefined => undefined);
           this.setStatus(this.signedInStatus());
           this.emit("signedIn");
+          this.ensureProfile();
         })
         .catch(error => {
           if (!this.hasSession()) return;
           log.warn("Spotify token refresh failed, retrying", error instanceof Error ? error.message : error);
-          this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++));
+          this.scheduleRefresh(refreshRetryDelay(this.refreshFailures++, retryAfterOf(error)));
         });
     }, delay);
     this.refreshTimer.unref?.();
@@ -369,6 +454,11 @@ export class SpotifyAccount extends EventEmitter<SpotifyAccountEvents> {
       log.warn("Could not store the Spotify session", error);
     }
   }
+}
+
+/** Retry-After of a rate limited response, when the error has one. */
+function retryAfterOf(error: unknown): number | undefined {
+  return isSpotifyApiError(error) ? error.retryAfterMs : undefined;
 }
 
 let account: SpotifyAccount | null = null;

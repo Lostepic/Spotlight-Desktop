@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting and FAQ
+    url: https://git.aaran.cloud/aaran/Spotlight-Desktop/src/branch/main/docs/TROUBLESHOOTING.md
+    about: Sign-in, Premium, Widevine, audio output, port 9873, Discord and reset. Please read this before filing a bug.
+  - name: Report a security problem privately
+    url: https://git.aaran.cloud/aaran/Spotlight-Desktop/src/branch/main/SECURITY.md
+    about: Do not open a public issue for vulnerabilities. Follow the private reporting steps in SECURITY.md.

@@ -14,7 +14,7 @@ const popover = ref<InstanceType<typeof UiPopover> | null>(null);
 
 function items(): HTMLElement[] {
   const panel = popover.value?.panel as HTMLElement | null | undefined;
-  return panel ? [...panel.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"]):not(:disabled)')] : [];
+  return panel ? [...panel.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)')] : [];
 }
 function move(delta: number | "first" | "last") {
   const list = items();
@@ -23,6 +23,11 @@ function move(delta: number | "first" | "last") {
   const next = delta === "first" ? 0 : delta === "last" ? list.length - 1 : (index + delta + list.length) % list.length;
   list[next].focus();
 }
+/** Moves focus to the first enabled item (after the menu's content changed). */
+function focusFirst() {
+  move("first");
+}
+defineExpose({ focusFirst });
 let typed = "";
 let typedTimer: ReturnType<typeof setTimeout> | undefined;
 function keydown(event: KeyboardEvent) {

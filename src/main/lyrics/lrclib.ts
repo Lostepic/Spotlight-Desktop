@@ -12,6 +12,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 /** LRCLIB matches /api/get within about 2 s; search results may be a little looser. */
 const SEARCH_DURATION_TOLERANCE_S = 4;
 const MAX_SEARCH_RESULTS = 20;
+/** A response bigger than this is refused (by Content-Length, or while streaming when there is none). */
+export const MAX_RESPONSE_BYTES = MAX_LYRICS_TEXT * 8;
 
 export type LrclibRecord = {
   id?: number;
@@ -39,7 +41,36 @@ export type FetchLike = (
   ok: boolean;
   status: number;
   text(): Promise<string>;
+  /** Optional: a real fetch Response has these. They let the client cap the size while reading. */
+  headers?: { get(name: string): string | null };
+  body?: { getReader(): { read(): Promise<{ done: boolean; value?: Uint8Array }>; cancel(reason?: unknown): Promise<void> } } | null;
 }>;
+
+/** Reads a response body, refusing more than maxBytes: by Content-Length first, then by counting streamed bytes. */
+export async function readCappedText(response: Awaited<ReturnType<FetchLike>>, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+  const declared = Number(response.headers?.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) throw new LrclibError("LRCLIB response too large");
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const body = await response.text();
+    if (body.length > maxBytes) throw new LrclibError("LRCLIB response too large");
+    return body;
+  }
+  const decoder = new TextDecoder();
+  let received = 0;
+  let body = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received += value?.byteLength ?? 0;
+    if (received > maxBytes) {
+      await reader.cancel().catch((): void => undefined);
+      throw new LrclibError("LRCLIB response too large");
+    }
+    if (value) body += decoder.decode(value, { stream: true });
+  }
+  return body + decoder.decode();
+}
 
 export class LrclibError extends Error {
   constructor(
@@ -161,8 +192,7 @@ export class LrclibClient {
       });
       if (response.status === 404) return null;
       if (!response.ok) throw new LrclibError(`LRCLIB returned HTTP ${response.status}`, response.status);
-      const body = await response.text();
-      if (body.length > MAX_LYRICS_TEXT * 8) throw new LrclibError("LRCLIB response too large");
+      const body = await readCappedText(response);
       try {
         return JSON.parse(body);
       } catch {

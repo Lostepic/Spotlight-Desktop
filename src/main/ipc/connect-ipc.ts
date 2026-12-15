@@ -14,6 +14,9 @@ import { DEFAULT_REDIRECT_URI, isValidClientId } from "../spotify-api/pkce";
 //                                                         on 127.0.0.1; resolves when the sign-in finishes (true) or fails (false)
 //   connect:cancelSignIn  invoke () => boolean            (main, settings) aborts a pending sign-in
 //   connect:signOut       invoke () => boolean            (settings) forgets the encrypted refresh token
+//   connect:retryNow      send   ()                       (main, settings) the network is back ("online" event in the renderer):
+//                                                         retry a failed start-up/refresh now instead of waiting for its backoff.
+//                                                         Throttled in the account; waking from sleep does this by itself.
 //
 // The settings window writes the Client ID (connect.clientId) through settings:setMany.
 // Devices are listed through playback:listDevices (active provider) and switched with the transferToDevice command.
@@ -53,6 +56,11 @@ export function registerConnectIpc(context: AppContext): void {
     if (!context.senderIs(event, "settings") && !context.senderIs(event, "main")) return false;
     cancelSpotifySignIn(deps);
     return true;
+  });
+
+  ipcMain.on("connect:retryNow", event => {
+    if (!context.senderIs(event, "settings") && !context.senderIs(event, "main")) return;
+    getSpotifyAccount(deps).retryNow();
   });
 
   ipcMain.handle("connect:signOut", event => {

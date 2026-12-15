@@ -495,7 +495,28 @@ export const CATALOG: readonly CatalogEntry[] = [
 
   // About
   { id: "updates", page: "about", title: "Software updates", description: "Check for and install new versions.", keywords: "update version upgrade release" },
-  { id: "version", page: "about", title: "Version", keywords: "about build commit branch licence license" }
+  { id: "version", page: "about", title: "Version", keywords: "about build commit branch licence license" },
+  {
+    id: "supportLogs",
+    page: "about",
+    title: "Logs folder",
+    description: "Open the folder with Spotlight's log files.",
+    keywords: "log logs troubleshoot support folder"
+  },
+  {
+    id: "supportDiagnostics",
+    page: "about",
+    title: "Export diagnostics",
+    description: "Save a redacted report (versions, player status, settings without secrets) to attach to a bug report.",
+    keywords: "diagnostics report bug support export redacted"
+  },
+  {
+    id: "supportReset",
+    page: "about",
+    title: "Reset all data",
+    description: "Sign out, restore every setting to its default and delete the listening history on this computer. You are asked to confirm first.",
+    keywords: "reset erase wipe delete factory clear uninstall"
+  }
 ];
 
 const byId = new Map(CATALOG.map(entry => [entry.id, entry]));
@@ -540,5 +561,5 @@ export const THEME_PREVIEWS: Record<number, { bg: string; elevated: string; text
   0: { bg: "#0b0d14", elevated: "#131622", text: "#f3f4f8", muted: "#858a9b", accent: "#ffb547" },
   1: { bg: "#000000", elevated: "#111112", text: "#f2f2f2", muted: "#7d7d82", accent: "#e9e9ec" },
   2: { bg: "#061317", elevated: "#0c1f25", text: "#eefaf8", muted: "#779591", accent: "#5eead4" },
-  3: { bg: "#f5f3ef", elevated: "#ffffff", text: "#17151c", muted: "#7a7581", accent: "#c2410c" }
+  3: { bg: "#f5f3ef", elevated: "#ffffff", text: "#17151c", muted: "#686370", accent: "#b23a0a" }
 };

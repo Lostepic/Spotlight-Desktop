@@ -10,13 +10,14 @@ export type HistoryEntry = {
   listenedMs: number;
   /** Track length, ms. 0 when unknown. */
   durationMs: number;
-  /** spotify:track:<id> / spotify:episode:<id>, or "" when the web player did not expose it. */
+  /** spotify:track:<id> / spotify:episode:<id>, or "" when the player did not expose it. */
   uri: string;
   title: string;
   artists: string[];
   album: string;
   albumId?: string;
   artworkUrl?: string;
+  /** Which playback provider recorded the play. "web" is only found in history written before 0.3.0 (the removed embedded player). */
   provider: "web" | "connect";
   kind: "track" | "episode";
   contextUri?: string;

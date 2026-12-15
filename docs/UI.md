@@ -228,3 +228,7 @@ box), `h-scroll` (a vertical list that also scrolls sideways), `page-overflow` (
 `off-screen` and `clipped-out` (elements outside the viewport or cut by a non-scrolling ancestor), `covered-start` /
 `covered-end` (first/last item of a scroll area hidden behind other chrome), `nested-scroll`, `controls-overlap`, and
 on Small Display `small-target` (< 40 px). Then look at the PNGs: the audit catches geometry, not taste.
+
+## Context menu, detail pages and shortcuts (0.4.0)
+
+`ItemMenu.vue` is the shared row, card and Up Next context menu (right-click, Shift+F10, Menu key or the More button). `MediaDetailPage.vue` shows an album, playlist, artist or Liked Songs with paging and Back (Alt+Left). Hearts use `library-state.ts` (batched lookups, optimistic updates). Shortcuts: Ctrl+L like, Ctrl+Q queue, Ctrl+1 to 6 views, J and K in lists. High-contrast (forced-colors) styles live in `app.css` and the component blocks.

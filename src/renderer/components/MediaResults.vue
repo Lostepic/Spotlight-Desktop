@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { MediaItem, MediaItemKind, MediaSection } from "~shared/playback";
-import { formatDuration } from "~shared/small-display";
+import { formatDuration, opensDetailPage } from "~shared/small-display";
 import { installDragScroll } from "../drag-scroll";
+import ItemMenu from "./ItemMenu.vue";
+import { ensureSaved, isSavable, libraryAvailable, savedState, setSaved } from "./library-state";
+import { notify } from "./notify";
+import { rovingKeydown } from "./roving";
 
 // Renders provider browse/search data. Track lists become a responsive grid of fixed-height rows; everything else
 // becomes horizontal shelves of cards. Shelves hide their scrollbar, fade at the edge that has more, and (on the
 // desktop) get previous/next buttons beside the section title. With `inline` the parent scrolls (main window:
 // one scroll area per page); otherwise this component is its own scroll area (Small Display). Touch sizes stay
 // at least 44 px.
+// Every row and card has an actions menu (right click, the Menu key or Shift+F10, the More button): play, open,
+// add to queue, save, add to playlist, copy link, open in Spotify. Songs and albums show a heart once the library
+// can be checked. Arrow keys, J/K, Home and End move between rows and cards. Albums, playlists and artists open
+// their page when clicked (their play button plays them); everything else plays.
 
 const props = defineProps<{
   title?: string;
@@ -22,8 +30,17 @@ const props = defineProps<{
   touch?: boolean;
   /** The parent is the scroll area (no own vertical scroller). */
   inline?: boolean;
+  /** Track rows show their position (trackNumber, else the row number) instead of artwork: album and playlist pages. */
+  numbered?: boolean;
 }>();
-const emit = defineEmits<{ play: [item: MediaItem] }>();
+const emit = defineEmits<{ play: [item: MediaItem]; open: [item: MediaItem] }>();
+const hearts = libraryAvailable;
+const menuOpen = ref(false);
+const menuItem = ref<MediaItem | null>(null);
+const menuAnchor = ref<HTMLElement | null>(null);
+const menuReturn = ref<HTMLElement | null>(null);
+const pointAnchor = ref<HTMLElement | null>(null);
+const pointAt = ref({ x: 0, y: 0 });
 const root = ref<HTMLElement>(null);
 const failed = ref(new Set<string>());
 /** Per shelf: [can scroll back, can scroll forward]. */
@@ -47,6 +64,47 @@ const kindLabels: Record<MediaItemKind, string> = {
   artist: "Artist",
   show: "Podcast"
 };
+
+/** Albums, playlists and artists have a page; their cards open it. */
+const opens = (item: MediaItem) => item.kind === "artist" || opensDetailPage(item.uri);
+function activate(item: MediaItem) {
+  if (opens(item)) emit("open", item);
+  else emit("play", item);
+}
+function showMenu(item: MediaItem, anchor: HTMLElement, returnTo: HTMLElement | null) {
+  menuItem.value = item;
+  menuAnchor.value = anchor;
+  menuReturn.value = returnTo;
+  menuOpen.value = true;
+}
+function contextMenu(event: MouseEvent, item: MediaItem) {
+  const row = (event.currentTarget as HTMLElement).querySelector<HTMLElement>("[data-roving-item]");
+  pointAt.value = { x: event.clientX, y: event.clientY };
+  void nextTick(() => pointAnchor.value && showMenu(item, pointAnchor.value, row));
+}
+function moreMenu(event: MouseEvent, item: MediaItem) {
+  const button = event.currentTarget as HTMLElement;
+  showMenu(item, button, button.parentElement?.querySelector<HTMLElement>("[data-roving-item]") ?? button);
+}
+function itemKeydown(event: KeyboardEvent, item: MediaItem) {
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+  event.preventDefault();
+  const element = event.currentTarget as HTMLElement;
+  const rect = element.getBoundingClientRect();
+  pointAt.value = { x: rect.left + Math.min(rect.width / 2, 120), y: rect.bottom - 8 };
+  void nextTick(() => pointAnchor.value && showMenu(item, pointAnchor.value, element));
+}
+async function toggleSaved(item: MediaItem) {
+  const next = savedState.value[item.uri] !== true;
+  const result = await setSaved(item.uri, next);
+  const place = item.kind === "track" || item.kind === "episode" ? "Liked Songs" : "Your Library";
+  notify(
+    result.ok ? (next ? `Saved to ${place}.` : `Removed from ${place}.`) : (result.message ?? "That did not work. Try again."),
+    result.ok ? "info" : "error"
+  );
+}
+const savedLabel = (item: MediaItem) => (savedState.value[item.uri] ? `Remove ${item.title} from your library` : `Save ${item.title} to your library`);
+const rowNumber = (item: MediaItem, index: number) => item.trackNumber ?? index + 1;
 
 const isTrackList = (section: MediaSection) => section.items.length > 0 && section.items.every(item => item.kind === "track" || item.kind === "episode");
 const artwork = (item: MediaItem) => (item.artworkUrl && /^https:\/\//.test(item.artworkUrl) && !failed.value.has(item.artworkUrl) ? item.artworkUrl : "");
@@ -83,7 +141,12 @@ function scrollShelf(key: string, direction: number) {
 
 watch(
   () => props.sections,
-  () => void nextTick(measureAll)
+  sections => {
+    void nextTick(measureAll);
+    const uris = sections.flatMap(section => section.items.map(item => item.uri).filter(isSavable));
+    if (uris.length) void ensureSaved(uris.slice(0, 160));
+  },
+  { immediate: true }
 );
 
 onMounted(() => {
@@ -104,7 +167,7 @@ defineExpose({ scrollToTop: () => (props.inline ? root.value?.closest(".scroll-a
 </script>
 
 <template>
-  <div ref="root" class="media-results" :class="{ touch, inline }" :aria-busy="loading ? 'true' : 'false'">
+  <div ref="root" class="media-results" :class="{ touch, inline }" :aria-busy="loading ? 'true' : 'false'" @keydown="rovingKeydown">
     <h2 v-if="title" class="results-title">{{ title }}</h2>
     <div v-if="loading && !sections.length" class="placeholder" role="status" aria-label="Loading">
       <div v-for="n in 2" :key="n" class="placeholder-section">
@@ -143,33 +206,62 @@ defineExpose({ scrollToTop: () => (props.inline ? root.value?.closest(".scroll-a
           </button>
         </div>
       </header>
-      <div v-if="isTrackList(section)" class="rows">
-        <button
-          v-for="item in section.items"
-          :key="item.uri"
-          class="row"
-          :aria-label="label(item)"
-          :title="`${item.title} · ${item.subtitle}`"
-          @click="emit('play', item)"
-        >
-          <span class="thumb"
-            ><img
-              v-if="artwork(item)"
-              :src="artwork(item)"
-              loading="lazy"
-              alt=""
-              referrerpolicy="no-referrer"
-              draggable="false"
-              @error="markFailed(item.artworkUrl)"
-            /><span v-else aria-hidden="true" class="material-symbols-outlined">{{ kindIcons[item.kind] }}</span
-            ><span class="material-symbols-outlined filled row-play" aria-hidden="true">play_arrow</span></span
+      <div v-if="isTrackList(section)" class="rows" data-roving="y">
+        <div v-for="(item, rowIndex) in section.items" :key="item.uri" class="row" @contextmenu.prevent="contextMenu($event, item)">
+          <button
+            class="row-main"
+            data-roving-item
+            :aria-label="label(item)"
+            :title="`${item.title} · ${item.subtitle}`"
+            @click="emit('play', item)"
+            @keydown="itemKeydown($event, item)"
           >
-          <span class="copy"
-            ><strong>{{ item.title }}</strong
-            ><span>{{ item.subtitle }}</span></span
+            <span v-if="numbered" class="num tabular" aria-hidden="true"
+              ><span class="num-text">{{ rowNumber(item, rowIndex) }}</span
+              ><span class="material-symbols-outlined filled row-play" aria-hidden="true">play_arrow</span></span
+            >
+            <span v-else class="thumb"
+              ><img
+                v-if="artwork(item)"
+                :src="artwork(item)"
+                loading="lazy"
+                alt=""
+                referrerpolicy="no-referrer"
+                draggable="false"
+                @error="markFailed(item.artworkUrl)"
+              /><span v-else aria-hidden="true" class="material-symbols-outlined">{{ kindIcons[item.kind] }}</span
+              ><span class="material-symbols-outlined filled row-play" aria-hidden="true">play_arrow</span></span
+            >
+            <span class="copy"
+              ><strong>{{ item.title }}</strong
+              ><span>{{ item.subtitle }}</span></span
+            >
+          </button>
+          <button
+            v-if="!touch && hearts !== false && isSavable(item.uri)"
+            class="row-btn heart"
+            :class="{ on: savedState[item.uri] }"
+            tabindex="-1"
+            :aria-label="savedLabel(item)"
+            :title="savedState[item.uri] ? 'Remove from your library' : 'Save to your library'"
+            :aria-pressed="savedState[item.uri] === true"
+            @click.stop="toggleSaved(item)"
           >
+            <span class="material-symbols-outlined" aria-hidden="true">favorite</span>
+          </button>
           <span class="meta">{{ formatDuration(item.durationMs ?? 0) }}</span>
-        </button>
+          <button
+            v-if="!touch"
+            class="row-btn more"
+            tabindex="-1"
+            :aria-label="`More actions for ${item.title}`"
+            title="More actions"
+            aria-haspopup="menu"
+            @click.stop="moreMenu($event, item)"
+          >
+            <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+          </button>
+        </div>
       </div>
       <div
         v-else
@@ -177,19 +269,13 @@ defineExpose({ scrollToTop: () => (props.inline ? root.value?.closest(".scroll-a
         :class="{ 'more-back': shelfEdges[sectionKey(section, index)]?.[0], 'more-forward': shelfEdges[sectionKey(section, index)]?.[1] }"
         :data-shelf="sectionKey(section, index)"
         data-ui-allow-overflow
+        data-roving="x"
         @scroll.passive="measureShelf($event.currentTarget as HTMLElement)"
       >
-        <button
-          v-for="item in section.items"
-          :key="item.uri"
-          class="card"
-          :class="item.kind"
-          :aria-label="label(item)"
-          :title="item.subtitle ? `${item.title} · ${item.subtitle}` : item.title"
-          @click="emit('play', item)"
-        >
-          <span class="cover"
-            ><img
+        <div v-for="item in section.items" :key="item.uri" class="card-wrap" :class="item.kind" @contextmenu.prevent="contextMenu($event, item)">
+          <!-- The artwork is a mouse convenience (click = the title's action); keyboard users have the title button. -->
+          <div class="cover" @click="activate(item)">
+            <img
               v-if="artwork(item)"
               :src="artwork(item)"
               loading="lazy"
@@ -197,14 +283,48 @@ defineExpose({ scrollToTop: () => (props.inline ? root.value?.closest(".scroll-a
               referrerpolicy="no-referrer"
               draggable="false"
               @error="markFailed(item.artworkUrl)"
-            /><span v-else aria-hidden="true" class="material-symbols-outlined">{{ kindIcons[item.kind] }}</span
-            ><span class="card-play material-symbols-outlined filled" aria-hidden="true">play_arrow</span></span
+            />
+            <span v-else aria-hidden="true" class="material-symbols-outlined">{{ kindIcons[item.kind] }}</span>
+            <button class="card-play" tabindex="-1" :aria-label="label(item)" title="Play" @click.stop="emit('play', item)">
+              <span class="material-symbols-outlined filled" aria-hidden="true">play_arrow</span>
+            </button>
+            <button
+              v-if="!touch"
+              class="card-more"
+              tabindex="-1"
+              :aria-label="`More actions for ${item.title}`"
+              title="More actions"
+              aria-haspopup="menu"
+              @click.stop="moreMenu($event, item)"
+            >
+              <span class="material-symbols-outlined" aria-hidden="true">more_horiz</span>
+            </button>
+          </div>
+          <button
+            class="card"
+            data-roving-item
+            :aria-label="opens(item) ? `Open ${kindLabels[item.kind].toLowerCase()}: ${item.title}${item.subtitle ? ', ' + item.subtitle : ''}` : label(item)"
+            :title="item.subtitle ? `${item.title} · ${item.subtitle}` : item.title"
+            @click="activate(item)"
+            @keydown="itemKeydown($event, item)"
           >
-          <strong>{{ item.title }}</strong>
-          <span>{{ item.subtitle || kindLabels[item.kind] }}</span>
-        </button>
+            <strong>{{ item.title }}</strong>
+            <span>{{ item.subtitle || kindLabels[item.kind] }}</span>
+          </button>
+        </div>
       </div>
     </section>
+    <span ref="pointAnchor" class="point-anchor" :style="{ left: pointAt.x + 'px', top: pointAt.y + 'px' }" aria-hidden="true"></span>
+    <ItemMenu
+      v-model:open="menuOpen"
+      :anchor="menuAnchor"
+      :item="menuItem"
+      :can-open="!!menuItem && opens(menuItem)"
+      :return-focus="menuReturn"
+      :touch="touch"
+      @play="emit('play', $event)"
+      @open="emit('open', $event)"
+    />
   </div>
 </template>
 
@@ -315,16 +435,89 @@ button:focus-visible {
 .row {
   height: 60px;
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-2);
   min-width: 0;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2) 0 0;
   border-radius: var(--radius-md);
   transition: background var(--duration-fast) var(--ease-standard);
 }
-.row:hover {
+.row:hover,
+.row:focus-within {
   background: var(--surface-hover);
+}
+/* The main button holds the artwork (or number) and the text; the heart and More button sit beside it. */
+.row-main {
+  height: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+}
+.row-main:focus-visible {
+  outline-offset: -2px;
+}
+.touch .row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-right: var(--space-3);
+}
+.row-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--text-muted);
+}
+.row-btn .material-symbols-outlined {
+  font-size: 20px;
+}
+.row-btn:hover {
+  background: var(--surface-strong);
+  color: var(--text);
+}
+/* Hearts and More stay out of the way until the row is hovered or focused; a saved heart always shows. */
+.row-btn.more,
+.row-btn.heart:not(.on) {
+  opacity: 0;
+}
+.row:hover .row-btn,
+.row:focus-within .row-btn {
+  opacity: 1;
+}
+.row-btn.heart.on {
+  color: var(--accent);
+}
+.row-btn.heart.on .material-symbols-outlined {
+  font-variation-settings: "FILL" 1;
+}
+.num {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+}
+.num .row-play {
+  background: transparent;
+  color: var(--text);
+  font-size: 24px;
+}
+.row:hover .num-text,
+.row-main:focus-visible .num-text {
+  opacity: 0;
+}
+.point-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
 }
 .thumb,
 .cover {
@@ -358,7 +551,7 @@ button:focus-visible {
   transition: opacity var(--duration-fast) var(--ease-standard);
 }
 .row:hover .row-play,
-.row:focus-visible .row-play {
+.row-main:focus-visible .row-play {
   opacity: 1;
 }
 .copy {
@@ -424,26 +617,58 @@ button:focus-visible {
   padding-inline: calc(var(--pad-x) - 6px);
   scroll-padding-inline: calc(var(--pad-x) - 6px);
 }
-.card {
+.card-wrap {
   display: grid;
+  align-content: start;
   gap: var(--space-1);
   min-width: 0;
   padding: var(--space-3);
   border-radius: var(--radius-lg);
-  align-content: start;
   scroll-snap-align: start;
   touch-action: pan-x pan-y;
   transition: background var(--duration-fast) var(--ease-standard);
 }
-.card:hover {
+.card-wrap:hover,
+.card-wrap:focus-within {
   background: var(--surface);
 }
+.card {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) 0 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  touch-action: pan-x pan-y;
+}
+.card-more {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #0000008c;
+  color: #fff;
+  opacity: 0;
+}
+.card-more .material-symbols-outlined {
+  font-size: 20px;
+}
+.card-wrap:hover .card-more,
+.card-wrap:focus-within .card-more {
+  opacity: 1;
+}
 .card strong {
-  margin-top: var(--space-2);
   font-weight: 650;
 }
 .cover {
   position: relative;
+  cursor: pointer;
   width: 100%;
   aspect-ratio: 1;
   border-radius: var(--radius-sm);
@@ -456,18 +681,20 @@ button:focus-visible {
   border-radius: 50%;
 }
 .artist strong,
-.artist > span:last-child {
+.artist .card > span:last-child {
   text-align: center;
 }
 .card-play {
   position: absolute;
   right: 8px;
   bottom: 8px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  display: grid;
-  place-items: center;
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 28px;
@@ -478,20 +705,26 @@ button:focus-visible {
     opacity var(--duration-fast) var(--ease-standard),
     transform var(--duration-normal) var(--ease-emphasized);
 }
-.card:hover .card-play,
-.card:focus-visible .card-play {
+.card-play .material-symbols-outlined {
+  font-size: inherit;
+}
+.card-wrap:hover .card-play,
+.card-wrap:focus-within .card-play,
+.card-play:focus-visible {
   opacity: 1;
   transform: none;
 }
-.touch .card {
+.touch .card-wrap {
   padding: 6px;
 }
 .touch .card-play {
   opacity: 0.92;
   transform: none;
-  width: 34px;
-  height: 34px;
-  font-size: 22px;
+  right: 4px;
+  bottom: 4px;
+  width: 40px;
+  height: 40px;
+  font-size: 24px;
 }
 .empty {
   min-height: 280px;

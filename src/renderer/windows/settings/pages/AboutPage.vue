@@ -23,7 +23,7 @@ const updateText = computed(() => {
     case "error":
       return "Update failed. Try again or download the latest release.";
     case "disabled":
-      return "This copy uses manual updates.";
+      return "Updates are managed manually. This copy has no update feed, so download new versions from the releases page.";
     default:
       return "Updates are checked automatically.";
   }
@@ -60,6 +60,25 @@ const updateText = computed(() => {
           <span class="material-symbols-outlined" aria-hidden="true">download</span>View latest release
         </button>
       </SettingRow>
+    </SettingSection>
+
+    <SettingSection label="Support">
+      <SettingRow id="supportLogs">
+        <button type="button" class="btn small logs-button" @click="s.openLogsFolder">
+          <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>Open logs folder
+        </button>
+      </SettingRow>
+      <SettingRow id="supportDiagnostics">
+        <button type="button" class="btn small diagnostics-button" @click="s.exportDiagnostics">
+          <span class="material-symbols-outlined" aria-hidden="true">bug_report</span>Export diagnostics
+        </button>
+      </SettingRow>
+      <SettingRow id="supportReset">
+        <button type="button" class="btn small danger reset-button" @click="s.resetAllData">
+          <span class="material-symbols-outlined" aria-hidden="true">restart_alt</span>Reset all data…
+        </button>
+      </SettingRow>
+      <p v-if="s.maintenanceNote" class="support-note" role="status">{{ s.maintenanceNote }}</p>
     </SettingSection>
 
     <SettingSection label="Details">
@@ -133,6 +152,13 @@ const updateText = computed(() => {
 .progress {
   font-size: 18px;
   color: var(--accent);
+}
+.support-note {
+  margin: 0;
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
 }
 .licence {
   padding: var(--space-2) var(--space-4);

@@ -1,4 +1,13 @@
-import { PlaybackState, pickArtwork, RepeatMode, type BrowsePage, type PlaybackDevice, type PlayerCommand, type PlayerSnapshot } from "./playback";
+import {
+  PlaybackState,
+  pickArtwork,
+  RepeatMode,
+  type BrowsePage,
+  type MediaItem,
+  type PlaybackDevice,
+  type PlayerCommand,
+  type PlayerSnapshot
+} from "./playback";
 
 // OWNER: ui agent. Shared by the main process (src/main/small-display.ts) and the main window
 // renderer, which reuses the Small Display components at desktop scale.
@@ -263,3 +272,126 @@ export function sortPlaybackDevices<T extends Pick<PlaybackDevice, "name" | "act
   const rank = (device: T) => (device.isEngine ? 0 : device.active ? 1 : 2);
   return [...devices].sort((a, b) => rank(a) - rank(b) || (a.name ?? "").localeCompare(b.name ?? ""));
 }
+
+/** A transient playback condition the player screens explain in one line (offline, built-in player starting). */
+export type PlaybackNotice = { kind: "offline" | "startingPlayer" | "reconnecting"; icon: string; text: string };
+
+/**
+ * What to tell the user while playback is not available for a temporary reason. `status.issue` carries
+ * "offline" / "startingPlayer" once the connection layer reports them; the engine state covers the same
+ * conditions earlier (the built-in player is starting, or the SDK lost its connection and reconnects by itself).
+ * Other issues (Premium required, no device ...) have their own banners. Copy is short and says what happens next.
+ */
+export function playbackNotice(
+  status: { state?: string; issue?: string; message?: string } | null | undefined,
+  engine?: { state?: string } | null
+): PlaybackNotice | null {
+  if (status?.state !== "signedIn") return null;
+  if (status.issue === "offline")
+    return {
+      kind: "offline",
+      icon: "wifi_off",
+      text: status.message?.slice(0, 200) || "You are offline. Spotlight reconnects as soon as the network is back."
+    };
+  if (status.issue === "startingPlayer" || engine?.state === "starting")
+    return { kind: "startingPlayer", icon: "hourglass_top", text: "Starting the built-in player. Playback is ready in a moment." };
+  if (engine?.state === "notReady") return { kind: "reconnecting", icon: "sync_problem", text: "The built-in player lost its connection and is reconnecting." };
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Links: what Spotlight accepts from the command line, spotlight:// deep links, dropped text and the palette.
+// Spotlight never registers the spotify: protocol; these only read what is handed to it.
+
+const LINK_MAX = 300;
+const LINK_KINDS = "track|episode|album|playlist|artist|show";
+const WEB_LINK_PATH = new RegExp(`^/(?:intl-[a-z]{2,3}(?:-[A-Za-z]{2,4})?/)?(?:embed/)?(${LINK_KINDS})/([A-Za-z0-9]{22})/?$`);
+const URI_FORMS = [
+  new RegExp(`^spotify:(${LINK_KINDS}):([A-Za-z0-9]{22})$`),
+  // Legacy playlist URIs include the owner: spotify:user:<name>:playlist:<id>
+  /^spotify:user:[A-Za-z0-9._-]{1,64}:(playlist):([A-Za-z0-9]{22})$/
+];
+
+/**
+ * Turns pasted or dropped text into a canonical Spotify URI (spotify:<kind>:<id>), or null. Accepts spotify: URIs,
+ * https://open.spotify.com/<kind>/<id> links (with an optional intl-xx prefix, embed/ and query string) and
+ * spotlight://play/... and spotlight://open/... links. Nothing else: no other host, scheme, port or credentials.
+ */
+export function parseSpotifyLink(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const text = input.trim();
+  if (!text || text.length > LINK_MAX || /[\s<>"'`\\]/.test(text)) return null;
+  for (const form of URI_FORMS) {
+    const match = form.exec(text);
+    if (match) return `spotify:${match[1]}:${match[2]}`;
+  }
+  if (!URL.canParse(text)) return null;
+  const url = new URL(text);
+  if (url.protocol === "https:" && url.hostname === "open.spotify.com" && !url.port && !url.username && !url.password) {
+    const match = WEB_LINK_PATH.exec(url.pathname);
+    return match ? `spotify:${match[1]}:${match[2]}` : null;
+  }
+  if (url.protocol === "spotlight:" && (url.hostname === "play" || url.hostname === "open")) {
+    const parts = url.pathname.split("/").filter(Boolean);
+    let decoded: string[];
+    try {
+      decoded = parts.map(decodeURIComponent);
+    } catch {
+      return null;
+    }
+    const uri = decoded.length === 1 ? decoded[0] : decoded.length === 2 ? `spotify:${decoded[0]}:${decoded[1]}` : "";
+    return uri && uri !== text ? parseSpotifyLink(uri) : null;
+  }
+  return null;
+}
+
+/** spotlight://control/<command>: the commands the Windows jump list sends. Anything else is ignored. */
+export const LINK_CONTROL_COMMANDS = ["playPause", "next", "previous"] as const;
+export type LinkControlCommand = (typeof LINK_CONTROL_COMMANDS)[number];
+
+/** What a link asks Spotlight to do: play a URI, open its page in the app, or run a transport command. */
+export type LinkRequest = { type: "play"; uri: string } | { type: "open"; uri: string } | { type: "control"; command: LinkControlCommand };
+
+/** Parses one command-line argument or protocol URL. "open" is only for spotlight://open/...; all other links play. */
+export function parseLinkRequest(input: unknown): LinkRequest | null {
+  if (typeof input !== "string") return null;
+  const text = input.trim();
+  if (text.startsWith("spotlight://control/")) {
+    const command = text.slice("spotlight://control/".length).replace(/\/+$/, "");
+    return (LINK_CONTROL_COMMANDS as readonly string[]).includes(command) ? { type: "control", command: command as LinkControlCommand } : null;
+  }
+  const uri = parseSpotifyLink(text);
+  if (!uri) return null;
+  return text.startsWith("spotlight://open/") ? { type: "open", uri } : { type: "play", uri };
+}
+
+/** Links worth handling in a process command line (the first argument is the executable). */
+export function linkRequestsFromArgv(argv: readonly unknown[]): LinkRequest[] {
+  const requests: LinkRequest[] = [];
+  for (const argument of argv.slice(1)) {
+    const request = parseLinkRequest(argument);
+    if (request) requests.push(request);
+    if (requests.length >= 3) break;
+  }
+  return requests;
+}
+
+/** Albums and playlists have a page of tracks in the app; everything else plays straight away. */
+export function opensDetailPage(uri: string): boolean {
+  return /^spotify:(album|playlist):/.test(uri);
+}
+
+/** The page of an album or playlist: its header and (first page of) tracks. Built from playback:getContextItems. */
+export type MediaDetail = {
+  uri: string;
+  kind: "album" | "playlist" | "artist" | "collection";
+  title: string;
+  subtitle?: string;
+  artworkUrl?: string;
+  tracks: MediaItem[];
+  /** Offset to ask for next, or null when everything is loaded. */
+  nextOffset: number | null;
+  total: number | null;
+  /** Shown instead of an empty list (for example a playlist Spotify does not let this app read). */
+  message?: string;
+};

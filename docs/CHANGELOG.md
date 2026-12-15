@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.4.0 — 2026-12-16: reliability, library and accessibility
+
+### Playback reliability
+
+- Every Web API request times out (12 s) and token requests too (15 s); a hung network no longer stalls polling.
+- Polling restarts after sign-in returns; the built-in player is recovered after waking from sleep (it is checked twice and recreated if Spotify no longer lists it), and a 404 on play or transfer recreates it and retries once.
+- The account retries immediately on wake or when the network returns; refresh back-off is capped at one minute and honours Retry-After.
+- Next and Previous are never sent twice after a timeout. A transient token failure no longer raises an authentication error in the engine page.
+- A crash-looping or unresponsive engine window is recreated, then retried every five minutes.
+- Rate limits are shared: background polls fail fast, user commands wait the window out once (up to 10 s), and newer volume or seek commands replace older waiting ones. Idempotent writes retry once on 502, 503, 504 or a network error.
+- New **offline** and **starting the built-in player** banners, short command-failure toasts, and slower polling while no window is visible.
+
+### Library and browsing
+
+- **Album, playlist, artist and Liked Songs pages** with Show more paging and a Back button (Alt+Left).
+- **Row context menu** (right-click, Shift+F10 or the More button): Play, Open page, Add to queue, Save, Add to playlist, Copy link, Open in Spotify.
+- **Save hearts** on songs and albums, and **Add to playlist** for any song, episode or album you can edit.
+- Search includes podcasts and episodes; library playlists and albums load up to 500 items.
+- Open a Spotify link by dropping it on the window, from the command palette, or with `spotlight://play|open|control`; links are also handled at startup and while running.
+
+### Accessibility and interface
+
+- Windows high-contrast (forced-colors) support throughout, better Daylight contrast, and artwork-derived accents kept at 4.5:1 contrast.
+- Keyboard seeking (arrows 5 s, Page Up and Down 30 s, Home and End), screen-reader announcements for track and like changes, focus management on view changes.
+- New shortcuts: Ctrl+L like, Ctrl+Q queue, Ctrl+1 to 6 views, J and K in lists, Alt+Left back.
+- Animations and tickers pause while the window is hidden; the font loads without a flash; the tray shows the current track with Play/Pause, Like, Shuffle and Repeat, and Windows gets a jump list.
+- Window bounds and maximized state are saved correctly in compact mode.
+
+### Security and hardening
+
+- Windows deny every permission request except clipboard writes and block unexpected navigation and web views.
+- Page content security policies carry no WebSocket sources in builds and allow images only from Spotify's CDN hosts.
+- Keyboard shortcut values are validated as Electron accelerators.
+- New tests: IPC sender and payload guards (10 modules), redaction and diagnostics, playback routing, and consistency checks for version, links and the product name.
+
+### Support
+
+- **Diagnostics**: Open logs folder, Export diagnostics (redacted) and Reset all data in Settings → About.
+
+### Documentation and project health
+
+- **Troubleshooting and FAQ** (`docs/TROUBLESHOOTING.md`): sign-in refusals, Premium, Widevine, audio output, 256 kbps versus lossless, port 9873, Discord, logs, reset and SmartScreen, plus answers on Premium, the Client ID, the 5-user limit and ads (never blocked or skipped).
+- **Settings → About** gains **Open logs folder**, **Export diagnostics** (redacted) and **Reset all data** (confirmed in the main process), and says **Updates are managed manually** when there is no update feed.
+- The Settings page has a strict content security policy: connect sources are `'self'` only and images come only from Spotify's CDN hosts.
+- `SECURITY.md` (private reporting), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, a richer pull request template and issue templates with install type, Premium and Widevine fields.
+- CI: a Windows package and startup job, an advisory dependency audit and Dependabot for npm and GitHub Actions. New user-guide sections on updates, uninstalling and reset, a release runbook and code signing notes for developers, and a "Coming from YTM Desktop" note.
+- Tests: table-driven checks of the companion Host and Origin guards and of the Settings CSP.
+
 ## 0.3.1 — 2026-12-15: interface polish
 
 Every screen was reworked so nothing is clipped, overflows or scrolls behind a bar, at every window size from the

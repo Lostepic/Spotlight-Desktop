@@ -8,8 +8,10 @@ import type {
   ApiPlayable,
   ApiPlaybackState,
   ApiPlayHistory,
+  ApiPlaylistItem,
   ApiQueue,
   ApiRepeatState,
+  ApiSavedTrack,
   ApiSearchResponse,
   ApiShow,
   ApiSimpleAlbum,
@@ -302,4 +304,34 @@ export function uriKind(uri: string): string {
 /** Whether a URI can be played as a context (album, playlist, artist, show, Liked Songs). */
 export function isContextUri(uri: string): boolean {
   return /^spotify:(album|playlist|artist|show):/.test(uri) || /^spotify:user:[^:]+:collection$/.test(uri);
+}
+
+// ---- Context pages ----
+
+/** A track from an album's track list (no album object of its own) as a list row. */
+export function albumTrackItem(track: ApiTrack | null | undefined, artworkUrl?: string): MediaItem | null {
+  if (!track || track.is_local) return null;
+  const item = media({
+    uri: str(track.uri),
+    kind: "track",
+    title: str(track.name),
+    subtitle: artistNames(track.artists).join(", "),
+    artworkUrl,
+    durationMs: num(track.duration_ms)
+  });
+  const number = (track as { track_number?: unknown }).track_number;
+  if (item && typeof number === "number" && number > 0) item.trackNumber = number;
+  return item;
+}
+
+/** A playlist entry (track, episode, or a local/removed entry that is skipped) as a list row. */
+export function playlistEntryItem(entry: ApiPlaylistItem | null | undefined): MediaItem | null {
+  if (!entry || entry.is_local) return null;
+  const playable = entry.item ?? entry.track;
+  if (!playable) return null;
+  return playable.type === "episode" ? episodeItem(playable as ApiEpisode) : trackItem(playable as ApiTrack);
+}
+
+export function savedTrackItem(entry: ApiSavedTrack | null | undefined): MediaItem | null {
+  return trackItem(entry?.track);
 }

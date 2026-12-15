@@ -5,7 +5,7 @@
 <p align="center">An independent, open-source desktop client for Spotify, built for big screens, small screens and Stream Deck.</p>
 
 <p align="center">
-  <a href="docs/CHANGELOG.md"><img alt="Version 0.3.0" src="https://img.shields.io/badge/version-0.3.1-ff4f8b?style=flat-square"></a>
+  <a href="docs/CHANGELOG.md"><img alt="Version 0.4.0" src="https://img.shields.io/badge/version-0.4.0-ff4f8b?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square"></a>
   <img alt="Platforms: Windows, macOS, Linux" src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555?style=flat-square">
   <a href="https://github.com/castlabs/electron-releases"><img alt="Electron 45 with Widevine (castlabs)" src="https://img.shields.io/badge/Electron-45%20%2B%20Widevine-47848f?style=flat-square&logo=electron&logoColor=white"></a>
@@ -19,11 +19,17 @@ Play at your desk, shrink it to a mini-player, put a touch-friendly layout on a 
 
 **Spotlight Desktop is not affiliated with, endorsed by or sponsored by Spotify.** Spotify is a trademark of Spotify AB. You need Spotify Premium and a free Spotify developer app of your own (the first-run setup walks you through it).
 
-[User guide](docs/USER-GUIDE.md) · [Changelog](docs/CHANGELOG.md) · [Integrations](docs/INTEGRATIONS.md) · [Stream Deck](docs/STREAM-DECK.md) · [Companion API](docs/COMPANION-API.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md)
+[User guide](docs/USER-GUIDE.md) · [Changelog](docs/CHANGELOG.md) · [Integrations](docs/INTEGRATIONS.md) · [Stream Deck](docs/STREAM-DECK.md) · [Companion API](docs/COMPANION-API.md) · [Troubleshooting and FAQ](docs/TROUBLESHOOTING.md) · [Development](docs/DEVELOPMENT.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-> Status: 0.3.1 is a development release. It has been checked in automated tests and a packaged, VMP-signed build, and remote control of other devices has been used end to end with a real account. The built-in player is new in 0.3.0 and has not yet been used for everyday listening; it needs a VMP-signed build for protected playback (see Install). Expect rough edges.
+> Status: 0.4.0 is a development release. It has been checked in automated tests and a packaged, VMP-signed build, and remote control of other devices has been used end to end with a real account. The built-in player arrived in 0.3.0 and has had limited everyday listening; it needs a VMP-signed build for protected playback (see Install). Expect rough edges.
 
 ## Screenshots
+
+### Desktop and Settings
+
+[![Now Playing in the main window: artwork, title, built-in player badge, timeline and transport controls](screenshots/now-playing.png)](screenshots/now-playing.png)
+
+[![Settings, Playback page: built-in player status and options](screenshots/settings.png)](screenshots/settings.png)
 
 ### Small Display mode
 

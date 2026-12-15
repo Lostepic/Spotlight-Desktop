@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { idleClockDue, normalizeIdleMinutes } from "~shared/palette";
 import type { SmallDisplayPlayer } from "~shared/small-display";
 import AmbientMode from "./AmbientMode.vue";
+import { pageHidden } from "./page-visibility";
 
 // Small Display idle clock: after `idleMinutes` (setting ambient.idleMinutes, 0 = off) without
 // playback, shows the clock and the last played artwork. Any touch or key dismisses it until the
@@ -39,9 +40,23 @@ function dismiss() {
   if (!props.player.playing) pausedSince = Date.now();
 }
 
+// The idle check only needs to run while the window is visible.
+watch(
+  pageHidden,
+  hidden => {
+    if (hidden && timer) {
+      clearInterval(timer);
+      timer = undefined;
+    } else if (!hidden && !timer) {
+      check();
+      timer = setInterval(check, 15_000);
+    }
+  },
+  { immediate: true }
+);
+
 onMounted(() => {
   if (props.player.playing) pausedSince = null;
-  timer = setInterval(check, 15_000);
 });
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer);

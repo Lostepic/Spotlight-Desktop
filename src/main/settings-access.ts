@@ -94,8 +94,19 @@ export const integerRanges: Readonly<Record<string, readonly [number, number]>> 
   "engine.volume": [0, 100]
 };
 
-/** Longest accepted string for ordinary string settings (accelerators and similar). */
+/** Longest accepted string for ordinary string settings. */
 const MAX_SETTING_STRING = 256;
+
+/**
+ * A global shortcut in Electron accelerator format (CmdOrCtrl+Shift+Right), or empty for "not set". Only the shape is
+ * checked here (printable, no whitespace, a handful of parts); Electron decides whether the combination can be registered.
+ */
+export function isAcceleratorString(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (value === "") return true;
+  // Printable, no whitespace or control characters (U+0000-U+001F, U+007F).
+  return value.length <= 64 && value.split("+").length <= 7 && [...value].every(char => char > "\u0020" && char !== "\u007f");
+}
 
 // Merge only visible fields against current main-process data. An older settings
 // window must never write back its copy of the pairing list or service token.
@@ -118,6 +129,8 @@ export function mergeSettings(current: StoreSchema, defaults: StoreSchema, chang
         // Written by the Last.fm IPC channels together with the secret and session.
       } else if (setting === "connect.clientId") {
         if (typeof input === "string" && /^[A-Za-z0-9]{0,64}$/.test(input.trim())) next[field] = input.trim();
+      } else if (key === "shortcuts" && typeof input === "string") {
+        if (isAcceleratorString(input)) next[field] = input;
       } else if (individualSettings.has(setting) || typeof input !== typeof (fields as Record<string, unknown>)[field]) {
         continue;
       } else if (typeof input === "number") {

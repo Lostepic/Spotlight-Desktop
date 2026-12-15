@@ -147,14 +147,7 @@ export class EngineController {
       enableMediaSession: true,
       getOAuthToken: callback => {
         // The SDK asks again whenever its token expires; main returns a fresh (refreshed) token every time.
-        this.env.bridge.getToken().then(
-          token => {
-            if (generation !== this.generation) return;
-            if (token) callback(token);
-            else this.emitError("authentication", "no-token");
-          },
-          () => this.emitError("authentication", "no-token")
-        );
+        this.requestToken(generation, callback, 0);
       }
     });
     this.player = player;
@@ -194,6 +187,28 @@ export class EngineController {
       if (current()) this.emitError("autoplay", "autoplay_failed");
     });
     await this.connect();
+  }
+
+  /**
+   * Asks main for a token. null means main has none to give (signed out, sign in again): that is an authentication
+   * error. A rejection is a transient failure in main (offline, Spotify unreachable): retry with backoff and say
+   * nothing, so a network blip does not recreate the player or exhaust its authentication retries.
+   */
+  private requestToken(generation: number, callback: (token: string) => void, attempt: number): void {
+    this.env.bridge.getToken().then(
+      token => {
+        if (generation !== this.generation) return;
+        if (token) callback(token);
+        else this.emitError("authentication", "no-token");
+      },
+      () => {
+        if (generation !== this.generation) return;
+        const delay = RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length - 1)];
+        this.env.setTimeout(() => {
+          if (generation === this.generation) this.requestToken(generation, callback, attempt + 1);
+        }, delay);
+      }
+    );
   }
 
   private async connect(): Promise<void> {

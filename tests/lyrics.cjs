@@ -47,7 +47,12 @@ function memoryFs() {
         files.set(to, files.get(from));
         files.delete(from);
       },
-      mkdir: async () => undefined
+      mkdir: async () => undefined,
+      stat: async file => {
+        if (!files.has(file)) throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        return { size: Buffer.byteLength(files.get(file)) };
+      },
+      rm: async file => void files.delete(file)
     }
   };
 }
@@ -146,7 +151,34 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
   }
 
   // --- LRCLIB lookup --------------------------------------------------------------------------
-  const { LrclibClient, scoreRecord, sanitizeRecord } = await load("main/lyrics/lrclib.ts");
+  const { LrclibClient, scoreRecord, sanitizeRecord, readCappedText, MAX_RESPONSE_BYTES } = await load("main/lyrics/lrclib.ts");
+  {
+    // Response size is capped by Content-Length, and by counting bytes when the stream has no length.
+    const stream = chunks => {
+      let index = 0;
+      let cancelled = false;
+      return {
+        cancelled: () => cancelled,
+        body: {
+          getReader: () => ({
+            read: async () => (index < chunks.length ? { done: false, value: chunks[index++] } : { done: true }),
+            cancel: async () => void (cancelled = true)
+          })
+        }
+      };
+    };
+    const encoder = new TextEncoder();
+    const declared = { ok: true, status: 200, text: async () => assert.fail("must not read"), headers: { get: () => String(MAX_RESPONSE_BYTES + 1) } };
+    await assert.rejects(readCappedText(declared), /too large/);
+    const small = stream([encoder.encode("[1,"), encoder.encode("2]")]);
+    assert.equal(await readCappedText({ ok: true, status: 200, text: async () => assert.fail("streamed"), headers: { get: () => null }, body: small.body }), "[1,2]");
+    const unbounded = stream([new Uint8Array(600), new Uint8Array(600), new Uint8Array(600)]);
+    await assert.rejects(readCappedText({ ok: true, status: 200, text: async () => "", headers: { get: () => null }, body: unbounded.body }, 1000), /too large/);
+    assert.equal(unbounded.cancelled(), true, "the stream is cancelled once the cap is passed");
+    await assert.rejects(readCappedText({ ok: true, status: 200, text: async () => "x".repeat(20) }, 10), /too large/);
+    const oversized = { ok: true, status: 200, text: async () => "[]", headers: { get: () => String(MAX_RESPONSE_BYTES * 2) } };
+    await assert.rejects(new LrclibClient({ fetch: async () => oversized, userAgent: "t" }).lookup({ title: "A", artists: ["B"], durationMs: 1000 }), /too large/);
+  }
   const track = {
     uri: "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
     title: "Never Gonna Give You Up",
@@ -279,7 +311,47 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
     let logged = 0;
     const tolerant = new LyricsCache({ file: "/c.json", fs: corrupt.fs, dirname: () => "/", log: () => logged++ });
     assert.equal(await tolerant.get("a"), null);
-    assert.equal(logged, 1);
+    assert.ok(logged >= 1);
+    assert.equal(corrupt.files.get("/c.json.bad"), "{not json", "an unreadable cache file is kept aside as .bad");
+    assert.ok(!corrupt.files.has("/c.json"));
+    // A cache file over the cap is not read at all; it is quarantined.
+    const huge = memoryFs();
+    huge.files.set("/big.json", JSON.stringify({ version: 1, entries: [] }) + " ".repeat(2000));
+    const capped = new LyricsCache({ file: "/big.json", fs: huge.fs, dirname: () => "/", maxFileBytes: 1000, saveDelayMs: 1, log: () => {} });
+    assert.equal(await capped.get("a"), null);
+    assert.ok(huge.files.has("/big.json.bad") && !huge.files.has("/big.json"));
+    // Writes use a temp name that is unique per write and is cleaned up; the final file is replaced atomically.
+    const temps = [];
+    const writes = memoryFs();
+    const realWrite = writes.fs.writeFile;
+    writes.fs.writeFile = async (file, data, enc) => {
+      temps.push(file);
+      return realWrite(file, data, enc);
+    };
+    const atomic = new LyricsCache({ file: "/a.json", fs: writes.fs, dirname: () => "/", saveDelayMs: 1 });
+    await atomic.set("one", { kind: "plain", plain: "x" });
+    await atomic.flush();
+    await atomic.set("two", { kind: "plain", plain: "y" });
+    await atomic.flush();
+    assert.equal(temps.length, 2);
+    assert.notEqual(temps[0], temps[1]);
+    assert.ok(temps.every(name => /^\/a\.json\.\d+-\d+\.tmp$/.test(name)), temps.join());
+    assert.deepEqual([...writes.files.keys()], ["/a.json"], "no temp file is left behind");
+    // A failed rename removes its temp file and keeps the changes for the next flush.
+    const failing = memoryFs();
+    let failRename = true;
+    const okRename = failing.fs.rename;
+    failing.fs.rename = async (from, to) => {
+      if (failRename) throw new Error("locked");
+      return okRename(from, to);
+    };
+    const retry = new LyricsCache({ file: "/f.json", fs: failing.fs, dirname: () => "/", saveDelayMs: 1, log: () => {} });
+    await retry.set("k", { kind: "plain", plain: "z" });
+    await retry.flush();
+    assert.deepEqual([...failing.files.keys()], [], "a failed write leaves no temp file");
+    failRename = false;
+    await retry.flush();
+    assert.deepEqual([...failing.files.keys()], ["/f.json"]);
   }
 
   // --- Service --------------------------------------------------------------------------------

@@ -46,6 +46,101 @@ const EventEmitter = require("node:events");
   assert.equal(reloaded.get("appearance.zoom"), 80);
   console.log("PASS: Conf settings and saved companion credentials survive reload");
 
+  // Host and Origin guards of the companion server, table driven (the server test below covers them end to end).
+  const originBundle = await require("esbuild").build({
+    entryPoints: [path.join(root, "src/main/integrations/companion-server/api-shared/origin.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    write: false
+  });
+  const originModule = { exports: {} };
+  vm.runInNewContext(originBundle.outputFiles[0].text, { module: originModule, exports: originModule.exports });
+  const { isLocalHostHeader, isTrustedCompanionOrigin } = originModule.exports;
+  const hostCases = [
+    ["localhost", true],
+    ["LOCALHOST", true],
+    ["Localhost:9873", true],
+    ["127.0.0.1", true],
+    ["127.0.0.1:65535", true],
+    ["[::1]", true],
+    ["[::1]:9873", true],
+    [undefined, false],
+    ["", false],
+    [" localhost", false],
+    ["localhost.evil.com", false],
+    ["localhost.evil.com:9873", false],
+    ["127.0.0.1.evil.com", false],
+    ["evil.com", false],
+    ["127.0.0.2", false],
+    ["0.0.0.0", false],
+    ["localhost:65536", false],
+    ["localhost:123456", false],
+    ["localhost:", false],
+    ["localhost:abc", false],
+    ["user@localhost", false],
+    ["localhost/path", false],
+    ["localhost?x=1", false],
+    ["::1", false],
+    ["[::1", false],
+    ["[::2]:80", false]
+  ];
+  for (const [host, expected] of hostCases) assert.equal(isLocalHostHeader(host), expected, "Host " + JSON.stringify(host));
+  const originCases = [
+    [undefined, true],
+    ["null", true],
+    ["file://", true],
+    ["file:///", true],
+    ["http://localhost", true],
+    ["http://localhost/", true],
+    ["HTTP://LOCALHOST:9873", true],
+    ["https://127.0.0.1", true],
+    ["http://[::1]:9873", true],
+    [["http://localhost"], false],
+    [[], false],
+    ["", false],
+    ["https://localhost.evil.com", false],
+    ["http://localhost:70000", false],
+    ["http://localhost/path", false],
+    ["http://localhost:9873//", false],
+    ["http://user@localhost", false],
+    ["ftp://localhost", false],
+    ["custom://example.com", false],
+    ["file://example.com", false],
+    ["https://example.com", false]
+  ];
+  for (const [origin, expected] of originCases) assert.equal(isTrustedCompanionOrigin(origin), expected, "Origin " + JSON.stringify(origin));
+  console.log("PASS: companion Host and Origin guards accept only loopback authorities");
+
+  // Atomic writes (local-performance.json): the target is replaced whole, temp files are unique and never left behind.
+  const atomicBundle = await require("esbuild").build({
+    entryPoints: [path.join(root, "src/main/integrations/atomic-write.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    write: false
+  });
+  const atomicModule = { exports: {} };
+  vm.runInNewContext(atomicBundle.outputFiles[0].text, { module: atomicModule, exports: atomicModule.exports, require, process });
+  const atomicDir = fs.mkdtempSync(path.join(os.tmpdir(), "spotlight-atomic-"));
+  const atomicFile = path.join(atomicDir, "local-performance.json");
+  await Promise.all(Array.from({ length: 20 }, (_, n) => atomicModule.exports.writeFileAtomic(atomicFile, JSON.stringify({ n }))));
+  assert.ok(Number.isInteger(JSON.parse(fs.readFileSync(atomicFile, "utf8")).n), "the file always holds one complete write");
+  assert.deepEqual(fs.readdirSync(atomicDir), ["local-performance.json"], "no temp files remain");
+  await assert.rejects(atomicModule.exports.writeFileAtomic(path.join(atomicDir, "missing", "x.json"), "{}"));
+  assert.deepEqual(fs.readdirSync(atomicDir), ["local-performance.json"]);
+  fs.rmSync(atomicDir, { recursive: true, force: true });
+  console.log("PASS: atomic writes replace the file whole and leave no temp files");
+
+  // The Settings page keeps a strict CSP: no wildcard https images, no WebSocket sources in the shipped HTML.
+  const settingsHtml = fs.readFileSync(path.join(root, "src/renderer/windows/settings/index.html"), "utf8");
+  const settingsCsp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(settingsHtml)?.[1];
+  assert.ok(settingsCsp, "Settings declares a CSP");
+  assert.ok(/connect-src 'self';/.test(settingsCsp) && !/\bwss?:/.test(settingsCsp), "Settings connect-src is 'self' only");
+  assert.ok(!/img-src[^;]*\shttps:(\s|;|$)/.test(settingsCsp), "Settings img-src does not allow every https host");
+  assert.ok(/script-src 'self';/.test(settingsCsp) && /object-src 'none'/.test(settingsCsp), "Settings keeps script-src 'self' and no plugins");
+  console.log("PASS: Settings page CSP is strict");
+
   const authBundle = await require("esbuild").build({
     entryPoints: [path.join(root, "src/main/integrations/companion-server/api-shared/auth.ts")],
     bundle: true,

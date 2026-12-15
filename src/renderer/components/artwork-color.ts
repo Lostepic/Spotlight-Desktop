@@ -66,12 +66,56 @@ function toHsl([r, g, b]: Rgb): [number, number, number] {
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 const hsl = (h: number, s: number, l: number) => `hsl(${Math.round(h)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%)`;
 
-/** Accent colours with enough contrast on dark (or light) themes. Greyscale artwork stays neutral. */
+function hslToRgb(h: number, s: number, l: number): Rgb {
+  const k = (n: number) => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  return [Math.round(f(0) * 255), Math.round(f(8) * 255), Math.round(f(4) * 255)];
+}
+
+function luminance([r, g, b]: Rgb): number {
+  const [red, green, blue] = [r, g, b].map(value => {
+    const channel = value / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+/** WCAG contrast ratio between two colours (1 to 21). */
+export function contrastRatio(first: Rgb, second: Rgb): number {
+  const a = luminance(first);
+  const b = luminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/** Smallest contrast an accent used as text needs on the page and on the tinted wash. */
+export const MIN_ACCENT_CONTRAST = 4.5;
+const LIGHT_PAGE: Rgb = [0xf5, 0xf3, 0xef];
+const DARK_PAGE: Rgb = [0x0b, 0x0d, 0x14];
+
+/** Moves the lightness away from the backgrounds (darker on light themes, lighter on dark) until the accent reads as text. */
+function readableAccent(h: number, s: number, start: number, light: boolean, backgrounds: Rgb[]): number {
+  let lightness = start;
+  for (let step = 0; step < 30; step++) {
+    const rgb = hslToRgb(h, s, lightness);
+    if (backgrounds.every(background => contrastRatio(rgb, background) >= MIN_ACCENT_CONTRAST)) break;
+    lightness = clamp(lightness + (light ? -0.02 : 0.02), 0.05, 0.95);
+  }
+  return lightness;
+}
+
+/** Accent colours with enough contrast (at least 4.5:1 on the page and on the wash) on dark or light themes. Greyscale artwork stays neutral. */
 export function tintPalette(color: Rgb, light: boolean): TintPalette {
   const [h, rawS] = toHsl(color);
   const s = rawS < 0.12 ? 0 : clamp(rawS, 0.45, 0.85);
-  if (light) return { accent: hsl(h, s, 0.36), accentInk: "#ffffff", wash: hsl(h, Math.min(s, 0.6), 0.88) };
-  return { accent: hsl(h, s, 0.68), accentInk: hsl(h, Math.min(s, 0.6), 0.1), wash: hsl(h, Math.min(s, 0.5), 0.17) };
+  const washSaturation = Math.min(s, light ? 0.6 : 0.5);
+  const washLightness = light ? 0.88 : 0.17;
+  const washRgb = hslToRgb(h, washSaturation, washLightness);
+  const accentLightness = readableAccent(h, s, light ? 0.36 : 0.68, light, [light ? LIGHT_PAGE : DARK_PAGE, washRgb]);
+  const accent = hsl(h, s, accentLightness);
+  const wash = hsl(h, washSaturation, washLightness);
+  if (light) return { accent, accentInk: "#ffffff", wash };
+  return { accent, accentInk: hsl(h, Math.min(s, 0.6), 0.1), wash };
 }
 
 /** Loads the artwork with CORS (Spotify's image CDN allows it) and samples it. null when unreadable. */

@@ -1,5 +1,5 @@
 import { SPOTIFY_TOKEN_URL } from "./pkce";
-import { mapApiError, parseRetryAfter, SpotifyApiError } from "./errors";
+import { mapApiError, networkError, parseRetryAfter, SpotifyApiError, timeoutSignal } from "./errors";
 import type { ApiTokenResponse } from "./types";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -38,9 +38,18 @@ export function refreshDelay(expiresAt: number, now: number, margin = REFRESH_MA
   return Math.min(MAX_TIMER_MS, Math.max(MIN_REFRESH_DELAY_MS, expiresAt - margin - now));
 }
 
-/** Backoff for failed refreshes caused by network problems: 5s, 10s, 20s ... capped at 5 minutes. */
-export function refreshRetryDelay(attempt: number): number {
-  return Math.min(300_000, 5_000 * 2 ** Math.max(0, Math.min(10, attempt)));
+/** Token endpoint requests are aborted after this long. */
+export const TOKEN_TIMEOUT_MS = 15_000;
+/** Longest wait between refresh retries: a PC that comes back online should not sit idle for minutes. */
+export const MAX_REFRESH_RETRY_MS = 60_000;
+
+/**
+ * Backoff for failed refreshes caused by network problems: 5s, 10s, 20s, 40s, then every 60s.
+ * A server-provided Retry-After (429) overrides it when longer (capped at 5 minutes).
+ */
+export function refreshRetryDelay(attempt: number, retryAfterMs?: number): number {
+  const backoff = Math.min(MAX_REFRESH_RETRY_MS, 5_000 * 2 ** Math.max(0, Math.min(10, attempt)));
+  return typeof retryAfterMs === "number" && retryAfterMs > backoff ? Math.min(300_000, retryAfterMs) : backoff;
 }
 
 async function postToken(fetchImpl: FetchLike, body: URLSearchParams): Promise<ApiTokenResponse> {
@@ -49,10 +58,11 @@ async function postToken(fetchImpl: FetchLike, body: URLSearchParams): Promise<A
     response = await fetchImpl(SPOTIFY_TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" },
-      body: body.toString()
+      body: body.toString(),
+      signal: timeoutSignal(TOKEN_TIMEOUT_MS)
     });
   } catch (error) {
-    throw new SpotifyApiError("NETWORK", error instanceof Error ? error.message : "Network error");
+    throw networkError(error);
   }
   const json = (await response.json().catch((): null => null)) as (ApiTokenResponse & { error?: string; error_description?: string }) | null;
   if (!response.ok) {

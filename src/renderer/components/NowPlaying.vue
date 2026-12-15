@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayCommand, type SmallDisplayPlayer } from "~shared/small-display";
 import { RepeatMode } from "~shared/playback";
 import { formatTime, useLiveProgress } from "./player-clock";
+import { useSeek } from "./seek-input";
 import SleepTimerChip from "./SleepTimerChip.vue";
 import DevicePicker from "./DevicePicker.vue";
 import { UiTruncate } from "./ui";
@@ -16,13 +17,18 @@ const props = defineProps<{ player: SmallDisplayPlayer }>();
 const emit = defineEmits<{ command: [command: SmallDisplayCommand, value?: number | string]; browse: [] }>();
 
 const failedArtwork = ref("");
-const seekDraft = ref<number | null>(null);
 const volumeDraft = ref<number | null>(null);
 const devicesOpen = ref(false);
 const deviceButton = ref<HTMLButtonElement | null>(null);
 const liveProgress = useLiveProgress(() => props.player);
 const seekable = computed(() => props.player.ready && props.player.duration > 0);
-const progress = computed(() => seekDraft.value ?? liveProgress.value);
+const seeking = useSeek({
+  progress: () => liveProgress.value,
+  duration: () => props.player.duration,
+  seekable: () => seekable.value,
+  commit: seconds => emit("command", "seekTo", seconds)
+});
+const progress = computed(() => seeking.draft.value ?? liveProgress.value);
 const volume = computed(() => volumeDraft.value ?? props.player.volume);
 const badge = computed(() => deviceBadge(props.player));
 const artwork = computed(() => (props.player.artwork && failedArtwork.value !== props.player.artwork ? props.player.artwork : ""));
@@ -36,12 +42,8 @@ const status = computed(() => {
 
 watch(
   () => props.player.title,
-  () => (seekDraft.value = null)
+  () => seeking.reset()
 );
-function seek() {
-  if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", Math.min(seekDraft.value, props.player.duration));
-  seekDraft.value = null;
-}
 function changeVolume() {
   if (volumeDraft.value !== null) emit("command", "setVolume", volumeDraft.value);
   volumeDraft.value = null;
@@ -94,10 +96,12 @@ function changeVolume() {
               :aria-valuetext="`${formatTime(progress)} of ${formatTime(player.duration)}`"
               :disabled="!seekable"
               :style="{ '--fill': (seekable ? (progress / player.duration) * 100 : 0) + '%' }"
-              @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
-              @change="seek"
-              @pointercancel="seekDraft = null"
-              @blur="seekDraft = null"
+              @input="seeking.onInput"
+              @keydown="seeking.onKeydown"
+              @keyup="seeking.onKeyup"
+              @change="seeking.onChange"
+              @pointercancel="seeking.reset"
+              @blur="seeking.onBlur"
             />
             <span class="time">{{ formatTime(progress) }}</span>
             <span class="time end">{{ formatTime(player.duration) }}</span>
@@ -130,7 +134,7 @@ function changeVolume() {
           <div class="extras">
             <button
               class="icon like"
-              :aria-label="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
+              aria-label="Liked Songs"
               :title="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
               :aria-pressed="player.liked"
               @click="emit('command', 'toggleLike')"
@@ -552,6 +556,27 @@ button:focus-visible {
   .eq i {
     animation: none;
     transform: scaleY(0.7);
+  }
+}
+
+/* Forced colors (high contrast). */
+@media (forced-colors: active) {
+  .play,
+  .art,
+  .device {
+    border: 1px solid ButtonText;
+    forced-color-adjust: none;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .wash {
+    display: none;
+  }
+  .eq i {
+    background: CanvasText;
+  }
+  .status.live {
+    color: Highlight;
   }
 }
 </style>

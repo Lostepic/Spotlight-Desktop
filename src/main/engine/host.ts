@@ -7,7 +7,8 @@ import type MemoryStore from "../memory-store";
 import { isolatedRendererPreferences } from "../renderer-isolation";
 import { waitForWidevine } from "./widevine";
 import { configureEngineSession, enginePartition } from "./session";
-import type { EngineAccount, EngineHandle, EngineHostEvents } from "./types";
+import type { EngineAccount, EngineControlResult, EngineHandle, EngineHostEvents } from "./types";
+import { isTransientError } from "../spotify-api/errors";
 import type { ConnectStatus, MemoryStoreSchema, StoreSchema, WidevineStatus } from "../../shared/store/schema";
 import {
   ENGINE_DEFAULT_DEVICE_NAME,
@@ -28,7 +29,8 @@ import {
 //
 // Lifecycle (sync(), serialised): engine.enabled -> Widevine ready -> signed in -> session has ENGINE_SCOPES ->
 // create the window. Any of these turning false closes the window and publishes the reason (memory key
-// engineStatus). A crashed engine renderer is recreated (at most 3 times a minute).
+// engineStatus). A crashed or hung (unresponsive > 15 s) engine renderer is recreated (at most 3 times a minute, then
+// again every 5 minutes).
 //
 // The window never navigates (main frame) and never opens windows; its page and CSP are local
 // (src/renderer/engine/index.html). It plays only what the SDK plays: no capture, no Web Audio, no ad filtering.
@@ -41,6 +43,10 @@ import {
 const CRASH_WINDOW_MS = 60_000;
 const MAX_CRASHES = 3;
 const RESTART_DELAY_MS = 1_000;
+/** After MAX_CRASHES the engine is tried again this much later (restarting Spotlight is no longer required). */
+const SLOW_RETRY_MS = 5 * 60_000;
+/** An engine page that stays unresponsive this long is destroyed and recreated. */
+const UNRESPONSIVE_RESTART_MS = 15_000;
 /** SDK player calls (control()) normally answer within a few ms. */
 const CONTROL_TIMEOUT_MS = 3_000;
 /** After resume from sleep, give the SDK this long to re-register by itself. */
@@ -51,6 +57,10 @@ const AUTH_ERROR_DEBOUNCE_MS = 2_000;
 /** recover(): ignore reports right after registering (the device list lags) and recreate at most this often. */
 const RECOVER_GRACE_MS = 30_000;
 const RECOVER_INTERVAL_MS = 2 * 60_000;
+/** A forced recover() (Spotify answered 404 for the device) is repeated at most this often. */
+const RECOVER_FORCED_INTERVAL_MS = 15_000;
+/** After waking from sleep, the provider is told this long later (the network needs a moment). */
+const RESUME_NOTIFY_MS = 2_000;
 /** Widevine installation failed (e.g. offline on first run): try again after this long, doubling up to the max. */
 const WIDEVINE_RETRY_MS = 60_000;
 const WIDEVINE_RETRY_MAX_MS = 15 * 60_000;
@@ -94,6 +104,8 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private authRetries: number[] = [];
   private lastAuthErrorAt = 0;
   private resumeTimer: NodeJS.Timeout | null = null;
+  private resumeNotifyTimer: NodeJS.Timeout | null = null;
+  private unresponsiveTimer: NodeJS.Timeout | null = null;
   private widevineRetryTimer: NodeJS.Timeout | null = null;
   private widevineRetryMs = WIDEVINE_RETRY_MS;
   private readonly onAccountChanged = () => this.sync();
@@ -107,6 +119,12 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private readonly onResume = () => {
     // Widevine may have failed while the network was down.
     if (this.widevineRetryTimer) this.retryWidevineNow();
+    // The device list and the SDK's last state may be stale after sleep: let the provider check them.
+    if (this.resumeNotifyTimer) clearTimeout(this.resumeNotifyTimer);
+    this.resumeNotifyTimer = setTimeout(() => {
+      this.resumeNotifyTimer = null;
+      if (this.running && this.window && this.readyDeviceId) this.emit("resumed");
+    }, RESUME_NOTIFY_MS);
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = null;
@@ -205,6 +223,9 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     this.restartTimer = null;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
+    if (this.resumeNotifyTimer) clearTimeout(this.resumeNotifyTimer);
+    this.resumeNotifyTimer = null;
+    this.clearUnresponsive();
     this.clearWidevineRetry();
     await this.syncing.catch((): undefined => undefined);
     this.destroyWindow();
@@ -343,20 +364,20 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     contents.on("render-process-gone", (_event, details) => {
       if (this.window !== window) return;
       log.warn("Engine renderer stopped", details.reason, details.exitCode);
-      this.destroyWindow();
-      if (!this.running || deps.isQuitting()) return;
-      const now = Date.now();
-      this.crashes = [...this.crashes.filter(time => now - time < CRASH_WINDOW_MS), now];
-      if (this.crashes.length > MAX_CRASHES) {
-        this.setStatus({ state: "error", error: "initialization", message: "The built-in player stopped repeatedly. Restart Spotlight to try again." });
-        return;
-      }
-      this.restartTimer = setTimeout(() => {
-        this.restartTimer = null;
-        void this.sync();
-      }, RESTART_DELAY_MS);
+      this.restartAfterFailure();
     });
-    contents.on("unresponsive", () => log.warn("Engine renderer is unresponsive"));
+    contents.on("unresponsive", () => {
+      if (this.window !== window) return;
+      log.warn("Engine renderer is unresponsive");
+      this.clearUnresponsive();
+      this.unresponsiveTimer = setTimeout(() => {
+        this.unresponsiveTimer = null;
+        if (this.window !== window) return;
+        log.warn("Engine renderer stayed unresponsive; recreating the engine window");
+        this.restartAfterFailure();
+      }, UNRESPONSIVE_RESTART_MS);
+    });
+    contents.on("responsive", () => this.clearUnresponsive());
     contents.on("did-fail-load", (_event, errorCode, errorDescription, _url, isMainFrame) => {
       if (!isMainFrame || errorCode === -3 || this.window !== window) return;
       log.warn("Engine page failed to load", errorDescription, errorCode);
@@ -373,7 +394,36 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     log.info("Engine window created");
   }
 
+  private clearUnresponsive(): void {
+    if (this.unresponsiveTimer) clearTimeout(this.unresponsiveTimer);
+    this.unresponsiveTimer = null;
+  }
+
+  /**
+   * The engine renderer crashed or hung: close it and recreate it a moment later. More than MAX_CRASHES failures within
+   * CRASH_WINDOW_MS stop the quick restarts; the engine is then tried again every SLOW_RETRY_MS.
+   */
+  private restartAfterFailure(): void {
+    this.destroyWindow();
+    if (!this.running || this.deps.isQuitting()) return;
+    const now = Date.now();
+    this.crashes = [...this.crashes.filter(time => now - time < CRASH_WINDOW_MS), now];
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    const tooMany = this.crashes.length > MAX_CRASHES;
+    if (tooMany) {
+      this.setStatus({ state: "error", error: "initialization", message: "The built-in player stopped repeatedly. Trying again in a few minutes." });
+    }
+    this.restartTimer = setTimeout(
+      () => {
+        this.restartTimer = null;
+        void this.sync();
+      },
+      tooMany ? SLOW_RETRY_MS : RESTART_DELAY_MS
+    );
+  }
+
   private destroyWindow(): void {
+    this.clearUnresponsive();
     const window = this.window;
     this.window = null;
     for (const resolve of this.pendingRequests.values()) resolve(false);
@@ -408,7 +458,11 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     return url.protocol === this.pageUrl.protocol && url.host === this.pageUrl.host && url.pathname === this.pageUrl.pathname;
   }
 
-  /** engine:getToken. Never sends a token to an engine whose session lacks the engine scopes. */
+  /**
+   * engine:getToken. Never sends a token to an engine whose session lacks the engine scopes. Resolves null when the
+   * engine cannot have a token (signed out, sign in again), and rejects ("token-unavailable") on a transient failure
+   * (offline, Spotify unreachable): the engine page then retries later without raising an authentication error.
+   */
   public async getToken(): Promise<string | null> {
     const { account } = this.deps;
     if (!this.sessionUsable()) return null;
@@ -420,6 +474,9 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       return await account.getAccessToken();
     } catch (error) {
       log.warn("Engine: could not get an access token", error instanceof Error ? error.message : error);
+      // A network problem or a busy Spotify is not a rejected sign-in: the engine page retries with backoff and
+      // must not report an authentication error (which would recreate the player and eventually give up).
+      if (isTransientError(error)) throw new Error("token-unavailable", { cause: error });
       return null;
     }
   }
@@ -547,10 +604,11 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
 
   /**
    * Runs an SDK player call (togglePlay, pause, resume, seek, nextTrack, previousTrack, setVolume) on the engine.
-   * Resolves false when the engine is not ready, the call failed or did not answer in time; callers then use the
-   * Web API. value: position in ms (seek) or volume 0..1 (setVolume).
+   * Resolves false when the engine is not ready or the call failed (callers then use the Web API) and "timeout" when
+   * it did not answer in time (the call may still have been applied: poll, do not repeat next/previous).
+   * value: position in ms (seek) or volume 0..1 (setVolume).
    */
-  public control(action: EnginePlayerAction, value?: number, timeoutMs = CONTROL_TIMEOUT_MS): Promise<boolean> {
+  public control(action: EnginePlayerAction, value?: number, timeoutMs = CONTROL_TIMEOUT_MS): Promise<EngineControlResult> {
     const window = this.window;
     if (!this.readyDeviceId || !window || window.isDestroyed()) return Promise.resolve(false);
     let checked: number | undefined;
@@ -562,10 +620,10 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       checked = Math.max(0, Math.min(1, value));
     }
     const requestId = this.nextRequestId++;
-    return new Promise(resolve => {
+    return new Promise<EngineControlResult>(resolve => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(requestId);
-        resolve(false);
+        resolve("timeout");
       }, timeoutMs);
       this.pendingRequests.set(requestId, ok => {
         clearTimeout(timer);
@@ -579,11 +637,12 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
    * The engine's device is missing from /me/player/devices although the SDK says it is ready (e.g. Spotify dropped
    * it after sleep or a network change): recreate the player so it registers again. Throttled.
    */
-  public recover(reason: string): void {
+  public recover(reason: string, force = false): void {
     const deviceId = this.readyDeviceId;
     if (!this.window || !deviceId) return;
     const now = Date.now();
-    if (now - this.readyAt < RECOVER_GRACE_MS || now - this.lastRecoverAt < RECOVER_INTERVAL_MS) return;
+    if (force ? now - this.lastRecoverAt < RECOVER_FORCED_INTERVAL_MS : now - this.readyAt < RECOVER_GRACE_MS || now - this.lastRecoverAt < RECOVER_INTERVAL_MS)
+      return;
     this.lastRecoverAt = now;
     log.info(`Engine: re-creating the player (${reason})`);
     this.readyDeviceId = null;

@@ -37,11 +37,21 @@
  */
 @import "./themes.css";
 
+/* The font is bundled (no network), so swap is only visible on a slow disk. The fallback face is sized like Work Sans so
+   text does not jump when it arrives. */
 @font-face {
   font-family: "Work Sans";
   src: url("./fonts/WorkSans-VariableFont_wght.ttf") format("truetype");
   font-weight: 100 900;
-  font-display: block;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Work Sans Fallback";
+  src: local("Segoe UI"), local("Arial");
+  size-adjust: 107%;
+  ascent-override: 87%;
+  descent-override: 22.7%;
+  line-gap-override: 0%;
 }
 
 :root {
@@ -60,7 +70,7 @@
   --gutter: clamp(16px, 2.4vw, 40px);
 
   /* Type scale: min at ~720 px wide, max at ~2560 px wide. */
-  --font-sans: "Work Sans", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Work Sans", "Work Sans Fallback", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --text-xs: clamp(11px, 0.62rem + 0.12vw, 12px);
   --text-sm: clamp(12px, 0.7rem + 0.14vw, 13.5px);
@@ -235,6 +245,12 @@ a:focus-visible,
   flex: none;
   line-height: 1;
   user-select: none;
+}
+/* Before the icon font is ready the ligature name (for example "play_arrow") would show as text. A window that opts
+   in (the main window's renderer.ts sets html.icons-pending until the font loaded, at most 1.5 s) hides the icons
+   meanwhile instead of showing the words. */
+html.icons-pending .material-symbols-outlined {
+  visibility: hidden;
 }
 .material-symbols-outlined.filled {
   font-variation-settings: "FILL" 1;
@@ -578,4 +594,121 @@ a:focus-visible,
 .sheet-leave-to {
   opacity: 0;
   transform: translateY(24px);
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * Forced colors (Windows High Contrast and contrast themes)
+ * ------------------------------------------------------------------------------------------------
+ * The browser replaces author colours with the user's system palette, which drops background tints, box shadows
+ * and gradients. Everything that only a colour or a shadow communicated (selected, pressed, on, active, focus,
+ * slider fill) gets a system colour or an outline here. These rules are neutral: they key off ARIA state, so
+ * Settings, menus and the main window share them. Components add their own block when they need more.
+ * !important is used on purpose: a forced-colors user's palette must win over a component's scoped colours.
+ */
+@media (forced-colors: active) {
+  :focus-visible,
+  :is(input, textarea, select):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+  /* Wrappers that hide the input's own outline (search pills, the palette field). */
+  :is(.search, .field, .input-wrap):focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  /* Selected / pressed / current: the system selection colours, never just a tint. */
+  :is(
+    [aria-pressed="true"],
+    [aria-current="page"],
+    [aria-current="true"],
+    [aria-selected="true"],
+    [aria-checked="true"]:not(input),
+    [role="switch"][aria-checked="true"],
+    [role="tab"][aria-selected="true"],
+    [role="menuitemradio"][aria-checked="true"],
+    .is-selected,
+    .is-active
+  ):not(:disabled, input, [role="slider"]) {
+    background: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+    border-color: HighlightText !important;
+  }
+  :is(
+      [aria-pressed="true"],
+      [aria-current="page"],
+      [aria-current="true"],
+      [aria-selected="true"],
+      [role="switch"][aria-checked="true"],
+      .is-selected,
+      .is-active
+    )
+    :is(.material-symbols-outlined, strong, span, small, p) {
+    color: inherit !important;
+  }
+  /* A focused selected item keeps a ring that contrasts with the Highlight fill. */
+  :is([aria-pressed="true"], [aria-current="page"], [aria-current="true"], [aria-selected="true"], [role="switch"][aria-checked="true"]):focus-visible {
+    outline-color: CanvasText !important;
+  }
+  /* Menu rows: the focused item is the Highlight row (hover tints disappear). */
+  [role^="menuitem"]:is(:focus, :focus-visible, :hover):not(:disabled) {
+    background: Highlight !important;
+    color: HighlightText !important;
+    forced-color-adjust: none;
+  }
+  [role^="menuitem"]:is(:focus, :focus-visible, :hover) :is(.icon, .hint, .check, .label) {
+    color: inherit !important;
+  }
+
+  /* Surfaces and controls get real borders (shadows and translucent fills vanish). */
+  :is(.surface-card, .surface-overlay, .btn, .state-panel .btn) {
+    border: 1px solid CanvasText;
+  }
+  .btn.primary {
+    background: ButtonFace;
+    color: ButtonText;
+    border-width: 2px;
+  }
+  .btn:disabled {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .skeleton {
+    background: transparent;
+    border: 1px dashed GrayText;
+    animation: none;
+  }
+  .state-panel .material-symbols-outlined {
+    color: CanvasText;
+  }
+
+  /* Range inputs: the fill and the thumb must be visible without colour gradients being recoloured. */
+  input[type="range"] {
+    forced-color-adjust: none;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    background: linear-gradient(90deg, Highlight var(--fill, 0%), GrayText var(--fill, 0%)) !important;
+    border: 1px solid CanvasText;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    background: ButtonText !important;
+    border: 2px solid ButtonFace;
+    opacity: 1 !important;
+  }
+  input[type="range"]:disabled::-webkit-slider-runnable-track {
+    background: GrayText !important;
+  }
+  input[type="range"]:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+/* A hidden window (minimized, in the tray) runs no animations: nobody can see them. */
+html.page-hidden *,
+html.page-hidden *::before,
+html.page-hidden *::after {
+  animation-play-state: paused !important;
 }

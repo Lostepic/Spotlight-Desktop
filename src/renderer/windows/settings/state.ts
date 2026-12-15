@@ -665,9 +665,42 @@ export async function createSettingsState(memory: Partial<MemoryStoreSchema>) {
     removeCompanionsChanged?.();
     clearTimeout(discordTestTimer);
     clearTimeout(copiedTimer);
+    clearTimeout(maintenanceTimer);
   }
 
   const restartApplication = () => api.restartApplication();
+  //#region Support tools (About)
+  const maintenanceNote = ref("");
+  let maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
+  const say = (text: string) => {
+    maintenanceNote.value = text;
+    clearTimeout(maintenanceTimer);
+    maintenanceTimer = setTimeout(() => (maintenanceNote.value = ""), 6000);
+  };
+  const succeeded = (result: unknown) => (typeof result === "object" && result !== null ? (result as { ok?: boolean }).ok === true : result === true);
+  async function openLogsFolder() {
+    try {
+      if (!succeeded(await api.maintenance.openLogsFolder())) say("The logs folder could not be opened.");
+    } catch {
+      say("The logs folder could not be opened.");
+    }
+  }
+  async function exportDiagnostics() {
+    try {
+      say(succeeded(await api.maintenance.exportDiagnostics()) ? "Diagnostics saved. Tokens and your Client ID are not included." : "Nothing was saved.");
+    } catch {
+      say("Diagnostics could not be exported.");
+    }
+  }
+  async function resetAllData() {
+    try {
+      // The main process asks for confirmation and restarts the app when the reset goes ahead.
+      if (!succeeded(await api.maintenance.resetAllData())) say("Nothing was reset.");
+    } catch {
+      say("Spotlight could not reset its data.");
+    }
+  }
+  //#endregion
   const { restartApplicationForUpdate, checkForUpdates, openRepository, openReleases } = api;
 
   return reactive({
@@ -805,6 +838,10 @@ export async function createSettingsState(memory: Partial<MemoryStoreSchema>) {
     checkForUpdates,
     openRepository,
     openReleases,
+    maintenanceNote,
+    openLogsFolder,
+    exportDiagnostics,
+    resetAllData,
     // Shared
     openHelp,
     settingsChanged,

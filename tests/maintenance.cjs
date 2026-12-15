@@ -134,6 +134,34 @@ function state(progress, overrides = {}) {
   });
   assert.deepEqual({ ...rangeChange.appearance }, { zoom: 100, themePreset: 2, artworkTint: false });
   assert.deepEqual({ ...rangeChange.shortcuts }, { volumeDelta: 10, playPause: "" });
+  assert.equal(mergeSettings(ranged, ranged, { shortcuts: { playPause: "CmdOrCtrl+Shift+Right" } }).shortcuts.playPause, "CmdOrCtrl+Shift+Right");
+  assert.equal(mergeSettings(ranged, ranged, { shortcuts: { playPause: "Ctrl + A" } }).shortcuts.playPause, "");
+  assert.equal(mergeSettings(ranged, ranged, { shortcuts: { playPause: "Ctrl+\u0007" } }).shortcuts.playPause, "");
+  {
+    // Every numeric default that the settings window can write needs an integer range, or its writes are silently dropped.
+    const ts = require("typescript");
+    const text = require("node:fs").readFileSync(path.join(__dirname, "../src/main/application.ts"), "utf8");
+    const source = ts.createSourceFile("application.ts", text, ts.ScriptTarget.Latest, true);
+    const declaration = source.statements
+      .filter(node => ts.isVariableStatement(node))
+      .flatMap(node => [...node.declarationList.declarations])
+      .find(node => node.name.getText(source) === "defaultSettings");
+    assert.ok(declaration?.initializer, "application.ts declares defaultSettings");
+    const { integerRanges } = await load("settings-access.ts");
+    const numeric = [];
+    const isNumber = node =>
+      ts.isNumericLiteral(node) ||
+      (ts.isPrefixUnaryExpression(node) && ts.isNumericLiteral(node.operand)) ||
+      (ts.isPropertyAccessExpression(node) && ["TrayIconStyle", "ThemePreset"].includes(node.expression.getText(source)));
+    for (const section of declaration.initializer.properties) {
+      const name = section.name.getText(source);
+      if (["metadata", "state", "developer"].includes(name) || !ts.isObjectLiteralExpression(section.initializer)) continue;
+      for (const field of section.initializer.properties) if (isNumber(field.initializer)) numeric.push(name + "." + field.name.getText(source));
+    }
+    assert.ok(numeric.length >= 8, "found the numeric defaults");
+    for (const key of numeric) assert.ok(integerRanges[key], key + " is a numeric default without an integerRanges entry");
+    for (const key of Object.keys(integerRanges)) assert.ok(numeric.includes(key), key + " has a range but no numeric default");
+  }
   console.log("PASS: Settings ranges are enforced");
   console.log("PASS: Settings snapshots omit secrets; stale writes preserve new credentials");
   console.log("PASS: external links and diagnostic redaction");
@@ -599,6 +627,89 @@ function state(progress, overrides = {}) {
     for (const key of ["N", "P", "U", "R", "I", "J", "S", "B", "F"]) callbacks.get(key)();
     assert.deepEqual(sent, ["next", "previous", "toggleLike", "cycleRepeat", "volumeUp", "volumeDown", "toggleShuffle", "back", "forward"]);
     console.log("PASS: shortcut conflicts, invalid bindings, registration resets and provider commands");
+  }
+  {
+    // Consistency of the project's own files: versions, documentation links and source hygiene.
+    const fs = require("node:fs");
+    const root = path.join(__dirname, "..");
+    const read = file => fs.readFileSync(path.join(root, file), "utf8");
+    const manifest = JSON.parse(read("package.json"));
+    const version = manifest.version;
+    const walk = (directory, extensions) =>
+      fs.readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap(entry => {
+        const relative = directory + "/" + entry.name;
+        if (entry.isDirectory()) return entry.name === "node_modules" ? [] : walk(relative, extensions);
+        return extensions.some(extension => entry.name.endsWith(extension)) ? [relative] : [];
+      });
+    const compare = (a, b) => {
+      const [x, y] = [a, b].map(text => text.split(".").map(Number));
+      return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+    };
+
+    // The product name never contains "Spotify" (descriptions may say "for Spotify").
+    for (const value of [manifest.name, manifest.productName]) assert.ok(!/spotify/i.test(value), "name " + value + " must not contain Spotify");
+    for (const file of walk("src/renderer", [".html"])) {
+      const title = /<title>([^<]*)<\/title>/i.exec(read(file))?.[1] ?? "";
+      assert.ok(!/spotify/i.test(title), file + " title must not contain Spotify");
+    }
+
+    // Versions agree: README badge, alt text and status, newest release heading, user-facing docs.
+    const readme = read("README.md");
+    assert.ok(readme.includes('alt="Version ' + version + '"'), "README badge alt text names " + version);
+    assert.ok(readme.includes("badge/version-" + version + "-"), "README badge image shows " + version);
+    assert.ok(/^> Status: (\d+\.\d+\.\d+)/m.exec(readme)?.[1] === version, "README status line names " + version);
+    const newest = [...read("docs/CHANGELOG.md").matchAll(/^## (Unreleased|\d+\.\d+\.\d+)\b/gm)].map(match => match[1]).find(name => name !== "Unreleased");
+    assert.equal(newest, version, "the newest CHANGELOG heading is the package.json version");
+    for (const file of ["README.md", ...walk("docs", [".md"]).filter(name => !name.endsWith("CHANGELOG.md"))]) {
+      for (const match of read(file).matchAll(/\b[Vv]ersion (\d+\.\d+\.\d+)\b/g))
+        assert.ok(compare(match[1], version) <= 0, file + " mentions version " + match[1] + " newer than " + version);
+    }
+    // About shows app.getVersion(): no screen may carry its own copy of the version number.
+    for (const file of walk("src/renderer", [".vue", ".ts"])) {
+      assert.ok(!new RegExp("[\"']" + version.replace(/\./g, "\\.") + "[\"']").test(read(file)), file + " hard-codes the app version");
+    }
+
+    // Every relative link in the README and docs resolves, anchors included.
+    const slug = heading =>
+      heading
+        .toLowerCase()
+        .replace(/[^\w\s-]/g, "")
+        .trim()
+        .replace(/\s/g, "-");
+    const anchors = text => new Set([...text.matchAll(/^#{1,6}\s+(.+?)\s*$/gm)].map(match => slug(match[1].replace(/[*_`]/g, ""))));
+    let linksChecked = 0;
+    for (const file of ["README.md", "CONTRIBUTING.md", ...walk("docs", [".md"])]) {
+      if (!fs.existsSync(path.join(root, file))) continue;
+      const text = read(file);
+      for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        const [target, hash] = match[1].split("#");
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+        const resolved = target ? path.join(path.dirname(path.join(root, file)), target) : path.join(root, file);
+        assert.ok(fs.existsSync(resolved), file + " links to missing " + match[1]);
+        if (hash && resolved.endsWith(".md")) assert.ok(anchors(fs.readFileSync(resolved, "utf8")).has(hash), file + " links to missing anchor " + match[1]);
+        linksChecked++;
+      }
+    }
+    assert.ok(linksChecked > 10);
+
+    // No leftovers of the removed embedded web player, and Spotify web pages only where the app needs them.
+    const sources = walk("src", [".ts", ".vue", ".js"]);
+    for (const file of sources) {
+      const text = read(file);
+      assert.ok(!/from\s+["'][^"']*(ytmview|web-mode|web-player|webplayer)[^"']*["']/.test(text), file + " imports the removed web player");
+      assert.ok(!/webviewTag\s*:\s*true|<webview[\s>]|\bWebContentsView\b|\bBrowserView\b/.test(text), file + " embeds web content");
+      assert.ok(!/music\.youtube\.com/.test(text), file + " refers to YouTube Music");
+    }
+    const spotifyWeb = new Set(["src/main/music-access.ts", "src/main/integrations/discord-presence/activity.ts", "src/shared/small-display.ts"]);
+    for (const file of sources) {
+      if (
+        read(file)
+          .split(/\r?\n/)
+          .some(line => !/^\s*(\/\/|\*|\/\*)/.test(line) && line.includes("open.spotify.com"))
+      )
+        assert.ok(spotifyWeb.has(file), file + " uses open.spotify.com: route it through music-access.ts or extend this list on purpose");
+    }
+    console.log("PASS: versions, documentation links, naming and source hygiene are consistent");
   }
 })().catch(error => {
   console.error(error);

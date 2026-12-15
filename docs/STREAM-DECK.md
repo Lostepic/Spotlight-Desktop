@@ -91,6 +91,6 @@ Double-click `dist/cloud.aaran.spotlight.streamDeckPlugin` to install it. For de
 
 The plugin was validated with `streamdeck validate`, packed with `streamdeck pack`, and its logic is unit tested, including a client test against a stand-in companion server. It has not been tested on Stream Deck hardware or in the Stream Deck app yet. Things to check on a real device: SVG art rendering on keys, the touch strip layout, and dial press-and-rotate seeking.
 
-## Existing YTMDesktop plugins
+## Existing YTM Desktop plugins
 
-YTMDesktop Stream Deck plugins still work through the v1 API: change their port to 9873. See [Porting a YTMDesktop Stream Deck plugin](COMPANION-API.md#porting-a-ytmdesktop-stream-deck-plugin).
+YTM Desktop Stream Deck plugins still work through the v1 API: change their port to 9873. See [Porting a YTM Desktop Stream Deck plugin](COMPANION-API.md#porting-a-ytm-desktop-stream-deck-plugin).

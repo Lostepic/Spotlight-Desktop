@@ -31,3 +31,64 @@ jobs:
       - run: yarn install --immutable
       - run: yarn check
       - run: yarn test:unit
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Advisory only: a new advisory in a transitive dependency must not block unrelated work.
+    # Read the log, and fix or pin the package when it affects shipped code.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn npm audit --severity high
+
+  changes:
+    name: Detect packaging changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.filter.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = "pull_request" ] && git diff --name-only "$BASE" "$HEAD" | grep -Eq '^(forge\.config\.ts|package\.json|yarn\.lock|config/|src/main/|tests/windows-)'; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "windows=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    name: Windows package and startup
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable
+      - run: yarn package
+      - run: yarn test:built
+      - run: yarn test:windows-startup

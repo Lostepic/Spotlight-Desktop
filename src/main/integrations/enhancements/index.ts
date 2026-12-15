@@ -10,6 +10,7 @@ import { StoreSchema } from "~shared/store/schema";
 import { ListeningSession, scrobbleThresholdReached } from "../listening-session";
 import { LastFmScrobbler } from "../lastfm";
 import { fetchArtwork } from "../artwork";
+import { writeFileAtomic } from "../atomic-write";
 
 /** Folder in Documents with now-playing.txt, now-playing.json and now-playing-artwork.jpg (for OBS and similar). */
 export const NOW_PLAYING_EXPORT_FOLDER = "Spotlight Desktop";
@@ -304,7 +305,7 @@ export default class Enhancements {
   private async writeTelemetry(): Promise<void> {
     this.telemetry.lastUpdated = new Date().toISOString();
     try {
-      await fs.writeFile(path.join(app.getPath("userData"), "local-performance.json"), JSON.stringify(this.telemetry, null, 2), "utf8");
+      await writeFileAtomic(path.join(app.getPath("userData"), "local-performance.json"), JSON.stringify(this.telemetry, null, 2));
     } catch (error) {
       log.warn("Local telemetry write failed", error);
     }

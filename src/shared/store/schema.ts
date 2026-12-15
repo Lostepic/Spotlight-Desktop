@@ -176,7 +176,17 @@ export type ConnectStatus = {
   product?: string;
   message?: string;
   /** While signed in: why playback cannot be controlled right now (see spotify-api/account.ts). */
-  issue?: "noActiveDevice" | "launchingApp" | "premiumRequired" | "forbidden" | "rateLimited" | "quotaExceeded";
+  issue?:
+    | "noActiveDevice"
+    | "launchingApp"
+    | "premiumRequired"
+    | "forbidden"
+    | "rateLimited"
+    | "quotaExceeded"
+    /** Spotify cannot be reached (no network). */
+    | "offline"
+    /** The built-in player is still starting up and is not yet a Connect device. */
+    | "startingPlayer";
   /**
    * While signed in: the granted scopes lack ENGINE_SCOPES (sessions from before the built-in engine). Remote control
    * keeps working; the UI should offer "Sign in again to enable the built-in player" (connect:signIn).

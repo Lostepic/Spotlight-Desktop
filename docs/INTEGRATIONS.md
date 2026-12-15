@@ -15,7 +15,7 @@ Every integration reads the provider-neutral `PlayerSnapshot` from `src/main/pla
 
 ## Companion server
 
-Local REST + Socket.IO API on `127.0.0.1:9873` with pairing. See [COMPANION-API.md](COMPANION-API.md).
+Local REST + Socket.IO API on `127.0.0.1:9873` with pairing. See [COMPANION-API.md](COMPANION-API.md). Its v1 API keeps the JSON shape of YTM Desktop, so plugins written for YTM Desktop work after changing the port from 9863 to 9873 (see [Coming from YTM Desktop](USER-GUIDE.md#coming-from-ytm-desktop)). Problems connecting: [Troubleshooting](TROUBLESHOOTING.md#stream-deck-or-companion-cannot-connect-port-9873).
 
 ## Discord Rich Presence
 

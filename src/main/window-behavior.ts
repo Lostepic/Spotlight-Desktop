@@ -57,3 +57,45 @@ export function isCloseWindowShortcut(input: Input, isMac: boolean): boolean {
     (isMac ? input.meta && !input.control : input.control && !input.meta)
   );
 }
+
+/**
+ * Whether a window may navigate to url. Only the Vite dev server's own origin while developing; a packaged app never
+ * navigates (a dropped file or a stray link would otherwise replace the interface). Used for will-navigate and
+ * will-redirect.
+ */
+export function isAllowedNavigation(url: string, devServerUrl: string | undefined, packaged: boolean): boolean {
+  if (packaged || !devServerUrl || !URL.canParse(url) || !URL.canParse(devServerUrl)) return false;
+  return new URL(url).origin === new URL(devServerUrl).origin;
+}
+
+/** Permissions the app's own windows may use (everything else is denied). Playback runs in the engine window's own session. */
+export function isPermissionAllowed(permission: string): boolean {
+  return permission === "clipboard-sanitized-write";
+}
+
+export type PersistedWindowState = { bounds: Rectangle | null; maximized: boolean };
+
+/**
+ * The window state to save when the window moves or closes. While the mini-player (compact mode) is open the
+ * window is small and always on top: saving that would bring Spotlight back as a tiny window, so the bounds and
+ * maximized state from before it are kept instead.
+ */
+export function windowStateToPersist(input: {
+  compact: boolean;
+  preCompactBounds: Rectangle | null;
+  preCompactMaximized: boolean;
+  normalBounds: Rectangle;
+  maximized: boolean;
+}): PersistedWindowState {
+  if (input.compact) return { bounds: input.preCompactBounds, maximized: input.preCompactMaximized };
+  return { bounds: input.normalBounds, maximized: input.maximized };
+}
+
+/** Text for the tray tooltip and the disabled "now playing" menu item: "Title - Artist", at most `max` characters (Windows allows 127). */
+export function nowPlayingText(track: { title?: string; artists?: string[] } | null | undefined, fallback: string, max = 120): string {
+  const title = track?.title?.trim();
+  if (!title) return fallback;
+  const artist = track?.artists?.filter(Boolean).join(", ");
+  const text = artist ? `${title} - ${artist}` : title;
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}

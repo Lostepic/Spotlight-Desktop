@@ -116,7 +116,16 @@ export type PlayerCommand =
   | { type: "toggleLike" }
   | { type: "playQueueIndex"; index: number; uri?: string }
   | { type: "playUri"; uri: string; contextUri?: string }
+  /** Append a track or episode to the end of the queue. Spotify cannot insert at a position or "play next". */
+  | { type: "addToQueue"; uri: string }
   | { type: "transferToDevice"; deviceId: string; play?: boolean };
+
+/** Outcome of a command run through executeChecked / playback:executeChecked. */
+export type CommandResult = {
+  ok: boolean;
+  /** Why it failed, written for the user. Only set when ok is false. */
+  message?: string;
+};
 
 export type PlayerCommandType = PlayerCommand["type"];
 
@@ -132,6 +141,8 @@ export type MediaItem = {
   subtitle?: string;
   artworkUrl?: string;
   durationMs?: number;
+  /** Position of a track on its album (album pages). */
+  trackNumber?: number;
 };
 
 export type MediaSection = {
@@ -144,6 +155,31 @@ export type BrowseResult = {
   title: string;
   sections: MediaSection[];
 } | null;
+
+/** What a context page (album, playlist, artist, Liked Songs) lists. */
+export type ContextItemsKind = "album" | "playlist" | "artist" | "collection";
+
+/**
+ * One page of a context's contents (provider.getContextItems, IPC playback:getContextItems).
+ * Albums and playlists list tracks (kind "track" / "episode"; play one with playUri {uri, contextUri: context}),
+ * an artist lists their albums and singles (kind "album"; play with playUri {uri}). Spotify does not offer artist top tracks.
+ */
+export type ContextItemsPage = {
+  /** The context that was asked for. */
+  uri: string;
+  kind: ContextItemsKind;
+  items: MediaItem[];
+  /** Offset of items[0]. */
+  offset: number;
+  /** Total items when Spotify says, otherwise null. */
+  total: number | null;
+  /** Offset to ask for next, or null when this was the last page. */
+  nextOffset: number | null;
+  /** Set when the list cannot be shown (e.g. a playlist Spotify does not let this app read): show it instead of an empty list. Playing the context still works. */
+  message?: string;
+};
+
+export const CONTEXT_PAGE_SIZE = 50;
 
 export const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/;
 const SPOTIFY_URI_PATTERN = /^spotify:(track|episode|album|playlist|artist|show):[A-Za-z0-9]{22}$/;
@@ -227,6 +263,8 @@ export function parsePlayerCommand(input: unknown): PlayerCommand | null {
       if (!isSpotifyUri(value.uri)) return null;
       if (value.contextUri !== undefined && !isSpotifyUri(value.contextUri)) return null;
       return { type: "playUri", uri: value.uri, ...(value.contextUri !== undefined ? { contextUri: value.contextUri as string } : {}) };
+    case "addToQueue":
+      return isSpotifyUri(value.uri) && /^spotify:(track|episode):/.test(value.uri) ? { type: "addToQueue", uri: value.uri } : null;
     case "transferToDevice":
       if (typeof value.deviceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.deviceId)) return null;
       if (value.play !== undefined && typeof value.play !== "boolean") return null;

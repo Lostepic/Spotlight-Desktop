@@ -1,6 +1,6 @@
 # Spotlight Desktop user guide
 
-Spotlight Desktop is an independent client for Spotify. It is not affiliated with or endorsed by Spotify.
+Spotlight Desktop is an independent client for Spotify. It is not affiliated with or endorsed by Spotify. If something does not work, see [Troubleshooting and FAQ](TROUBLESHOOTING.md).
 
 Spotlight is a standalone app: every screen is its own interface, and it plays music itself through its **built-in player**, which uses Spotify's official Web Playback SDK and appears in your Spotify account as the Connect device **Spotlight Desktop**. You can also play on any of your other Spotify Connect devices from **Play on**. Spotify Premium is required.
 
@@ -25,7 +25,7 @@ The first time you start Spotlight, the main window shows a three-step setup. Sp
 
 New developer apps are in Spotify's personal tier (development mode): the app owner needs Premium and only up to 5 Spotify accounts can sign in. If Spotify refuses the sign-in, or you want another account to use your Client ID, add the account under **User Management** in the dashboard.
 
-Your sign-in is kept encrypted with your operating system's secure storage. **Settings → Spotify account** shows the same steps later, and **Disconnect** forgets the sign-in. Changing the Client ID also signs you out.
+Your sign-in is kept encrypted with your operating system's secure storage. **Settings → Spotify account** shows the same steps later, and **Disconnect** forgets the sign-in. Changing the Client ID also signs you out. Trouble signing in: [Troubleshooting](TROUBLESHOOTING.md#spotify-refuses-the-sign-in).
 
 ### Upgrading from 0.2.0 or earlier: sign in again
 
@@ -137,3 +137,27 @@ Turn on **Discord rich presence** and your Discord profile shows **Listening to 
 
 Discord allows 5 activity updates every 20 seconds, so when you skip through many songs quickly your profile catches up a few seconds later. If nothing shows up, check that **Discord → User Settings → Activity Privacy → Share your detected activities with others** is on.
 
+## Updates, uninstalling and reset
+
+### Updates
+
+**Settings → About** shows the version and the update state. Installed Windows builds that were built with an update feed check for updates on their own (shortly after start and then periodically), download them in the background and show **Restart to update** when one is ready. Builds without a feed, such as one you built yourself or ran unpacked, say **Updates are managed manually**: download the new version from the project's releases page (**View latest release**) and install it over the old one. Your settings and sign-in are kept. macOS and Linux builds are updated by installing the new package. Spotlight never installs an update without you restarting it.
+
+### Uninstalling
+
+- **Windows (installer)**: Settings → Apps → Installed apps → Spotlight Desktop → Uninstall. Unpacked builds are removed by deleting their folder.
+- **macOS**: drag Spotlight Desktop from Applications to the Bin. **Linux**: remove the package with your package manager.
+- Uninstalling leaves your settings, sign-in and listening history in the app's data folder (usually `%APPDATA%\Spotlight Desktop` on Windows). Delete that folder to remove them as well.
+- Spotlight also stays in your Spotify account's list of connected apps until you remove it at <https://www.spotify.com/account/apps/>. You can delete your developer app on the Spotify developer dashboard if you no longer want it.
+
+### Reset
+
+**Settings → About → Reset all data** signs you out, restores every setting to its default and deletes the listening history on this computer. It asks for confirmation, restarts Spotlight and cannot be undone. It does not change your Spotify account. To forget only the sign-in use **Disconnect** in **Settings → Spotify account**. **Export diagnostics** and **Open logs folder** are in the same place; see [Troubleshooting](TROUBLESHOOTING.md).
+
+## Coming from YTM Desktop
+
+Spotlight Desktop started from [YTM Desktop](https://github.com/ytmdesktop/ytmdesktop) (YouTube Music Desktop App) and is licensed under the same GPL. It is a different app for a different service:
+
+- It plays Spotify, not YouTube Music, and needs Spotify Premium plus your own Client ID (see [First-run setup](#first-run-setup)).
+- It keeps its own settings and data; nothing is imported from YTM Desktop, and both apps can be installed side by side.
+- The companion server listens on port **9873** instead of 9863, so a YTM Desktop Stream Deck plugin or script works with Spotlight once its port is changed and it is paired again. Track and album ids are Spotify URIs, dislike does nothing and `adPlaying` is always false. See [Porting a YTM Desktop Stream Deck plugin](COMPANION-API.md#porting-a-ytm-desktop-stream-deck-plugin) and [Stream Deck](STREAM-DECK.md#existing-ytm-desktop-plugins).

@@ -196,3 +196,10 @@ Changes outside your area should be small, additive and listed in your hand-off.
 ## Tests
 
 `yarn test:unit` (Node, no build): `tests/maintenance.cjs` (navigation, settings, store, commands, manager, small display, scrobbling, shortcuts), `tests/discord.cjs`, `tests/dependencies.cjs` (companion server; installer adapter needs Node 24), `tests/exports.cjs`, `tests/integrations.cjs`, `tests/engine.cjs` (engine IPC contract validators, the engine page against a fake SDK, the host with mocked Electron, engine device picking, auto-activation and SDK commands in the provider), `tests/lyrics.cjs`, `tests/history.cjs`, `tests/power.cjs` (palette, sleep timer, ambient, playlist tools), `tests/spotify-api.cjs` (PKCE, tokens, client retry/429/401, error mapping, snapshot mapping, loopback receiver, ConnectProvider with a fake account). `yarn test:built` (bundles incl. the engine page and preload, Settings, Small Display) and `yarn test:ui` need `yarn package`; `yarn test:windows-startup` launches the packaged app with a temporary profile.
+
+## Reliability and library channels (0.4.0)
+
+- The engine host emits `resumed` shortly after the system wakes; the Connect provider then verifies the device list and recreates the engine if Spotify no longer lists it. `control()` can return `"timeout"`, in which case Next and Previous are not re-sent.
+- The Web API client shares one rate-limit window: background calls (polls, devices, queue, browse) fail fast with `RATE_LIMITED`; user commands wait it out once. All requests have timeouts.
+- New main-window IPC: `playback:executeChecked`, `playback:getContextItems`, `playback:libraryContains`, `playback:setSaved`, `playlists:addUri`, `connect:retryNow`, `link:copy`, `link:openInSpotify`, `link:takePending`. Settings gains `diagnostics:openLogs|export|reset` (`src/main/diagnostics.ts`). All check the sender.
+- `ConnectStatus.issue` includes `offline` and `startingPlayer`. `PlaybackManager.setPollingVisibility` slows polling while no window is visible.

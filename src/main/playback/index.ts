@@ -2,7 +2,17 @@ import log from "electron-log";
 import playerStateStore from "../player-state-store";
 import ConnectProvider from "./connect-provider";
 import type { PlaybackProvider, PlaybackProviderContext } from "./provider";
-import { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, RepeatMode } from "../../shared/playback";
+import {
+  BrowsePage,
+  BrowseResult,
+  CommandResult,
+  ContextItemsPage,
+  MediaItem,
+  PlaybackDevice,
+  PlayerCommand,
+  PlayerSnapshot,
+  RepeatMode
+} from "../../shared/playback";
 
 export type { PlaybackProvider, PlaybackProviderContext } from "./provider";
 
@@ -30,6 +40,8 @@ export class PlaybackManager {
   private starting: Promise<void> | null = null;
   /** Whether a queue view is open. Kept here so it also applies when the provider starts later. */
   private queueWatched = false;
+  /** Whether a window with live progress is visible (default yes). Kept here so it also applies when the provider starts later. */
+  private pollingVisible = true;
   /** Run before the provider stops (quit), while it can still take commands. */
   private readonly stopHooks = new Set<ProviderStopHook>();
   private readonly onSnapshot = (snapshot: Partial<PlayerSnapshot>) => {
@@ -85,6 +97,7 @@ export class PlaybackManager {
         log.error(`Playback provider ${provider.id} failed to start`, error);
       }
       if (this.queueWatched && this.active === provider) provider.setQueueWatched?.(true);
+      if (!this.pollingVisible && this.active === provider) provider.setPollingVisibility?.(false);
     })();
     return this.starting;
   }
@@ -106,8 +119,16 @@ export class PlaybackManager {
    * so providers receive setVolume and setRepeat instead.
    */
   public async execute(command: PlayerCommand): Promise<void> {
+    await this.executeChecked(command);
+  }
+
+  /**
+   * Like execute(), but says whether the command worked and, when not, why (a message fit for the user).
+   * Use it where the caller shows the outcome (device picker, Add to queue).
+   */
+  public async executeChecked(command: PlayerCommand): Promise<CommandResult> {
     const provider = this.active;
-    if (!provider) return;
+    if (!provider) return { ok: false, message: "Playback is not running yet." };
     const state = playerStateStore.getState();
     let normalized = command;
     if (command.type === "volumeUp" || command.type === "volumeDown") {
@@ -118,9 +139,12 @@ export class PlaybackManager {
       normalized = { type: "setRepeat", repeat: repeatCycle[state.repeat] ?? RepeatMode.Off };
     }
     try {
+      if (provider.executeChecked) return await provider.executeChecked(normalized);
       await provider.execute(normalized);
+      return { ok: true };
     } catch (error) {
       log.warn(`Playback command ${normalized.type} failed`, error instanceof Error ? error.message : error);
+      return { ok: false, message: "That did not work. Try again." };
     }
   }
 
@@ -138,6 +162,28 @@ export class PlaybackManager {
 
   public async listPlaylists(): Promise<MediaItem[]> {
     return (await this.active?.listPlaylists?.()) ?? [];
+  }
+
+  /** The contents of an album, playlist, artist or Liked Songs, one page at a time (see ContextItemsPage). */
+  public async getContextItems(uri: string, offset = 0): Promise<ContextItemsPage | null> {
+    return (await this.active?.getContextItems?.(uri, offset)) ?? null;
+  }
+
+  public async libraryContains(uris: string[]): Promise<boolean[] | null> {
+    return (await this.active?.libraryContains?.(uris)) ?? null;
+  }
+
+  public async setSaved(uri: string, saved: boolean): Promise<CommandResult> {
+    return (await this.active?.setSaved?.(uri, saved)) ?? { ok: false, message: "That is not available right now." };
+  }
+
+  /**
+   * Application calls this when the windows that show live progress (main window, Small Display, mini-player) are
+   * all hidden or minimised (false) or one of them shows again (true). Polling slows down while none is visible.
+   */
+  public setPollingVisibility(visible: boolean): void {
+    this.pollingVisible = visible;
+    this.active?.setPollingVisibility?.(visible);
   }
 
   /** Small Display calls this when its "Up Next" queue view opens or closes. */

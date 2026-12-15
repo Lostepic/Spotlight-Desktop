@@ -14,7 +14,18 @@ Run `yarn package` to build the unpacked app and `yarn test:built` to verify com
 
 `yarn make --arch x64` builds Windows or Linux installers on the corresponding platform. On macOS, use `bash config/package-macos.sh arm64` or `bash config/package-macos.sh x64` to check the executable architecture, ad-hoc sign the app and archive it. Outputs go to `out/make`.
 
-The [build workflow](../.github/workflows/build.yml) runs the code checks and unit tests. There is no publishing workflow and no update feed yet; installed builds only check for updates when built with `SPOTLIGHT_UPDATE_FEED_URL` set. Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing playback, IPC or settings.
+Contributions follow [CONTRIBUTING.md](../CONTRIBUTING.md); security reports follow [SECURITY.md](../SECURITY.md).
+
+### Continuous integration
+
+The [build workflow](../.github/workflows/build.yml) has four jobs:
+
+- **Quality checks** (Ubuntu): `yarn check` and `yarn test:unit` on every push to main and every pull request.
+- **Dependency audit** (Ubuntu): `yarn npm audit --severity high`. It is advisory (`continue-on-error`), so a new advisory never blocks unrelated work; read its log and fix or pin the package when shipped code is affected.
+- **Detect packaging changes**: decides whether the Windows job is needed. It runs for a manual run (`workflow_dispatch`) and for pull requests that touch `forge.config.ts`, `package.json`, `yarn.lock`, `config/`, `src/main/` or the Windows test scripts.
+- **Windows package and startup** (`windows-latest`): `yarn package`, `yarn test:built` and `yarn test:windows-startup`. It does not make the installer or sign anything.
+
+[Dependabot](../.github/dependabot.yml) opens weekly pull requests for npm packages and GitHub Actions. Electron is excluded: it is the castlabs build installed from a git tag, so update it by hand (and re-run the Widevine and packaging checks). There is no publishing workflow and no update feed yet; installed builds only check for updates when built with `SPOTLIGHT_UPDATE_FEED_URL` set. Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing playback, IPC or settings.
 
 ### Windows packaging checks
 
@@ -46,3 +57,20 @@ Spotify's Web Playback SDK (the built-in engine) plays Widevine-protected stream
 Do not add librespot or any code that downloads, decrypts or records streams, circumvents DRM or blocks Spotify ads.
 
 The Electron entry point in `src/main/index.ts` separates installer callbacks from normal startup in `src/main/application.ts`. Vue windows and preloads live in `src/renderer`, shared types in `src/shared`, and build configuration in `config/vite`.
+
+### Code signing
+
+Two signatures matter for a Windows release, and the order is fixed by `forge.config.ts`:
+
+1. **Authenticode** (a code-signing certificate): set `WINDOWS_CERTIFICATE_FILE` and `WINDOWS_CERTIFICATE_PASSWORD` before packaging. The packager signs the app's binaries while packaging (`packagerConfig.windowsSign`), and the Squirrel maker uses the same certificate for the installer. Without a certificate nothing is signed and Windows SmartScreen warns about an unknown publisher; see [Troubleshooting](TROUBLESHOOTING.md#windows-smartscreen-warns-about-the-installer).
+2. **Widevine VMP** (castlabs EVS): set `SPOTLIGHT_EVS_SIGN=1`. The `postPackage` hook runs after the packager has finished, so on Windows the VMP signature is applied after Authenticode, as EVS requires. It signs the packaged app before the makers build the installer.
+
+Check the result rather than assuming it: after `yarn make`, run `pwsh -File tests/windows-installer.ps1 -RequireSigning` for the installer signature, and start the packaged app to confirm protected playback still works. The Squirrel maker signs the installer, and may sign binaries again while it builds the update package; if a VMP signature stops matching after `make`, VMP-sign after the maker step instead and keep the order Authenticode, then VMP. macOS is different: VMP signing must come before code signing, and `config/package-macos.sh` re-signs ad hoc, so production macOS signing needs its own step. Keep certificates and the castlabs account out of the repository; pass them through environment variables or CI secrets.
+
+### Release runbook
+
+1. Update `version` in `package.json`, the badge and status text in `README.md`, and add the release to `docs/CHANGELOG.md`.
+2. `yarn release:check` (code checks, unit tests, package, built tests). On Windows also run `yarn make --arch x64`, `yarn test:windows-installer` and `yarn test:windows-startup`.
+3. Build the release with the signing variables from the previous section, and check the Settings → About page of the packaged app, protected playback and sign-in on a clean profile.
+4. If the build should auto-update, set `SPOTLIGHT_UPDATE_FEED_URL` for the build to a feed that hosts the `RELEASES` file and packages the maker produced. Without it, the build reports "Updates are managed manually".
+5. Tag the release (`vX.Y.Z`) and publish the installer and release notes. Do not publish a build that was not checked.

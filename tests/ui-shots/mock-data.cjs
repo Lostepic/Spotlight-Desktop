@@ -1,7 +1,7 @@
 // Mock data for the UI screenshot harness (tests/ui-shots.cjs). Realistic but fake: nothing here talks to Spotify.
-// Artwork URLs point at https://art.ui-shots.test/<seed>.svg, which the harness serves as generated SVG covers.
+// Artwork URLs point at https://art-ui-shots.scdn.co/<seed>.svg, which the harness serves as generated SVG covers.
 
-const ART_HOST = "https://art.ui-shots.test";
+const ART_HOST = "https://art-ui-shots.scdn.co";
 const art = seed => `${ART_HOST}/${encodeURIComponent(seed)}.svg`;
 const artwork = seed => [
   { url: art(seed), width: 640, height: 640 },

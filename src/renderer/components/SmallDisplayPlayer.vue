@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { deviceBadge, NEXT_REPEAT_MODE, type SmallDisplayPlayer, type SmallDisplayCommand } from "~shared/small-display";
+import { deviceBadge, NEXT_REPEAT_MODE, type PlaybackNotice, type SmallDisplayPlayer, type SmallDisplayCommand } from "~shared/small-display";
 import { RepeatMode } from "~shared/playback";
 import { formatTime as time, useLiveProgress } from "./player-clock";
 import SleepTimerChip from "./SleepTimerChip.vue";
+import { useSeek } from "./seek-input";
 
 const props = defineProps<{
   player: SmallDisplayPlayer;
   fullscreen: boolean;
   /** Desktop (main window) Now Playing view: no Small Display header, larger artwork. */
   embedded?: boolean;
+  /** Offline / built-in player starting (playbackNotice): replaces the status line. */
+  notice?: PlaybackNotice | null;
 }>();
 const emit = defineEmits<{
   command: [command: SmallDisplayCommand, value?: number | string];
@@ -22,11 +25,16 @@ const emit = defineEmits<{
   devices: [];
 }>();
 const failedArtwork = ref("");
-const seekDraft = ref<number | null>(null);
 const volumeDraft = ref<number | null>(null);
 const liveProgress = useLiveProgress(() => props.player);
 const seekable = computed(() => props.player.ready && props.player.duration > 0);
-const progress = computed(() => seekDraft.value ?? liveProgress.value);
+const seeking = useSeek({
+  progress: () => liveProgress.value,
+  duration: () => props.player.duration,
+  seekable: () => seekable.value,
+  commit: seconds => emit("command", "seekTo", seconds)
+});
+const progress = computed(() => seeking.draft.value ?? liveProgress.value);
 const volume = computed(() => volumeDraft.value ?? props.player.volume);
 const badge = computed(() => deviceBadge(props.player));
 const repeatLabels: Record<RepeatMode, string> = { [RepeatMode.Off]: "Repeat off", [RepeatMode.Context]: "Repeat all", [RepeatMode.Track]: "Repeat one" };
@@ -36,13 +44,7 @@ const playbackStatus = computed(() => {
   if (props.player.playing) return "NOW PLAYING";
   return props.player.ready ? "PAUSED" : "YOUR MUSIC, IN THE SPOTLIGHT";
 });
-watch([() => props.player.title], () => {
-  seekDraft.value = null;
-});
-function seek() {
-  if (seekable.value && seekDraft.value !== null) emit("command", "seekTo", Math.min(seekDraft.value, props.player.duration));
-  seekDraft.value = null;
-}
+watch([() => props.player.title], () => seeking.reset());
 function changeVolume() {
   if (volumeDraft.value !== null) emit("command", "setVolume", volumeDraft.value);
   volumeDraft.value = null;
@@ -92,7 +94,12 @@ function changeVolume() {
         <span v-else class="material-symbols-outlined artwork-placeholder" aria-hidden="true">music_note</span>
       </div>
       <div class="track-panel">
-        <span class="playback-status">{{ playbackStatus }}</span>
+        <span class="playback-status" :class="{ notice: !!notice }" :role="notice ? 'status' : undefined"
+          ><template v-if="notice"
+            ><span class="material-symbols-outlined" aria-hidden="true">{{ notice.icon }}</span
+            ><span class="notice-text">{{ notice.text }}</span></template
+          ><template v-else>{{ playbackStatus }}</template></span
+        >
         <h1 :title="player.title">{{ player.title }}</h1>
         <p class="artist" :title="player.artist">{{ player.artist }}</p>
         <p v-if="player.album" class="album" :title="player.album">{{ player.album }}</p>
@@ -118,7 +125,14 @@ function changeVolume() {
           <button aria-label="Next track" :disabled="!player.ready" @click="emit('command', 'next')">
             <span class="material-symbols-outlined" aria-hidden="true">skip_next</span>
           </button>
-          <button class="like" aria-label="Like track" :aria-pressed="player.liked" :disabled="!player.ready" @click="emit('command', 'toggleLike')">
+          <button
+            class="like"
+            aria-label="Liked Songs"
+            :title="player.liked ? 'Remove from Liked Songs' : 'Save to Liked Songs'"
+            :aria-pressed="player.liked"
+            :disabled="!player.ready"
+            @click="emit('command', 'toggleLike')"
+          >
             <span class="material-symbols-outlined" aria-hidden="true">favorite</span>
           </button>
         </div>
@@ -136,10 +150,12 @@ function changeVolume() {
         aria-label="Playback position"
         :disabled="!seekable"
         :style="{ '--fill': (seekable ? (progress / player.duration) * 100 : 0) + '%' }"
-        @input="seekDraft = Number(($event.target as HTMLInputElement).value)"
-        @change="seek"
-        @pointercancel="seekDraft = null"
-        @blur="seekDraft = null"
+        @input="seeking.onInput"
+        @keydown="seeking.onKeydown"
+        @keyup="seeking.onKeyup"
+        @change="seeking.onChange"
+        @pointercancel="seeking.reset"
+        @blur="seeking.onBlur"
       />
       <span>{{ time(player.duration) }}</span>
     </div>
@@ -792,5 +808,25 @@ input[type="range"]:disabled {
   .transport .play .material-symbols-outlined {
     font-size: 36px;
   }
+}
+/* A notice (offline, built-in player starting) takes the place of the status line, and stays visible in the short layouts. */
+.playback-status.notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.playback-status.notice .material-symbols-outlined {
+  flex: none;
+  font-size: 16px;
+}
+.notice-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>

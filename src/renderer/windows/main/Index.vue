@@ -13,6 +13,9 @@ import CommandPalette from "../../components/CommandPalette.vue";
 import AmbientMode from "../../components/AmbientMode.vue";
 import AmbientScreensaver from "../../components/AmbientScreensaver.vue";
 import LyricsDisplay from "../../components/LyricsDisplay.vue";
+import NoticeHost from "../../components/NoticeHost.vue";
+import { announce, notify } from "../../components/notify";
+import { noteSaved } from "../../components/library-state";
 import { useMemoryState } from "../../memory-state";
 import { useThemeAndTint } from "../../components/artwork-color";
 import { THEMES, themeById } from "~shared/themes";
@@ -20,6 +23,9 @@ import { UiMenu, UiMenuItem } from "../../components/ui";
 import type { TitleAction } from "../../components/title-actions";
 import {
   EMPTY_SMALL_DISPLAY_PLAYER,
+  opensDetailPage,
+  parseSpotifyLink,
+  playbackNotice,
   smallDisplaySnapshot,
   toPlayerCommand,
   SmallDisplayBrowsePage,
@@ -53,6 +59,28 @@ const smallLyricsOpen = ref(false);
 const lyricsScale = ref(1);
 const palette = ref<InstanceType<typeof CommandPalette>>(null);
 const connectHome = ref<InstanceType<typeof ConnectHome>>(null);
+
+/** The player model of whichever layout is showing. */
+const activePlayer = computed(() => (presentation.value.enabled ? player.value : desktopPlayer.value));
+const notice = computed(() => playbackNotice(memory.connectStatus, memory.engineStatus));
+
+// Screen readers: one polite live region says what is playing when the song changes and confirms likes.
+watch(
+  () => [activePlayer.value.ready, activePlayer.value.title, activePlayer.value.artist, activePlayer.value.liked] as const,
+  ([ready, title, artist, liked], [wasReady, wasTitle, , wasLiked]) => {
+    if (!ready) return;
+    if (title !== wasTitle || !wasReady) announce(`Now playing: ${title}${artist ? ` by ${artist}` : ""}`);
+    else if (liked !== wasLiked) announce(liked ? "Saved to Liked Songs" : "Removed from Liked Songs");
+  }
+);
+// Spotify said no to a command (not allowed, rate limited, quota): say so once instead of failing silently.
+watch(
+  () => [memory.connectStatus?.issue, memory.connectStatus?.message] as const,
+  ([issue, message]) => {
+    if (message && (issue === "forbidden" || issue === "rateLimited" || issue === "quotaExceeded")) notify(message, "error");
+  }
+);
+watch(snapshot, value => noteSaved(value?.track?.uri, value?.track?.liked));
 
 const paletteActions = computed<PaletteHostAction[]>(() => {
   if (compact.value) return [];
@@ -169,9 +197,27 @@ function browseBack() {
   if (previous) browseResult.value = previous;
   else display.browse(false);
 }
+/** Context (album or playlist URI) of the browse page showing a collection's songs, so a song plays inside it. */
+const browseContexts = new WeakMap<object, string>();
 function playBrowseItem(item: MediaItem) {
-  playback.execute({ type: "playUri", uri: item.uri });
+  const context = browseResult.value ? browseContexts.get(browseResult.value) : undefined;
+  const inContext = context && (item.kind === "track" || item.kind === "episode") && !context.startsWith("spotify:artist:");
+  playback.execute({ type: "playUri", uri: item.uri, ...(inContext ? { contextUri: context } : {}) });
   display.browse(false);
+}
+/** Albums, playlists and artists open as a page of songs (back returns); anything else, or an unavailable list, plays. */
+async function openBrowseItem(item: MediaItem) {
+  if (!(item.kind === "artist" || opensDetailPage(item.uri))) return playBrowseItem(item);
+  expectBrowseResult();
+  const page = await playback.getContextItems(item.uri, 0);
+  if (browseTimeout) clearTimeout(browseTimeout);
+  browseLoading.value = false;
+  if (!page || !page.items.length) return playBrowseItem(item);
+  const result: BrowseResult = { title: item.title, sections: [{ title: page.kind === "artist" ? "Albums and singles" : "Songs", items: page.items }] };
+  browseContexts.set(result, item.uri);
+  if (browseResult.value) browseHistory.push(browseResult.value);
+  if (browseHistory.length > 20) browseHistory.shift();
+  browseResult.value = result;
 }
 const removeBrowseResult = display.onBrowseResult(result => {
   if (browseTimeout) clearTimeout(browseTimeout);
@@ -210,6 +256,7 @@ const removePlayback = playback.onState(value => {
 const removeNavigate = window.spotlight.onNavigate(direction => {
   if (direction !== "back") return;
   if (ambientOpen.value) ambientOpen.value = false;
+  else if (!presentation.value.enabled && connectHome.value?.back()) return;
   else if (devicesOpen.value) devicesOpen.value = false;
   else if (smallLyricsOpen.value) smallLyricsOpen.value = false;
   else if (queueOpen.value) queueOpen.value = false;
@@ -218,7 +265,63 @@ const removeNavigate = window.spotlight.onNavigate(direction => {
 const removeWindow = window.spotlight.handleWindowEvents((_event, value) => {
   fullscreen.value = value.fullscreen;
 });
+// Links: spotlight://open/... and palette links open a page; dropped Spotify links play (Shift adds to the queue).
+function openLink(uri: string) {
+  if (presentation.value.enabled || compact.value) playback.execute({ type: "playUri", uri });
+  else connectHome.value?.openUri(uri);
+}
+const removeOpenLink = window.spotlight.links.onOpen(openLink);
+const dragging = ref(false);
+let dragDepth = 0;
+const hasFiles = (event: DragEvent) => !!event.dataTransfer && [...event.dataTransfer.types].includes("Files");
+const hasText = (event: DragEvent) => !!event.dataTransfer && [...event.dataTransfer.types].some(type => type === "text/plain" || type === "text/uri-list");
+function dragEnter(event: DragEvent) {
+  if (hasFiles(event)) return event.preventDefault();
+  if (!hasText(event)) return;
+  event.preventDefault();
+  dragDepth++;
+  dragging.value = true;
+}
+function dragOver(event: DragEvent) {
+  // Always cancel the default: dropping a file must never navigate the window.
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = !hasFiles(event) && hasText(event) ? "copy" : "none";
+}
+function dragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (!dragDepth) dragging.value = false;
+}
+function drop(event: DragEvent) {
+  event.preventDefault();
+  dragDepth = 0;
+  dragging.value = false;
+  if (hasFiles(event) || !hasText(event)) return;
+  const text = event.dataTransfer?.getData("text/uri-list") || event.dataTransfer?.getData("text/plain") || "";
+  const uri = parseSpotifyLink(text.split(/\r?\n/).find(line => line.trim() && !line.startsWith("#")) ?? "");
+  if (!uri) return notify("That is not a Spotify link.", "error");
+  if (event.shiftKey && /^spotify:(track|episode):/.test(uri)) {
+    void playback
+      .executeChecked({ type: "addToQueue", uri })
+      .then(result => notify(result.ok ? "Added to the queue." : (result.message ?? "That did not work. Try again."), result.ok ? "info" : "error"));
+  } else {
+    playback.execute({ type: "playUri", uri });
+    notify("Playing the link you dropped.");
+  }
+}
+const online = () => window.spotlight.retryConnection();
+window.addEventListener("online", online);
+window.addEventListener("dragenter", dragEnter);
+window.addEventListener("dragover", dragOver);
+window.addEventListener("dragleave", dragLeave);
+window.addEventListener("drop", drop);
+
 onBeforeUnmount(() => {
+  removeOpenLink();
+  window.removeEventListener("online", online);
+  window.removeEventListener("dragenter", dragEnter);
+  window.removeEventListener("dragover", dragOver);
+  window.removeEventListener("dragleave", dragLeave);
+  window.removeEventListener("drop", drop);
   removePresentation();
   removeQueue();
   removeBrowseResult();
@@ -231,6 +334,8 @@ onBeforeUnmount(() => {
 });
 
 onMounted(() => {
+  // A spotlight://open link that started the app waits in the main process until this page can show it.
+  void window.spotlight.links.takePending().then(uri => uri && openLink(uri));
   void display
     .getPresentation()
     .then(value => {
@@ -296,6 +401,7 @@ onMounted(() => {
         @toggle="display.command('playPause')"
         @fullscreen="display.fullscreen()"
         @play="playBrowseItem"
+        @open="openBrowseItem"
       />
       <LyricsDisplay
         v-else-if="smallLyricsOpen"
@@ -319,6 +425,7 @@ onMounted(() => {
       <SmallDisplayPlayer
         v-else
         :player="player"
+        :notice="notice"
         :fullscreen="fullscreen"
         @command="display.command"
         @browse="display.browse(true)"
@@ -366,7 +473,14 @@ onMounted(() => {
     :compact="compact"
     :host-actions="paletteActions"
     @host="onPaletteHost"
+    @open-link="openLink"
   />
+  <NoticeHost :touch="presentation.enabled || compact" />
+  <div v-if="dragging" class="drop-overlay" aria-hidden="true">
+    <span class="material-symbols-outlined" aria-hidden="true">library_music</span>
+    <strong>Drop a Spotify link to play it</strong>
+    <span>Hold Shift to add a song to the queue instead</span>
+  </div>
 </template>
 
 <style scoped>
@@ -387,5 +501,36 @@ onMounted(() => {
 }
 .small-lyrics {
   height: 100%;
+}
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  border: 2px dashed var(--accent);
+  color: var(--text);
+  text-align: center;
+  pointer-events: none;
+}
+.drop-overlay .material-symbols-outlined {
+  font-size: 48px;
+  color: var(--accent);
+}
+.drop-overlay strong {
+  font-size: var(--text-xl);
+}
+.drop-overlay span:last-child {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+@media (forced-colors: active) {
+  .drop-overlay {
+    background: Canvas;
+    border-color: Highlight;
+  }
 }
 </style>
