@@ -11,8 +11,9 @@ export function enginePartition(packaged: boolean): string {
 export const ENGINE_SDK_ORIGINS: readonly string[] = ["https://sdk.scdn.co"];
 
 /**
- * Content-Security-Policy of the engine page (also set as a <meta> in src/renderer/engine/index.html, which is what
- * applies to file:// pages). Scripts: the page's own bundle and the official SDK only. The SDK plays inside its own
+ * Content-Security-Policy of the engine page. The <meta> in src/renderer/engine/index.html (what applies to the
+ * file:// page) must be exactly this (checked by tests/engine.cjs and, for the build, tests/bundles.cjs); only the
+ * Vite dev server adds its HMR WebSocket, in development. Scripts: the page's own bundle and the official SDK only. The SDK plays inside its own
  * https://sdk.scdn.co iframe, whose requests follow that frame's policy, not this one; connect/media sources are
  * listed for the parts of the SDK that run in this document. Nothing here filters Spotify's requests.
  */

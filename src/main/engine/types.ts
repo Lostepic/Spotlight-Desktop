@@ -47,4 +47,4 @@ export interface EngineHandle {
 }
 
 /** The parts of the Spotify account the engine host needs. */
-export type EngineAccount = Pick<SpotifyAccount, "isSignedIn" | "hasEngineScopes" | "getAccessToken" | "on" | "off">;
+export type EngineAccount = Pick<SpotifyAccount, "isSignedIn" | "hasEngineScopes" | "getAccessToken" | "status" | "on" | "off">;

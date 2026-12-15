@@ -8,7 +8,8 @@ let widevineReady: Promise<boolean> | null = null;
 /**
  * Waits for the Widevine CDM component (castlabs ECS `components` API). The Web Playback SDK cannot play protected
  * audio before this resolves. Stock Electron has no `components`, which is reported as unsupported. Publishes memory
- * key `widevineStatus`. Resolves true when Widevine is ready. Runs once per app session.
+ * key `widevineStatus`. Resolves true when Widevine is ready. Success and "unsupported" are cached for the app
+ * session; an installation error is not, so a later call tries again.
  */
 export function waitForWidevine(memoryStore: MemoryStore<MemoryStoreSchema>): Promise<boolean> {
   if (widevineReady) return widevineReady;
@@ -34,6 +35,8 @@ export function waitForWidevine(memoryStore: MemoryStore<MemoryStoreSchema>): Pr
       const details = (error as Electron.ComponentsError)?.errors?.map(item => `${item.detail?.id ?? "component"}: ${item.message}`).join("; ");
       log.error("Widevine: component installation failed", details || (error instanceof Error ? error.message : error));
       memoryStore.set("widevineStatus", { state: "error", message: "Widevine could not be installed. Protected playback is unavailable." });
+      // Not cached: a failed download (e.g. offline on first run) is tried again by the next call (EngineHost retries).
+      widevineReady = null;
       return false;
     }
   })();

@@ -72,6 +72,23 @@ export type EngineStatus = {
   message?: string;
 };
 
+/**
+ * False when the engine cannot register without the user doing something first (turned off, no Widevine, signed
+ * out, needs consent, or a fatal account/initialization/authentication error). Starting, waiting for Widevine and
+ * transient "not ready" states can still become ready.
+ */
+export function engineCanBecomeReady(status: EngineStatus | null | undefined): boolean {
+  if (!status) return false;
+  const { state, error } = status;
+  return !(
+    state === "disabled" ||
+    state === "unsupported" ||
+    state === "signedOut" ||
+    state === "needsConsent" ||
+    (state === "error" && (error === "account" || error === "initialization" || error === "authentication"))
+  );
+}
+
 /** What the engine window gets at start (engine:getConfig). */
 export type EngineConfig = {
   deviceName: string;

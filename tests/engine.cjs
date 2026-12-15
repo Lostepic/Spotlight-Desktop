@@ -229,10 +229,12 @@ function fakeTimers() {
     let online = null;
     let loads = 0;
     const tokens = options.tokens ?? ["token-1", "token-2"];
+    // What main's engine:getConfig returns (the store); the controller asks again whenever it creates a player.
+    const config = { deviceName: "Desk", volume: 0.4 };
     const env = {
       bridge: {
         getToken: async () => (tokens.length ? tokens.shift() : null),
-        getConfig: async () => ({ deviceName: "Desk", volume: 0.4 }),
+        getConfig: async () => ({ ...config }),
         emit: event => events.push(plain(event)),
         onCommand: callback => {
           commandHandler = callback;
@@ -253,7 +255,7 @@ function fakeTimers() {
       commandHandler(value);
       await tick();
     };
-    return { controller, sdk, timers, events, command, online: () => online(), loads: () => loads };
+    return { controller, sdk, timers, events, command, config, online: () => online(), loads: () => loads };
   };
 
   {
@@ -331,12 +333,16 @@ function fakeTimers() {
     await t.timers.runAll();
     assert.deepEqual(player.calls.slice(-2), ["disconnect", "connect"]);
 
-    // Recreate: the old player is dropped (listeners removed, disconnected) and a new one uses the new name.
+    // Recreate: the old player is dropped (listeners removed, disconnected) and a new one uses main's current name
+    // and saved volume (engine.volume).
+    t.config.deviceName = "Office";
+    t.config.volume = 0.2;
     await t.command({ type: "reconnect", recreate: true });
     assert.equal(t.sdk.players.length, 2);
     assert.equal(Object.keys(player.listeners).length, 0);
     assert.equal(player.calls.at(-1), "disconnect");
     assert.equal(t.sdk.players[1].options.name, "Office");
+    assert.equal(t.sdk.players[1].options.volume, 0.2, "a recreated player starts at the saved volume, not 100%");
     // Events from the old player are ignored.
     player.fire?.("ready", { device_id: "old" });
     assert.notDeepEqual(t.events.at(-1), { type: "ready", deviceId: "old" });
@@ -393,7 +399,78 @@ function fakeTimers() {
     assert.ok(!t.events.some(event => event.message === "connect-failed"));
     assert.equal(t.events.at(-1).kind, "authentication");
   }
+  {
+    // The player is rebuilt while the old player's connect() is still pending (offline): the new one still connects.
+    const t = makeController();
+    let releaseFirst = null;
+    t.sdk.Player.prototype.connect = function () {
+      this.calls.push("connect");
+      if (!releaseFirst) return new Promise(resolve => (releaseFirst = resolve));
+      return Promise.resolve(true);
+    };
+    void t.controller.start();
+    await tick();
+    assert.equal(t.sdk.players.length, 1);
+    assert.ok(releaseFirst, "the first connect() is pending");
+    await t.command({ type: "reconnect", recreate: true });
+    assert.equal(t.sdk.players.length, 2);
+    assert.deepEqual(t.sdk.players[1].calls, ["connect"], "the new player connects although the old connect() hangs");
+    releaseFirst(false);
+    await tick();
+    await t.timers.runAll();
+    assert.equal(t.sdk.players.length, 2, "the old connect() result is ignored");
+    t.sdk.players[1].fire("ready", { device_id: DEVICE });
+    assert.deepEqual(t.events.at(-1), { type: "ready", deviceId: DEVICE });
+    // A further reconnect is not blocked by a stale "connecting" flag.
+    await t.command({ type: "reconnect", recreate: false });
+    assert.deepEqual(t.sdk.players[1].calls.slice(-2), ["disconnect", "connect"]);
+  }
   console.log("PASS: the engine page loads the SDK, forwards its events, runs player calls and reconnects");
+
+  // The engine page's CSP is exactly ENGINE_CSP: no local WebSockets in the shipped page.
+  {
+    const { ENGINE_CSP } = await load("main/engine/session.ts");
+    const html = require("node:fs").readFileSync(path.join(__dirname, "../src/renderer/engine/index.html"), "utf8");
+    const csp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html)?.[1];
+    assert.equal(csp, ENGINE_CSP);
+    assert.ok(!/ws:\/\/(localhost|127\.0\.0\.1)/.test(csp));
+  }
+  console.log("PASS: the engine page's CSP matches ENGINE_CSP and allows no local WebSockets");
+
+  // Widevine: a failed installation (offline on first run) is retried by the next call; success is cached.
+  {
+    let attempts = 0;
+    const { waitForWidevine } = await load("main/engine/widevine.ts", {
+      electron: {
+        components: {
+          WIDEVINE_CDM_ID: "widevine",
+          whenReady: async () => {
+            if (++attempts === 1) throw new Error("offline");
+          },
+          status: () => ({ widevine: { status: "ready", version: "4.10" } })
+        }
+      }
+    });
+    const values = {};
+    const store = { get: key => values[key], set: (key, value) => (values[key] = value) };
+    assert.equal(await waitForWidevine(store), false);
+    assert.equal(values.widevineStatus.state, "error");
+    assert.equal(await waitForWidevine(store), true);
+    assert.equal(values.widevineStatus.state, "ready");
+    assert.equal(await waitForWidevine(store), true);
+    assert.equal(attempts, 2);
+  }
+  console.log("PASS: a Widevine installation failure is retried; success is cached");
+
+  // engineCanBecomeReady: what decides whether the official app is the fallback.
+  assert.equal(engine.engineCanBecomeReady({ state: "starting" }), true);
+  assert.equal(engine.engineCanBecomeReady({ state: "waitingForWidevine" }), true);
+  assert.equal(engine.engineCanBecomeReady({ state: "notReady" }), true);
+  assert.equal(engine.engineCanBecomeReady({ state: "unsupported" }), false);
+  assert.equal(engine.engineCanBecomeReady({ state: "needsConsent" }), false);
+  assert.equal(engine.engineCanBecomeReady({ state: "error", error: "account" }), false);
+  assert.equal(engine.engineCanBecomeReady({ state: "error", error: "playback" }), true);
+  assert.equal(engine.engineCanBecomeReady(null), false);
 
   // ---------------------------------------------------------------- host (Electron mocked)
   const windows = [];
@@ -490,7 +567,10 @@ function fakeTimers() {
   // control() before ready fails without sending anything.
   assert.equal(await host.control("pause"), false);
   const ready = host.whenReady(1000);
+  host.crashes = [Date.now(), Date.now()];
   host.handleEvent({ type: "ready", deviceId: DEVICE });
+  assert.equal(host.crashes.length, 2, "registering does not reset the crash limit (crashes age out instead)");
+  host.crashes = [];
   assert.equal(await ready, DEVICE);
   assert.equal(memory.engineStatus.state, "ready");
   assert.equal(host.playerState, null);
@@ -552,6 +632,17 @@ function fakeTimers() {
   hostAccount.emit("signedIn");
   await host.sync();
   assert.equal(memory.engineStatus.state, "starting");
+
+  // Signing in again on top of a session with the engine scopes keeps the engine (and its token) alive, so a
+  // cancelled sign-in does not leave it stopped.
+  hostAccount.signedIn = false;
+  hostAccount.status = { state: "signingIn" };
+  assert.equal(await host.getToken(), "access");
+  await host.sync();
+  assert.equal(window.destroyed, false, "the engine keeps running while the user signs in again");
+  assert.equal(memory.engineStatus.state, "starting");
+  hostAccount.signedIn = true;
+  hostAccount.status = { state: "signedIn" };
 
   // Missing scopes: the window closes and the user is asked to sign in again.
   hostAccount.scopes = false;
@@ -725,12 +816,67 @@ function fakeTimers() {
     assert.deepEqual(engineFake.controls, []);
     assert.deepEqual(calls, ["pause"]);
 
-    // The engine vanished from /me/player/devices: ask the host to recreate it.
+    // The engine vanished from /me/player/devices: ask the host to recreate it, but only after two lists in a row
+    // miss it (the endpoint sometimes returns incomplete lists), and never while the SDK is playing.
     listed = devices.filter(device => device.id !== DEVICE);
+    engineFake.playerState = engine.engineStateFromSdk(sdkState());
+    await engineProvider.listDevices();
+    await engineProvider.listDevices();
+    await engineProvider.listDevices();
+    await tick();
+    assert.deepEqual(engineFake.recovered, [], "a playing engine is never torn down because of a device list");
+    engineFake.playerState = null;
+    await engineProvider.listDevices();
+    await tick();
+    assert.deepEqual(engineFake.recovered, [], "one incomplete list is not enough");
+    listed = devices;
+    await engineProvider.listDevices();
+    listed = devices.filter(device => device.id !== DEVICE);
+    await engineProvider.listDevices();
+    await tick();
+    assert.deepEqual(engineFake.recovered, [], "the miss count restarts when the engine is listed again");
     await engineProvider.listDevices();
     await tick();
     assert.deepEqual(engineFake.recovered, ["not listed in /me/player/devices"]);
     await engineProvider.stop();
+    assert.equal(values["engine.volume"], 30, "the engine's volume is saved for the next player");
+  }
+
+  // The official app is still the fallback when the engine is on but cannot run (here: no Widevine).
+  {
+    const opened = [];
+    const launchElectron = { shell: { openExternal: async url => opened.push(url) } };
+    const { default: LaunchProvider } = await load("main/playback/connect-provider.ts", { electron: launchElectron });
+    const deadEngine = Object.assign(new EventEmitter(), {
+      enabled: true,
+      autoActivate: true,
+      deviceId: null,
+      status: { state: "unsupported" },
+      playerState: null,
+      whenReady: async () => null,
+      control: async () => false,
+      recover() {}
+    });
+    const launchAccount = Object.assign(new EventEmitter(), {
+      api: {
+        getPlaybackState: async () => null,
+        getDevices: async () => [],
+        transferPlayback: async () => {}
+      },
+      isSignedIn: () => true,
+      hasSession: () => true,
+      restore: async () => {},
+      setIssue() {}
+    });
+    const launchValues = { "connect.autoTransfer": true, "connect.launchOfficialApp": true };
+    const launchProvider = new LaunchProvider(
+      { store: { get: key => launchValues[key], set() {} }, memoryStore: { get() {}, set() {} }, engine: deadEngine },
+      launchAccount
+    );
+    launchProvider.ensureDevice(true).catch(() => {});
+    await tick(20);
+    assert.deepEqual(opened, ["spotify:"], "the official app is launched when the engine cannot run");
+    await launchProvider.stop();
   }
   console.log("PASS: the provider uses the engine's state and SDK calls while it is active, activates it when idle and recovers it");
 })().catch(error => {

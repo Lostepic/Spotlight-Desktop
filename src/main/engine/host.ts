@@ -9,9 +9,10 @@ import { waitForWidevine } from "./widevine";
 import { configureEngineSession, enginePartition } from "./session";
 import { applySink, listOutputs as listFrameOutputs } from "./output";
 import type { EngineAccount, EngineHandle, EngineHostEvents } from "./types";
-import type { MemoryStoreSchema, StoreSchema, WidevineStatus } from "../../shared/store/schema";
+import type { ConnectStatus, MemoryStoreSchema, StoreSchema, WidevineStatus } from "../../shared/store/schema";
 import {
   ENGINE_DEFAULT_DEVICE_NAME,
+  engineCanBecomeReady,
   engineVolume,
   isEngineSinkId,
   normalizeDeviceName,
@@ -53,6 +54,9 @@ const AUTH_ERROR_DEBOUNCE_MS = 2_000;
 /** recover(): ignore reports right after registering (the device list lags) and recreate at most this often. */
 const RECOVER_GRACE_MS = 30_000;
 const RECOVER_INTERVAL_MS = 2 * 60_000;
+/** Widevine installation failed (e.g. offline on first run): try again after this long, doubling up to the max. */
+const WIDEVINE_RETRY_MS = 60_000;
+const WIDEVINE_RETRY_MAX_MS = 15 * 60_000;
 
 /** User-facing text when the SDK cannot run here (EME/Widevine failure, unsupported environment). */
 export const ENGINE_UNAVAILABLE_MESSAGE = "Built-in player unavailable: play on another device.";
@@ -93,10 +97,21 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   private authRetries: number[] = [];
   private lastAuthErrorAt = 0;
   private resumeTimer: NodeJS.Timeout | null = null;
+  private widevineRetryTimer: NodeJS.Timeout | null = null;
+  private widevineRetryMs = WIDEVINE_RETRY_MS;
   /** A non-default output was applied in the current window (so "" must be applied to reset it). */
   private sinkApplied = false;
   private readonly onAccountChanged = () => this.sync();
+  /**
+   * Every account status change. A sign-in that was started and then cancelled or failed returns to "signedIn"
+   * without a "signedIn" event: bring back an engine that was stopped in between.
+   */
+  private readonly onAccountStatus = () => {
+    if (this.currentStatus.state === "signedOut" && this.sessionUsable()) void this.sync();
+  };
   private readonly onResume = () => {
+    // Widevine may have failed while the network was down.
+    if (this.widevineRetryTimer) this.retryWidevineNow();
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = null;
@@ -156,15 +171,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   }
 
   private canBecomeReady(): boolean {
-    if (!this.running) return false;
-    const { state, error } = this.currentStatus;
-    return !(
-      state === "disabled" ||
-      state === "unsupported" ||
-      state === "signedOut" ||
-      state === "needsConsent" ||
-      (state === "error" && (error === "account" || error === "initialization" || error === "authentication"))
-    );
+    return this.running && engineCanBecomeReady(this.currentStatus);
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -175,10 +182,12 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     this.running = true;
     this.deps.account.on("signedIn", this.onAccountChanged);
     this.deps.account.on("signedOut", this.onAccountChanged);
+    this.deps.account.on("status", this.onAccountStatus);
     powerMonitor.on("resume", this.onResume);
     this.unsubscribers.push(
       () => this.deps.account.off("signedIn", this.onAccountChanged),
       () => this.deps.account.off("signedOut", this.onAccountChanged),
+      () => this.deps.account.off("status", this.onAccountStatus),
       () => powerMonitor.off("resume", this.onResume),
       this.deps.store.onDidChange("audio", (next, previous) => {
         if (next?.outputDeviceId !== previous?.outputDeviceId) void this.applyOutput();
@@ -189,7 +198,8 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
           const name = normalizeDeviceName(next?.deviceName);
           if (name) this.command({ type: "setName", name });
         }
-        if (next?.volume !== previous?.volume) this.command({ type: "setVolume", volume: engineVolume(next?.volume) });
+        // engine.volume is not pushed to the SDK here: it only records the live volume (written by the provider) so
+        // that the next player starts at it (getConfig). Pushing it back could undo a newer change with a stale poll.
       })
     );
     void this.sync();
@@ -203,6 +213,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     this.restartTimer = null;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = null;
+    this.clearWidevineRetry();
     await this.syncing.catch((): undefined => undefined);
     this.destroyWindow();
   }
@@ -224,10 +235,14 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
     if (!this.running || !this.enabled) return this.runSync();
     if (!widevine) {
       this.destroyWindow();
-      const message = (this.deps.memoryStore.get("widevineStatus") as WidevineStatus | undefined)?.message;
+      const widevineStatus = this.deps.memoryStore.get("widevineStatus") as WidevineStatus | undefined;
+      // An installation error (not a build without Widevine) is retried later (waitForWidevine does not cache it).
+      if (widevineStatus?.state === "error") this.scheduleWidevineRetry();
+      const message = widevineStatus?.message;
       return this.setStatus({ state: "unsupported", ...(message ? { message } : {}) });
     }
-    if (!this.deps.account.isSignedIn()) {
+    this.clearWidevineRetry();
+    if (!this.sessionUsable()) {
       this.destroyWindow();
       return this.setStatus({ state: "signedOut" });
     }
@@ -247,6 +262,38 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       return;
     }
     this.createWindow();
+  }
+
+  /**
+   * Signed in, or signing in again on top of a session that already has the engine scopes (the old token stays
+   * valid until the new sign-in completes, and the sign-in may still be cancelled): keep the engine playing.
+   */
+  private sessionUsable(): boolean {
+    const { account } = this.deps;
+    if (account.isSignedIn()) return true;
+    const status = account.status as ConnectStatus | undefined;
+    return status?.state === "signingIn" && account.hasEngineScopes();
+  }
+
+  private scheduleWidevineRetry(): void {
+    if (this.widevineRetryTimer || !this.running) return;
+    const delay = this.widevineRetryMs;
+    this.widevineRetryMs = Math.min(WIDEVINE_RETRY_MAX_MS, this.widevineRetryMs * 2);
+    log.info(`Engine: retrying Widevine in ${Math.round(delay / 1000)} s`);
+    this.widevineRetryTimer = setTimeout(() => {
+      this.widevineRetryTimer = null;
+      void this.sync();
+    }, delay);
+  }
+
+  private retryWidevineNow(): void {
+    this.clearWidevineRetry();
+    void this.sync();
+  }
+
+  private clearWidevineRetry(): void {
+    if (this.widevineRetryTimer) clearTimeout(this.widevineRetryTimer);
+    this.widevineRetryTimer = null;
   }
 
   private createWindow(): void {
@@ -377,7 +424,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
   /** engine:getToken. Never sends a token to an engine whose session lacks the engine scopes. */
   public async getToken(): Promise<string | null> {
     const { account } = this.deps;
-    if (!account.isSignedIn()) return null;
+    if (!this.sessionUsable()) return null;
     if (!account.hasEngineScopes()) {
       void this.sync();
       return null;
@@ -412,7 +459,8 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
       case "ready":
         this.readyDeviceId = event.deviceId;
         this.readyAt = Date.now();
-        this.crashes = [];
+        // this.crashes is not reset here: a renderer that registers and then crashes (e.g. the CDM dying when
+        // playback starts) must still hit MAX_CRASHES. Old crashes age out of CRASH_WINDOW_MS by themselves.
         this.setStatus({ state: "ready", deviceId: event.deviceId, deviceName: this.deviceName() });
         log.info("Engine: registered as a Connect device");
         this.emit("ready", event.deviceId);
@@ -480,7 +528,7 @@ export class EngineHost extends EventEmitter<EngineHostEvents> implements Engine
    */
   private handleAuthenticationError(): void {
     const { account } = this.deps;
-    if (!account.isSignedIn() || !account.hasEngineScopes()) {
+    if (!this.sessionUsable() || !account.hasEngineScopes()) {
       void this.sync();
       return;
     }

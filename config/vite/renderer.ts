@@ -38,6 +38,16 @@ export default defineConfig({
     }
   },
   plugins: [
+    {
+      // Development only: let the engine page reach Vite's HMR WebSocket. The built page keeps the strict CSP
+      // (ENGINE_CSP in src/main/engine/session.ts), so the packaged engine cannot open local WebSockets.
+      name: "spotlight-engine-dev-csp",
+      apply: "serve",
+      transformIndexHtml(html, context) {
+        if (!context.filename.replace(/\\/g, "/").endsWith("/engine/index.html")) return html;
+        return html.replace("connect-src 'self'", "connect-src 'self' ws://localhost:* ws://127.0.0.1:*");
+      }
+    },
     vue({
       features: {
         optionsAPI: false

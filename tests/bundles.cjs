@@ -13,6 +13,10 @@ for (const name of ["windows/main", "windows/settings", "windows/authorize-compa
   new vm.Script(fs.readFileSync(path.resolve(root, path.dirname(manifest.main), preload), "utf8"));
   assert.ok(fs.existsSync(path.join(root, `.vite/renderer/${name}/index.html`)));
 }
+// The packaged engine page keeps the strict CSP: Vite's dev-only HMR WebSocket sources must not ship.
+const engineHtml = fs.readFileSync(path.join(root, ".vite/renderer/engine/index.html"), "utf8");
+assert.ok(engineHtml.includes("Content-Security-Policy"), "the built engine page has its CSP");
+assert.ok(!/ws:\/\/(localhost|127\.0\.0\.1)/.test(engineHtml), "the built engine page allows no local WebSockets");
 console.log("PASS: Forge main entry, renderer pages and every sandbox preload are emitted as expected");
 
 // Exercise maintenance callbacks in the built bundle, with no real child

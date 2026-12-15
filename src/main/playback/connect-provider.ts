@@ -3,7 +3,7 @@ import log from "electron-log";
 import { BasePlaybackProvider, type PlaybackProviderContext } from "./provider";
 import { isSpotifyUri, PlaybackState, RepeatMode } from "../../shared/playback";
 import type { BrowsePage, BrowseResult, MediaItem, PlaybackDevice, PlayerCommand, PlayerSnapshot, Queue, QueueItem, Track } from "../../shared/playback";
-import { ENGINE_DEFAULT_DEVICE_NAME, type EnginePlayerAction, type EnginePlayerState, type EngineTrack } from "../../shared/engine";
+import { ENGINE_DEFAULT_DEVICE_NAME, engineCanBecomeReady, type EnginePlayerAction, type EnginePlayerState, type EngineTrack } from "../../shared/engine";
 import type { ConnectStatus } from "../../shared/store/schema";
 import {
   browseResult,
@@ -62,6 +62,10 @@ export const ENGINE_READY_WAIT_MS = 15_000;
 export const POLL_ENGINE_MS = 5_000;
 /** ENGINE: while the engine is ready, check this often that Spotify still lists it in /me/player/devices. */
 export const ENGINE_DEVICE_CHECK_MS = 60_000;
+/** ENGINE: /me/player/devices must miss the engine this many times in a row before it is recreated (lists can be incomplete). */
+export const ENGINE_MISSES_BEFORE_RECOVER = 2;
+/** ENGINE: the engine's volume is saved (engine.volume) this long after the last change. */
+const ENGINE_VOLUME_SAVE_MS = 1_000;
 
 /** Idle backoff: 5s, 10s, 20s, then 30s. */
 export function idleDelay(idleStreak: number): number {
@@ -142,6 +146,11 @@ export default class ConnectProvider extends BasePlaybackProvider {
   /** ENGINE: when the last player_state_changed from the engine was applied (polls that started earlier are stale). */
   private engineStateAt = 0;
   private engineDeviceCheckedAt = 0;
+  /** ENGINE: consecutive device lists without the engine (engineMissId = the engine device id they were counted for). */
+  private engineMisses = 0;
+  private engineMissId: string | null = null;
+  private engineVolumeTimer: NodeJS.Timeout | null = null;
+  private pendingEngineVolume: number | null = null;
   private activatingEngine: Promise<void> | null = null;
 
   private readonly onSignedIn = () => {
@@ -208,6 +217,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
     this.context.engine?.off("ready", this.onEngineReady);
     this.context.engine?.off("notReady", this.onEngineNotReady);
     this.context.engine?.off("playerState", this.onEnginePlayerState);
+    this.flushEngineVolume();
     this.account.setIssue(undefined);
     await this.polling?.catch((): undefined => undefined);
     this.resetLocalState();
@@ -364,6 +374,9 @@ export default class ConnectProvider extends BasePlaybackProvider {
       this.volume = fields.volume;
       partial.volume = fields.volume;
     }
+    // ENGINE: remember the engine's volume (also when changed from another Spotify app) for the next player.
+    const engineId = this.context.engine?.deviceId;
+    if (engineId && fields.device?.id === engineId && typeof fields.volume === "number") this.saveEngineVolume(fields.volume);
     const muted = this.volumeBeforeMute !== null && this.volume === 0;
     if (muted !== this.muted) {
       this.muted = muted;
@@ -527,7 +540,47 @@ export default class ConnectProvider extends BasePlaybackProvider {
         return;
       }
     }
-    if (engine.deviceId === id && !devices.some(device => device.id === id)) engine.recover("not listed in /me/player/devices");
+    if (engine.deviceId !== id) return;
+    if (this.engineMissId !== id || devices.some(device => device.id === id)) {
+      this.engineMissId = id;
+      this.engineMisses = 0;
+      if (devices.some(device => device.id === id)) return;
+    }
+    // While the SDK is playing, the device is plainly connected: an incomplete list must not cut the song.
+    if (engine.playerState && !engine.playerState.paused) {
+      this.engineMisses = 0;
+      return;
+    }
+    if (++this.engineMisses < ENGINE_MISSES_BEFORE_RECOVER) return;
+    this.engineMisses = 0;
+    engine.recover("not listed in /me/player/devices");
+  }
+
+  /** ENGINE: saves the engine's volume 0-100 as engine.volume (debounced); the next SDK player starts at it. */
+  private saveEngineVolume(volume: number): void {
+    if (!Number.isFinite(volume)) return;
+    this.pendingEngineVolume = Math.max(0, Math.min(100, Math.round(volume)));
+    if (this.engineVolumeTimer) return;
+    this.engineVolumeTimer = setTimeout(() => this.flushEngineVolume(), ENGINE_VOLUME_SAVE_MS);
+  }
+
+  private flushEngineVolume(): void {
+    if (this.engineVolumeTimer) clearTimeout(this.engineVolumeTimer);
+    this.engineVolumeTimer = null;
+    const volume = this.pendingEngineVolume;
+    this.pendingEngineVolume = null;
+    if (volume === null || this.context.store.get("engine.volume") === volume) return;
+    try {
+      this.context.store.set("engine.volume", volume);
+    } catch (error) {
+      log.warn("Connect: could not save the built-in player's volume", error instanceof Error ? error.message : error);
+    }
+  }
+
+  /** ENGINE: the engine is turned on and can register without the user doing something first. */
+  private engineCanRun(): boolean {
+    const engine = this.context.engine;
+    return !!engine && engine.enabled && engineCanBecomeReady(engine.status);
   }
 
   /**
@@ -573,7 +626,8 @@ export default class ConnectProvider extends BasePlaybackProvider {
   private async startupDeviceCheck(): Promise<void> {
     const { store } = this.context;
     const autoTransfer = store.get("connect.autoTransfer") !== false;
-    const launch = store.get("connect.launchOfficialApp") === true && !this.context.engine?.enabled;
+    // The official app is the fallback whenever the engine cannot run (off, no Widevine, Free account, needs consent).
+    const launch = store.get("connect.launchOfficialApp") === true && !this.engineCanRun();
     if (!autoTransfer && !launch) return;
     try {
       const devices = (await this.account.api.getDevices()).map(mapDevice).filter((device): device is PlaybackDevice => !!device);
@@ -581,7 +635,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
       const device = pickDevice(devices, preferred);
       // With the engine on, only an explicitly preferred device is woken here; otherwise the engine is activated.
       await this.checkEngineListed(devices);
-      if (this.context.engine?.enabled && !(device && (device.active || device.id === preferred))) {
+      if (this.engineCanRun() && !(device && (device.active || device.id === preferred))) {
         await this.activateEngineIfIdle();
         return;
       }
@@ -599,7 +653,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   /**
    * ENGINE: returns a device id to play on: an existing usable device (preferred, active, then the built-in engine),
-   * the engine once it registers, or (launchApp, only without a usable engine) the official app after starting it.
+   * the engine once it registers, or (launchApp, only when the engine cannot run) the official app after starting it.
    * Concurrent callers share one attempt.
    */
   private ensureDevice(launchApp: boolean): Promise<string | null> {
@@ -621,7 +675,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
         if (engineId && this.running) return engineId;
       }
       if (existing) return existing.id;
-      if (!launchApp || engine?.enabled) return null;
+      if (!launchApp || this.engineCanRun()) return null;
 
       log.info("Connect: no Spotify device available, launching the official app");
       this.account.setIssue("launchingApp", "Starting the Spotify app...");
@@ -806,7 +860,7 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   /**
    * Runs a player call. If Spotify reports no active device, picks one (the built-in engine by default; the
-   * official app is launched only when the engine is off) when connect.autoTransfer allows it, and retries. canTarget = the call accepts a device_id
+   * official app is launched only when the engine cannot run) when connect.autoTransfer allows it, and retries. canTarget = the call accepts a device_id
    * (play endpoints), otherwise playback is transferred first.
    */
   private async withDevice(run: (deviceId?: string) => Promise<void>, canTarget = false): Promise<void> {
@@ -837,7 +891,10 @@ export default class ConnectProvider extends BasePlaybackProvider {
 
   /** Volume 0-100: through the SDK while the engine is active (it reports the change to Spotify), else the Web API. */
   private async sendVolume(volume: number): Promise<void> {
-    if (await this.engineControl("setVolume", volume / 100)) return;
+    if (await this.engineControl("setVolume", volume / 100)) {
+      this.saveEngineVolume(volume);
+      return;
+    }
     await this.withDevice(() => this.account.api.setVolume(volume));
   }
 

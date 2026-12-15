@@ -108,13 +108,16 @@ export class EngineController {
       if (!this.deviceId) void this.reconnect(false);
     });
     bridge.emit({ type: "loaded" });
+    await this.loadSdk();
+  }
+
+  private async refreshConfig(): Promise<void> {
     try {
-      const config = await bridge.getConfig();
+      const config = await this.env.bridge.getConfig();
       if (config) this.config = config;
     } catch {
-      // Defaults are fine.
+      // Keep the current (or default) config.
     }
-    await this.loadSdk();
   }
 
   // ---------------------------------------------------------------- SDK and player
@@ -135,6 +138,9 @@ export class EngineController {
     if (!this.sdk) return this.loadSdk();
     this.dropPlayer();
     const generation = ++this.generation;
+    // Main keeps the last volume (engine.volume): a recreated player starts where the previous one was.
+    await this.refreshConfig();
+    if (generation !== this.generation || !this.sdk) return;
     const player = new this.sdk.Player({
       name: this.config.deviceName,
       volume: this.config.volume,
@@ -202,7 +208,8 @@ export class EngineController {
     } catch {
       connected = false;
     } finally {
-      this.connecting = false;
+      // A newer player (dropPlayer) owns the flag now: leave it alone.
+      if (generation === this.generation) this.connecting = false;
     }
     if (generation !== this.generation) return;
     // connect() resolves true once the SDK accepted the connection request; "ready" follows. A false result after
@@ -220,6 +227,8 @@ export class EngineController {
     const player = this.player;
     this.player = null;
     this.deviceId = null;
+    // A connect() of the old player may still be pending (e.g. offline); it must not block the next player's.
+    this.connecting = false;
     this.clearNotReady();
     if (!player) return;
     for (const event of ["ready", "not_ready", "player_state_changed", "autoplay_failed", ...Object.keys(SDK_ERRORS)]) {
@@ -345,9 +354,12 @@ export class EngineController {
         case "previousTrack":
           await player.previousTrack();
           break;
-        case "setVolume":
-          await player.setVolume(Math.max(0, Math.min(1, value ?? 1)));
+        case "setVolume": {
+          const volume = Math.max(0, Math.min(1, value ?? 1));
+          await player.setVolume(volume);
+          this.config = { ...this.config, volume };
           break;
+        }
       }
       return true;
     } catch {
