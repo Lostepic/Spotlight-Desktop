@@ -1,0 +1,115 @@
+{
+  "name": "youtube-music-desktop-app",
+  "productName": "YTM Desktop",
+  "version": "3.5.7",
+  "description": "An independent, open-source desktop client for YouTube Music",
+  "main": ".vite/main/index.cjs",
+  "private": true,
+  "workspaces": [
+    "config/glob-compat",
+    "config/installer-temp"
+  ],
+  "scripts": {
+    "start": "electron-forge start",
+    "package": "electron-forge package",
+    "make": "electron-forge make",
+    "lint": "eslint --ext .ts,.tsx,.vue .",
+    "lint:fix": "eslint --ext .ts,.tsx,.vue . --fix",
+    "typecheck": "vue-tsc --noEmit",
+    "test:unit": "node tests/maintenance.cjs && node tests/discord.cjs && node tests/dependencies.cjs && node tests/exports.cjs",
+    "test:built": "node tests/bundles.cjs && node tests/player-controls.cjs --built && node tests/settings-built.cjs && node tests/equalizer.cjs && node tests/small-display.cjs",
+    "test:windows-startup": "node tests/windows-packaged-startup.cjs",
+    "test:windows-installer": "pwsh -NoProfile -File tests/windows-installer.ps1",
+    "test:ui": "node tests/playback-coachmark.cjs && node tests/player-controls.cjs && node tests/equalizer.cjs",
+    "prettier": "prettier --check \"src/**/*.{ts,tsx,vue,js,css}\" \"config/**/*.ts\" \"*.{ts,json}\"",
+    "prettier:fix": "prettier --write \"src/**/*.{ts,tsx,vue,js,css}\" \"config/**/*.ts\" \"*.{ts,json}\"",
+    "check": "yarn typecheck && yarn lint && yarn prettier",
+    "release:check": "yarn check && yarn test:unit && yarn package && yarn test:built",
+    "postinstall": "husky"
+  },
+  "keywords": [
+    "youtube-music",
+    "desktop",
+    "electron",
+    "music",
+    "stream-deck"
+  ],
+  "author": {
+    "name": "AaranCloud",
+    "email": "10285730+Lostepic@users.noreply.github.com"
+  },
+  "repository": "github:Lostepic/ytmdesktop",
+  "bugs": "https://github.com/Lostepic/ytmdesktop/issues",
+  "homepage": "https://github.com/Lostepic/ytmdesktop#readme",
+  "license": "GPL-3.0-only",
+  "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "@electron-forge/maker-deb": "^8.0.1",
+    "@electron-forge/maker-rpm": "^8.0.1",
+    "@electron-forge/maker-squirrel": "^8.0.1",
+    "@electron-forge/maker-zip": "^8.0.1",
+    "@electron-forge/plugin-fuses": "^8.0.1",
+    "@electron-forge/plugin-vite": "^8.0.1",
+    "@electron-forge/shared-types": "^8.0.1",
+    "@electron/fuses": "^2.1.3",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.4",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "electron": "45.7.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.15.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-import-resolver-typescript": "^4.4.5",
+    "eslint-plugin-import-x": "^4.19.1",
+    "eslint-plugin-vue": "^10.12.1",
+    "globals": "^17.14.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.2",
+    "prettier": "3.10.2",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.3.8",
+    "vue-eslint-parser": "^10.4.2",
+    "vue-tsc": "^3.3.14"
+  },
+  "dependencies": {
+    "@fastify/cors": "^11.4.3",
+    "@fastify/error": "^4.3.0",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/type-provider-typebox": "^6.3.0",
+    "ajv-formats": "^3.0.1",
+    "conf": "^16.0.0",
+    "electron-log": "5.4.4",
+    "fastify": "5.12.9",
+    "material-symbols": "^0.50.0",
+    "socket.io": "^4.8.4",
+    "typebox": "^1.4.9",
+    "vue": "^3.5.46"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,vue}": [
+      "prettier --write",
+      "eslint --cache --fix"
+    ]
+  },
+  "packageManager": "yarn@4.19.0",
+  "engines": {
+    "node": ">=24.22.0"
+  },
+  "resolutions": {
+    "electron-winstaller@npm:5.4.4/temp": "workspace:config/installer-temp",
+    "glob@npm:^7.1.4": "workspace:config/glob-compat",
+    "glob@npm:^7.1.6": "workspace:config/glob-compat",
+    "cross-spawn": "^7.1.0",
+    "tar": "^8.1.7",
+    "tmp": "^0.2.7"
+  },
+  "dependenciesMeta": {
+    "electron-winstaller": {
+      "built": true
+    },
+    "esbuild": {
+      "built": true
+    }
+  }
+}

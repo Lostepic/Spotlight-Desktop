@@ -1,0 +1,181 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and publish
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+concurrency: release-${{ inputs.tag || github.ref_name }}
+
+# Build jobs install and run third-party dependencies, so they only get read access.
+# The single job that creates the release is the only one allowed to write.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build release (${{ matrix.artifact }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+            artifact: linux-x64
+          - os: windows-latest
+            arch: x64
+            artifact: windows-x64
+          - os: macos-latest
+            arch: x64
+            artifact: macos-x64
+          - os: macos-latest
+            arch: arm64
+            artifact: macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      # Windows code signing is optional: add a base64-encoded .pfx as the WINDOWS_CERTIFICATE
+      # secret and its password as WINDOWS_CERTIFICATE_PASSWORD to sign the Windows build.
+      HAS_WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      HAS_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+    steps:
+      - name: Require a stable version tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Expected vMAJOR.MINOR.PATCH"; exit 1; }
+      - name: Check Windows signing configuration
+        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERTIFICATE != env.HAS_WINDOWS_CERTIFICATE_PASSWORD
+        shell: pwsh
+        run: throw 'Set both WINDOWS_CERTIFICATE and WINDOWS_CERTIFICATE_PASSWORD or neither.'
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: corepack enable
+      - name: Verify release tag matches the app version
+        run: node -e "if (process.env.RELEASE_TAG !== 'v' + require('./package.json').version) throw new Error('Release tag must match package.json version')"
+      - run: yarn install --immutable
+      - name: Check release code and run unit tests
+        if: runner.os == 'Linux'
+        run: |
+          yarn check
+          yarn test:unit
+      - name: Prepare Windows code signing certificate
+        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERTIFICATE == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          $certificate = Join-Path $env:RUNNER_TEMP "ytmd-signing.pfx"
+          [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          "WINDOWS_CERTIFICATE_FILE=$certificate" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build Windows and Linux package
+        if: runner.os != 'macOS'
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ runner.os == 'Windows' && secrets.WINDOWS_CERTIFICATE_PASSWORD || '' }}
+        run: yarn make --arch ${{ matrix.arch }}
+      - name: Remove Windows code signing certificate
+        if: always() && runner.os == 'Windows' && env.WINDOWS_CERTIFICATE_FILE != ''
+        shell: pwsh
+        run: Remove-Item -Force -ErrorAction SilentlyContinue $env:WINDOWS_CERTIFICATE_FILE
+      - name: Check Windows installer contents and signing status
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows-installer.ps1 -RequireSigning:($env:HAS_WINDOWS_CERTIFICATE -eq 'true')
+      - name: Verify packaged Windows startup before publishing
+        if: runner.os == 'Windows'
+        run: yarn test:windows-startup
+      - name: Build, verify, and archive macOS application
+        if: runner.os == 'macOS'
+        run: bash config/package-macos.sh "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.artifact }}
+          path: out/make/**/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: artifacts
+          merge-multiple: false
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          node <<'NODE'
+          const fs = require('node:fs');
+          const version = process.env.RELEASE_TAG.replace(/^v/, '');
+          const section = fs.readFileSync('docs/CHANGELOG.md', 'utf8').split(/^## /m).find(part => part.startsWith(version + ' — '));
+          if (!section) throw new Error('Missing changelog entry for ' + version);
+          fs.writeFileSync('release-notes.md', '## ' + section.trim() + '\n');
+          NODE
+          repo=(--repo "$GITHUB_REPOSITORY")
+          version="${RELEASE_TAG#v}"
+          package="youtube_music_desktop_app-${version}-full.nupkg"
+          names=(RELEASES "$package" "YTM.Desktop-$version.Setup.exe"
+            "YTM.Desktop-darwin-arm64-$version.zip" "YTM.Desktop-darwin-x64-$version.zip"
+            "youtube-music-desktop-app_${version}_amd64.deb" "youtube-music-desktop-app-${version}-1.x86_64.rpm")
+
+          # Keep artifacts separate until we can reject collisions, including GitHub's space-to-dot normalization.
+          mapfile -d '' files < <(find artifacts ! -type d -print0)
+          [[ ${#files[@]} == ${#names[@]} ]] || { echo "::error::Expected exactly seven release files"; exit 1; }
+          mkdir uploads
+          for file in "${files[@]}"; do
+            name="${file##*/}"
+            [[ -f "$file" && ! -L "$file" && -s "$file" ]] || { echo "::error::Invalid release file"; exit 1; }
+            ln -- "$file" "uploads/${name// /.}"
+          done
+          cd uploads
+          # Hashing the explicit list fails if any expected filename is missing.
+          sha256sum "${names[@]}" > SHA256SUMS
+          digest=$(sha1sum "$package" | cut -d' ' -f1)
+          bytes=$(stat -c%s "$package")
+          mapfile -t feed < <(sed '1s/^\xEF\xBB\xBF//;s/\r$//' RELEASES)
+          [[ ${#feed[@]} == 1 && "${feed[0]}" == "${digest^^} $package $bytes" ]] || { echo "::error::Invalid Windows update feed"; exit 1; }
+
+          if draft=$(gh release view "$RELEASE_TAG" "${repo[@]}" --json isDraft --jq .isDraft); then
+            gh release edit "$RELEASE_TAG" "${repo[@]}" --notes-file ../release-notes.md
+            # A rebuild must never mix new bytes with an already published feed, package or manifest.
+            if [[ "$draft" == false ]]; then
+              echo "Published release: updated notes only."
+              exit 0
+            fi
+            [[ "$draft" == true ]] || exit 1
+          else
+            gh release create "$RELEASE_TAG" "${repo[@]}" --draft --verify-tag --notes-file ../release-notes.md --title "YTM Desktop $RELEASE_TAG"
+          fi
+
+          gh release upload "$RELEASE_TAG" "${repo[@]}" "${names[@]}" SHA256SUMS --clobber
+          # Compare the entire draft, including the manifest itself, before exposing it to the updater.
+          { cat SHA256SUMS; sha256sum SHA256SUMS; } | sort -k2 | awk '{print "sha256:" $1 "\t" $2}' > expected
+          gh release view "$RELEASE_TAG" "${repo[@]}" --json assets --jq '
+            .assets | sort_by(.name)[] | [.digest, .name] | @tsv' > uploaded
+          diff -u expected uploaded
+          gh release edit "$RELEASE_TAG" "${repo[@]}" --draft=false
