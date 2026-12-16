@@ -79,7 +79,7 @@
   },
   "dependencies": {
     "@fastify/cors": "^11.4.3",
-    "@fastify/error": "^4.3.0",
+    "@fastify/error": "^5.0.0",
     "@fastify/rate-limit": "^11.3.0",
     "@fastify/type-provider-typebox": "^6.3.0",
     "ajv-formats": "^3.0.1",
