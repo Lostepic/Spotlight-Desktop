@@ -20,7 +20,7 @@ Spotlight plays music through the Widevine DRM module, which only works in an El
 3. Tag and push: `git tag v0.5.0 && git push origin v0.5.0`.
 4. Watch the **Release** workflow. When all three builds pass, open the draft release under **Releases**, test the installer on a clean PC, edit the notes, and publish.
 
-To test the pipeline without credentials, run the workflow by hand (**Actions > Release > Run workflow**) with *Build without Widevine signing* ticked. Those builds are for checking that packaging works, not for use.
+Without the secrets, a tag push skips the builds with a note instead of failing. To test the pipeline without credentials, run the workflow by hand (**Actions > Release > Run workflow**) with *Build without Widevine signing* ticked. Those builds are for checking that packaging works, not for use.
 
 ## Known limits
 

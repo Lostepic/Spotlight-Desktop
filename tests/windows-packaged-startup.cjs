@@ -18,11 +18,11 @@ delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_ENV;
 const child = spawn(executable, [`--user-data-dir=${profile}`, "--enable-logging=stderr"], { cwd: path.dirname(executable), env, windowsHide: true });
 let desktopReady = false;
-let musicReady = false;
+let widevineReady = false;
 let settleTimer;
 let finished = false;
 const diagnostic = [];
-const deadline = setTimeout(() => finish(false, "Timed out waiting for both renderers to load"), 60_000);
+const deadline = setTimeout(() => finish(false, "Timed out waiting for the desktop interface and Widevine to be ready"), 60_000);
 
 function finish(ok, message) {
   if (finished) return;
@@ -57,14 +57,15 @@ function observe(stream) {
         if (diagnostic.length === 30) diagnostic.shift();
         diagnostic.push(line);
       }
-      if (/Desktop interface failed|Player renderer stopped|Render frame was disposed/.test(line)) {
+      if (/Desktop interface failed|Engine renderer (crashed|gone|stopped)|Render frame was disposed/.test(line)) {
         finish(false, "The packaged app lost a renderer before startup completed");
       }
       if (line.includes("Desktop interface ready")) desktopReady = true;
-      if (line.includes("Player renderer loaded")) musicReady = true;
+      // A clean profile is signed out, so the built-in player (engine) stays off; Widevine readiness is what it needs.
+      if (line.includes("Widevine: ready")) widevineReady = true;
     }
-    if (!finished && desktopReady && musicReady && !settleTimer) {
-      settleTimer = setTimeout(() => finish(true, "Packaged desktop interface and player renderer started with a clean test profile"), 2000);
+    if (!finished && desktopReady && widevineReady && !settleTimer) {
+      settleTimer = setTimeout(() => finish(true, "Packaged desktop interface started and Widevine was ready with a clean test profile"), 2000);
     }
   });
 }

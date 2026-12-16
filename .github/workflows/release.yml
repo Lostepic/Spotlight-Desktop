@@ -26,8 +26,33 @@ env:
   EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
 
 jobs:
+  preflight:
+    name: Check signing credentials
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          HAVE_EVS: ${{ secrets.EVS_ACCOUNT_NAME != '' && secrets.EVS_PASSWD != '' }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+        run: |
+          if [ "$HAVE_EVS" = "true" ] || [ "$ALLOW_UNSIGNED" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Release builds skipped"
+              echo "The EVS_ACCOUNT_NAME and EVS_PASSWD repository secrets are not set, and an unsigned build cannot play music."
+              echo "Add them (see docs/RELEASING.md), then run this workflow again from the Actions tab."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   build:
     name: Build (${{ matrix.name }})
+    needs: preflight
+    if: needs.preflight.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -107,6 +132,10 @@ jobs:
         run: |
           ls -R dist
           mapfile -d '' files < <(find dist -type f -print0)
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Spotlight Desktop ${TAG#v}" \
-            --notes "Draft: review the notes (docs/CHANGELOG.md), test the installers, then publish. Requires Spotify Premium and your own Spotify developer Client ID. Windows SmartScreen and macOS Gatekeeper may warn because the installers are not code-signed." \
-            "${files[@]}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Spotlight Desktop ${TAG#v}" \
+              --notes "Draft: review the notes (docs/CHANGELOG.md), test the installers, then publish. Requires Spotify Premium and your own Spotify developer Client ID. Windows SmartScreen and macOS Gatekeeper may warn because the installers are not code-signed." \
+              "${files[@]}"
+          fi
