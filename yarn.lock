@@ -1072,7 +1072,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:*, @types/node@npm:>=10.0.0":
+"@types/node@npm:*, @types/node@npm:>=10.0.0, @types/node@npm:^26.6.12":
   version: 26.6.12
   resolution: "@types/node@npm:26.6.12"
   dependencies:
@@ -1081,7 +1081,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@types/node@npm:^24.19.4, @types/node@npm:^24.9.0":
+"@types/node@npm:^24.9.0":
   version: 24.19.5
   resolution: "@types/node@npm:24.19.5"
   dependencies:
@@ -4228,7 +4228,7 @@ __metadata:
     "@fastify/error": "npm:^4.3.0"
     "@fastify/rate-limit": "npm:^11.3.0"
     "@fastify/type-provider-typebox": "npm:^6.3.0"
-    "@types/node": "npm:^24.19.4"
+    "@types/node": "npm:^26.6.12"
     "@vitejs/plugin-vue": "npm:^6.0.11"
     ajv-formats: "npm:^3.0.1"
     conf: "npm:^16.0.0"
