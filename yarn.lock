@@ -3395,10 +3395,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"material-symbols@npm:^0.50.0":
-  version: 0.50.0
-  resolution: "material-symbols@npm:0.50.0"
-  checksum: 10c0/69416f741955dea7d814f394f1e5fa87ab8998b97adaa83ee5107f0dd98c178365cd3836d59f1447caf4e6b53e5892e14a3e45fbb8ae175210f71b5fa8c0eba3
+"material-symbols@npm:^0.51.0":
+  version: 0.51.0
+  resolution: "material-symbols@npm:0.51.0"
+  checksum: 10c0/dd88d4625ec431a24c0ab7d311a66a6e602911c263c8033f25dd7eaf6a2b4ab91e96ea34143161eae45ffb73f6d14ea61a88a262e39c470899931a207bb78a75
   languageName: node
   linkType: hard
 
@@ -4263,7 +4263,7 @@ __metadata:
     globals: "npm:^17.14.0"
     husky: "npm:^9.1.7"
     lint-staged: "npm:^17.6.2"
-    material-symbols: "npm:^0.50.0"
+    material-symbols: "npm:^0.51.0"
     prettier: "npm:3.10.2"
     socket.io: "npm:^4.8.4"
     typebox: "npm:^1.4.9"
