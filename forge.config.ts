@@ -41,7 +41,7 @@ function evsSign(outputPath: string): void {
 // electron-winstaller forwards additionalFiles to the NuGet template as metadata.
 const windowsInstaller = {
   // Squirrel needs a URL for the package icon. Replace once a release host serves the icon.
-  iconUrl: "https://git.aaran.cloud/aaran/Spotlight-Desktop/raw/branch/main/src/assets/icons/spotlight.ico",
+  iconUrl: "https://raw.githubusercontent.com/Lostepic/Spotlight-Desktop/main/src/assets/icons/spotlight.ico",
   additionalFiles: ["LICENSES.chromium.html", "version"].map(src => ({ src, target: `lib\\net45\\${src}` })),
   ...windowsCertificate
 };

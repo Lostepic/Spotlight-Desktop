@@ -1,0 +1,112 @@
+name: Release
+
+# Builds installers for Windows, macOS and Linux when a version tag is pushed (git tag v0.5.0 && git push origin v0.5.0),
+# then collects them in a DRAFT GitHub release for you to review and publish. See docs/RELEASING.md.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      allow_unsigned:
+        description: "Build without Widevine (VMP) signing. Playback stops after about 10 seconds. For testing the pipeline only."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # castlabs EVS signs the Electron binary for Widevine (https://github.com/castlabs/electron-releases/wiki/EVS).
+  # Add your castlabs account name and password as repository secrets (see docs/RELEASING.md).
+  EVS_ACCOUNT_NAME: ${{ secrets.EVS_ACCOUNT_NAME }}
+  EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, archs: "x64", artifact: windows }
+          - { name: macOS (arm64 + x64), os: macos-latest, archs: "arm64 x64", artifact: macos }
+          - { name: Linux x64, os: ubuntu-latest, archs: "x64", artifact: linux }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: corepack enable
+      - name: Linux packaging tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y rpm fakeroot dpkg
+      - run: yarn install --immutable
+      - name: Check Widevine signing credentials
+        shell: bash
+        env:
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+        run: |
+          if [ -z "$EVS_ACCOUNT_NAME" ] || [ -z "$EVS_PASSWD" ]; then
+            if [ "$ALLOW_UNSIGNED" = "true" ]; then
+              echo "::warning::No EVS credentials: this build will NOT play music past about 10 seconds."
+              echo "SPOTLIGHT_EVS_SIGN=0" >> "$GITHUB_ENV"
+            else
+              echo "::error::Add the EVS_ACCOUNT_NAME and EVS_PASSWD repository secrets (docs/RELEASING.md). An unsigned build cannot play music."
+              exit 1
+            fi
+          else
+            python -m pip install --upgrade castlabs-evs
+            echo "SPOTLIGHT_EVS_SIGN=1" >> "$GITHUB_ENV"
+          fi
+      - name: Make installers
+        shell: bash
+        run: |
+          for arch in ${{ matrix.archs }}; do
+            yarn make --arch="$arch"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spotlight-${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            out/make/**/*.exe
+            out/make/**/*.nupkg
+            out/make/**/RELEASES
+            out/make/**/*.zip
+            out/make/**/*.deb
+            out/make/**/*.rpm
+
+  draft-release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -R dist
+          mapfile -d '' files < <(find dist -type f -print0)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Spotlight Desktop ${TAG#v}" \
+            --notes "Draft: review the notes (docs/CHANGELOG.md), test the installers, then publish. Requires Spotify Premium and your own Spotify developer Client ID. Windows SmartScreen and macOS Gatekeeper may warn because the installers are not code-signed." \
+            "${files[@]}"

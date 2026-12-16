@@ -11,6 +11,6 @@ export default defineConfig({
     SPOTLIGHT_DISABLE_UPDATES: process.env.NODE_ENV === "development",
     // Squirrel.Windows release feed. Empty disables the updater until a release host exists.
     SPOTLIGHT_UPDATE_FEED_URL: JSON.stringify(process.env.SPOTLIGHT_UPDATE_FEED_URL ?? ""),
-    SPOTLIGHT_REPOSITORY_URL: JSON.stringify("https://git.aaran.cloud/aaran/Spotlight-Desktop")
+    SPOTLIGHT_REPOSITORY_URL: JSON.stringify("https://github.com/Lostepic/Spotlight-Desktop")
   }
 });
