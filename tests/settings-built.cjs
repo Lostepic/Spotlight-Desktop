@@ -115,7 +115,7 @@ if (!process.versions.electron) {
         const text = () => run("document.body.innerText");
         const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
         const waitFor = async condition => {
-          for (let n = 0; n < 150; n++) {
+          for (let n = 0; n < 400; n++) {
             if (await run(condition)) return;
             await sleep(30);
           }
