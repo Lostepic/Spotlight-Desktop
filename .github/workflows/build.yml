@@ -1,6 +1,6 @@
 name: Build
 
-# Quality checks only. Publishing is not configured until a release host exists.
+# Quality checks only. Installers are built and published by release.yml when a version tag is pushed.
 on:
   push:
     branches: [main]

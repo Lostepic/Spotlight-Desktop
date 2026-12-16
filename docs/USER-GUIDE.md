@@ -91,7 +91,7 @@ Paired companions are listed in the same section; the remove button next to one 
 
 Spotlight has its own Stream Deck plugin (Stream Deck 7.1 or later), with Play/Pause showing the album art, Next, Previous, Like, Shuffle, Repeat, Volume, Mute, Now Playing and a Stream Deck + dial.
 
-1. Install it: double-click `cloud.aaran.spotlight.streamDeckPlugin`. There is no published build yet; build it from the source with Node.js 24 (`cd streamdeck-plugin`, `npm install`, `npm run pack`) and the file appears in `streamdeck-plugin/dist`.
+1. Install it: download the `.streamDeckPlugin` file from the [latest release](https://github.com/Lostepic/Spotlight-Desktop/releases/latest) and double-click it. To build it yourself instead, use Node.js 24 (`cd streamdeck-plugin`, `npm install`, `npm run pack`); the file appears in `streamdeck-plugin/dist`.
 2. In Spotlight, turn on **Companion and plugin server** and **Pair a Stream Deck or companion** (steps 1 and 2 above).
 3. Drag any Spotlight action onto a key and press **Pair** in its settings panel. Approve the request in Spotlight after checking the four-digit code. You pair once for all keys.
 
