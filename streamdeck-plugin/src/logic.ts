@@ -112,6 +112,45 @@ export function truncate(text: string, maxChars: number): string {
   return chars.slice(0, Math.max(1, maxChars - 1)).join("") + "…";
 }
 
+/**
+ * Rough rendered width in pixels of text at a font size, for Segoe UI / Helvetica style fonts.
+ * SVG has no text measuring, so layout code (marquee, truncation) uses this estimate.
+ */
+export function estimateTextWidth(text: string, size: number, weight = 600): number {
+  let units = 0;
+  for (const char of Array.from(text)) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code >= 0x2e80) units += 1;
+    else if ("iIjl.,:;'!|".includes(char)) units += 0.28;
+    else if ("ft()[]/\\ \"`-".includes(char)) units += 0.36;
+    else if ("mwMW@%".includes(char)) units += 0.88;
+    else if (char >= "A" && char <= "Z") units += 0.65;
+    else if (char >= "0" && char <= "9") units += 0.57;
+    else units += 0.53;
+  }
+  return units * size * (weight >= 700 ? 1.05 : 1);
+}
+
+/** Cuts text with an ellipsis so that its estimated width fits maxWidth pixels. */
+export function fitText(text: string, size: number, weight: number, maxWidth: number): string {
+  if (estimateTextWidth(text, size, weight) <= maxWidth) return text;
+  const chars = Array.from(text);
+  while (chars.length > 1 && estimateTextWidth(chars.join("") + "\u2026", size, weight) > maxWidth) chars.pop();
+  return chars.join("").trimEnd() + "\u2026";
+}
+
+/**
+ * Pixel offset of a scrolling line. Text that fits does not scroll (offset 0, period 0). Longer text
+ * waits `hold` ticks, then moves `step` px per tick until a copy `gap` px behind has taken its place.
+ */
+export function scrollOffset(textWidth: number, maxWidth: number, tick: number, step = 8, hold = 4, gap = 36): { offset: number; period: number } {
+  if (textWidth <= maxWidth) return { offset: 0, period: 0 };
+  const period = textWidth + gap;
+  const moving = Math.ceil(period / step);
+  const phase = ((tick % (hold + moving)) + hold + moving) % (hold + moving);
+  return { offset: Math.min(period, Math.max(0, phase - hold) * step), period };
+}
+
 export function artistLine(track: Track | null | undefined): string {
   if (!track) return "";
   return (track.artists ?? []).filter(Boolean).join(", ");

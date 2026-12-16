@@ -1,6 +1,6 @@
 {
   "name": "spotlight-streamdeck-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Elgato Stream Deck plugin for Spotlight Desktop (uses the local companion API).",
   "license": "MIT",
@@ -13,7 +13,8 @@
     "validate": "streamdeck validate cloud.aaran.spotlight.sdPlugin",
     "pack": "npm run build && streamdeck pack cloud.aaran.spotlight.sdPlugin --output dist --force",
     "link": "streamdeck link cloud.aaran.spotlight.sdPlugin",
-    "images": "tsc -p test/tsconfig.json && node scripts/generate-images.mjs"
+    "images": "tsc -p test/tsconfig.json && node scripts/generate-images.mjs",
+    "preview": "tsc -p test/tsconfig.json && node scripts/preview.mjs"
   },
   "engines": {
     "node": ">=24"

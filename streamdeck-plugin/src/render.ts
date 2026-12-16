@@ -233,7 +233,8 @@ export function renderPlayPause(view: KeyView): string {
   return frame(
     artBackground(view) +
       `<rect y="40" width="${SIZE}" height="104" fill="url(#scrim)"/>` +
-      `<circle cx="72" cy="72" r="41" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="5"/>` +
+      `<circle cx="72" cy="72" r="41" fill="none" stroke="#05050a" stroke-opacity=".55" stroke-width="9"/>` +
+      `<circle cx="72" cy="72" r="41" fill="none" stroke="#fff" stroke-opacity=".3" stroke-width="5"/>` +
       (ring ? `<path d="${ring}" fill="none" stroke="url(#g)" stroke-width="5" stroke-linecap="round"/>` : "") +
       `<circle cx="72" cy="72" r="34" fill="${COLORS.tileBottom}" fill-opacity=".78"/>` +
       `<circle cx="72" cy="72" r="34" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="1.5"/>` +
@@ -347,14 +348,14 @@ export function renderMute(view: KeyView): string {
 const NOW_PLAYING_TEXT_WIDTH = 124;
 
 export function renderNowPlaying(view: KeyView): string {
-  if (view.status !== "connected") return offline(logo(0.1, 1, 0).replace(/<g /, '<g '), view.status).replace(/<g opacity="0.3"><g /, '<g opacity="0.3"><g ');
+  if (view.status !== "connected") return offline(logo(0.1, 1), view.status);
   const track = view.snapshot?.track;
   if (!track) return frame(logo(0.1, 0.4, -8) + text("Nothing playing", 128, 18, { fill: COLORS.caption }), { pressed: view.pressed });
   const tick = view.tick ?? 0;
   const paused = !isPlaying(view.snapshot);
   const fraction = progressFraction(view);
   const pausedBadge = paused
-    ? `<circle cx="120" cy="24" r="16" fill="${COLORS.tileBottom}" fill-opacity=".75"/>${placed(GLYPHS.pause(COLORS.foreground), { scale: 0.26 }).replace("translate(72 72)", "translate(120 24)")}`
+    ? `<circle cx="120" cy="24" r="16" fill="${COLORS.tileBottom}" fill-opacity=".75"/>${placed(GLYPHS.pause(COLORS.foreground), { scale: 0.26, dx: 48, dy: -48 })}`
     : "";
   return frame(
     artBackground(view) +
@@ -463,7 +464,7 @@ const stripArtTile = memo((key: string): string => {
     ? `<rect width="60" height="60" fill="#05050a" fill-opacity=".45"/><circle cx="30" cy="30" r="15" fill="${COLORS.tileBottom}" fill-opacity=".8"/><rect x="24" y="22" width="4.5" height="16" rx="1.6" fill="#fff"/><rect x="31.5" y="22" width="4.5" height="16" rx="1.6" fill="#fff"/>`
     : "";
   return svgToDataUrl(
-    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="60" height="60" viewBox="0 0 60 60">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="54" height="54" viewBox="0 0 60 60">` +
       `<defs>${GRADIENT_DEFS.replace(/x1="22" y1="22" x2="122" y2="122"/, 'x1="0" y1="0" x2="60" y2="60"')}<clipPath id="r"><rect width="60" height="60" rx="10"/></clipPath></defs>` +
       `<g clip-path="url(#r)">${content}${badge}</g><rect x=".5" y=".5" width="59" height="59" rx="9.5" fill="none" stroke="#fff" stroke-opacity=".16"/></svg>`
   );
@@ -516,7 +517,7 @@ export function dialFeedback(view: KeyView, overlay: DialOverlay = null): DialFr
       values: {
         bg: stripBackground(""),
         art: stripArtTile("0"),
-        track: "Nothing playing",
+        track: "Not playing",
         artist: "",
         time: "",
         progress: { value: 0, bar_fill_c: IDLE_BAR }
@@ -564,8 +565,8 @@ export function actionListIcon(kind: KeyKind | "dial" | "category"): string {
     nowPlaying: s,
     category: s,
     dial:
-      `<circle cx="72" cy="72" r="42" fill="none" stroke="${white}" stroke-width="10"/><path d="M72 72 L72 42" stroke="${white}" stroke-width="10" stroke-linecap="round"/>` +
-      `<g fill="none" stroke="${white}" stroke-width="8" stroke-linecap="round"><path d="M22 52 Q16 72 22 92"/><path d="M122 52 Q128 72 122 92"/></g>`
+      `<circle cx="72" cy="72" r="24" fill="none" stroke="${white}" stroke-width="10"/><circle cx="72" cy="72" r="6" fill="${white}"/>` +
+      `<path d="M36.1 107.9 A51 51 0 1 1 107.9 107.9" fill="none" stroke="${white}" stroke-width="9" stroke-linecap="round"/>`
   };
   return `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="22 22 100 100">${bodies[kind]}</svg>`;
 }

@@ -10,15 +10,15 @@ Spotlight has its own Elgato Stream Deck plugin in `streamdeck-plugin/`, so you 
 
 | Action | Key shows | Press |
 | --- | --- | --- |
-| Play / Pause | Album art with a play or pause overlay | Play or pause |
-| Next / Previous | Skip glyph | Next or previous track |
-| Like | Filled heart when the track is in Liked Songs, outline when not, dim when unknown | Save or remove |
-| Shuffle | Highlighted when on | Toggle shuffle |
-| Repeat | Off (grey), all (highlighted), one track (highlighted with a "1") | Cycle off > all > one |
-| Volume Up / Volume Down | Speaker with the current volume, or "Muted" | Change volume. The step is set per key (1-25); empty uses the Volume step from Spotlight's Shortcuts settings |
-| Mute | Speaker, crossed out while muted | Mute or unmute |
-| Now Playing | Album art, scrolling title and the artist | Play or pause |
-| Now Playing Dial (Stream Deck +) | Touch strip: art, title, artist, time and a progress bar | See below |
+| Play / Pause | Album art with a round play or pause badge, circled by a thin gradient progress ring that moves in 1% steps | Play or pause |
+| Next / Previous | Bold skip glyph on a soft disc; flashes the accent gradient while pressed | Next or previous track |
+| Like | Gradient-filled heart when the track is in Liked Songs, white outline when not, dim when unknown | Save or remove |
+| Shuffle | Glyph in a gradient disc with "Shuffle on" when on, muted glyph with "Shuffle off" when off | Toggle shuffle |
+| Repeat | Off (muted, "Repeat off"), all (gradient disc, "Repeat all"), one track (gradient disc with a "1", "Repeat one") | Cycle off > all > one |
+| Volume Up / Volume Down | Speaker with + or -, the volume as a large number and a 10-segment level bar (or "Muted") | Change volume. The step is set per key (1-25); empty uses the Volume step from Spotlight's Shortcuts settings |
+| Mute | Speaker with sound waves ("Sound on"), or a gradient speaker with a slash ("Muted") | Mute or unmute |
+| Now Playing | Album art with a dark gradient, a 21 px title that scrolls when it is too long, the artist and a thin progress bar; a pause badge while paused | Play or pause |
+| Now Playing Dial (Stream Deck +) | Touch strip: blurred, darkened art background, rounded cover, title, artist, elapsed / total and a gradient progress bar. Turning the dial switches the strip to a volume view (speaker, big percentage, level bar) for 1.5 s | See below |
 
 Dial:
 
@@ -27,7 +27,7 @@ Dial:
 - Press, or tap the strip: play or pause.
 - Long-touch the strip: next track.
 
-While Spotlight is not connected, every key shows its glyph dimmed with a caption: "Not paired", "Connecting", "Offline", "Pairing" or "Pair again". Pressing a key then shows the Stream Deck alert and retries the connection straight away.
+While Spotlight is not connected, every key shows its glyph dimmed with a short caption and a status dot: "Not paired", "Connecting", "Offline", "Pairing" or "Pair again". Pressing a key then shows the Stream Deck alert and retries the connection straight away.
 
 ## Setup
 
@@ -42,9 +42,10 @@ The property inspector shows the connection status, what is playing and on which
 
 - One Socket.IO connection to `/api/v2/realtime` is shared by every action. State arrives as `state` events; commands go out as `command` events with acknowledgements.
 - Reconnects with exponential backoff (1 s, 2 s, 4 s ... up to 30 s, plus up to 20% jitter). A refused token stops the retries and asks you to pair again.
-- Key images are SVG data URLs built in `src/render.ts`. No native canvas or image library is used.
+- Key images are SVG data URLs built in `src/render.ts`: dark rounded tiles (#1a1a2a to #0d0d16), the brand gradient (#ffb347, #ff4f8b, #7b5cff) for active states, and a shared 144 px glyph grid. No native canvas or image library is used.
+- A pressed key flashes the accent gradient for about 0.2 s. The Play / Pause ring and the Now Playing bar are redrawn on the 450 ms ticker, but the image only changes (and is only sent) once per 1% of progress.
 - Album art is downloaded once per track from Spotify's image CDN (`*.scdn.co`, `*.spotifycdn.com` over HTTPS only, at most 2 MB, 24 images cached) and embedded in the SVG, because Stream Deck does not load remote images.
-- Progress on the touch strip is interpolated locally from `progressMs`, `progressUpdatedAt` and `serverTime`, so it does not need a state update every second.
+- The touch strip uses two layouts, `layouts/now-playing.json` and `layouts/volume.json`. The dial switches between them with `setFeedbackLayout`, and only the items that changed since the last frame are sent, so the art is sent once per track. Progress on the touch strip is interpolated locally from `progressMs`, `progressUpdatedAt` and `serverTime`, so it does not need a state update every second.
 - Dial turns are coalesced (one command per 120 ms at most) to stay well inside the socket limit of 20 commands per 2 seconds.
 
 ## Security
@@ -65,6 +66,7 @@ npm run typecheck   # tsc for the plugin and the tests
 npm test            # unit tests (render, logic) and a client test against a local Socket.IO stand-in
 npm run build       # rollup -> cloud.aaran.spotlight.sdPlugin/bin/plugin.js
 npm run validate    # streamdeck validate
+npm run preview -- <outDir> [art.jpg]   # contact sheet of every key state and the strip (needs Chrome)
 npm run pack        # build, then streamdeck pack -> dist/cloud.aaran.spotlight.streamDeckPlugin
 ```
 
@@ -84,7 +86,8 @@ Double-click `dist/cloud.aaran.spotlight.streamDeckPlugin` to install it. For de
 | `src/artwork.ts` | Artwork download and cache |
 | `src/actions/keys.ts`, `src/actions/dial.ts` | Actions |
 | `cloud.aaran.spotlight.sdPlugin/manifest.json` | Plugin manifest |
-| `cloud.aaran.spotlight.sdPlugin/layouts/now-playing.json` | Touch strip layout |
+| `cloud.aaran.spotlight.sdPlugin/layouts/now-playing.json`, `volume.json` | Touch strip layouts (now playing, and the volume view shown while turning the dial) |
+| `scripts/preview.mjs` | Renders every key state and the strip into a labelled contact sheet (HTML, plus PNG with Chrome) |
 | `cloud.aaran.spotlight.sdPlugin/ui/spotlight.*` | Property inspector |
 
 ## Testing status

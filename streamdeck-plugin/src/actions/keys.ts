@@ -9,12 +9,16 @@ export type KeySettings = {
   step?: number;
 };
 
+/** How long a pressed key shows the accent flash. */
+const PRESS_FLASH_MS = 220;
+
 /** Base for every key action: draws its image from the shared state and sends one command per press. */
 abstract class SpotlightKeyAction extends SingletonAction<KeySettings> implements Refreshable {
   protected abstract readonly kind: KeyKind;
   /** Redraw on the 450 ms ticker as well as on state changes. */
   protected readonly animated: boolean = false;
   private readonly lastImage = new Map<string, string>();
+  private pressedUntil = 0;
 
   protected abstract command(settings: KeySettings): PlayerCommand | null;
 
@@ -33,6 +37,10 @@ abstract class SpotlightKeyAction extends SingletonAction<KeySettings> implement
   }
 
   override async onKeyDown(ev: KeyDownEvent<KeySettings>) {
+    // Brief accent flash on the key itself, then back to the normal image.
+    this.pressedUntil = Date.now() + PRESS_FLASH_MS;
+    this.refresh("state");
+    setTimeout(() => this.refresh("state"), PRESS_FLASH_MS + 20).unref();
     const command = this.command(ev.payload.settings ?? {});
     if (!command) return;
     try {
@@ -47,7 +55,7 @@ abstract class SpotlightKeyAction extends SingletonAction<KeySettings> implement
     let image: string | null = null;
     for (const instance of this.actions) {
       if (!instance.isKey()) continue;
-      image ??= svgToDataUrl(renderKey(this.kind, hub.view()));
+      image ??= svgToDataUrl(renderKey(this.kind, { ...hub.view(), pressed: Date.now() < this.pressedUntil }));
       if (this.lastImage.get(instance.id) === image) continue;
       this.lastImage.set(instance.id, image);
       void instance.setImage(image);
@@ -63,6 +71,8 @@ function stepFrom(settings: KeySettings): number | undefined {
 @action({ UUID: "cloud.aaran.spotlight.playpause" })
 export class PlayPauseAction extends SpotlightKeyAction {
   protected readonly kind = "playPause";
+  /** The progress ring moves in 1 % steps. */
+  protected override readonly animated = true;
   protected command(): PlayerCommand {
     return { type: "playPause" };
   }

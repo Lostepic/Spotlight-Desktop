@@ -1,0 +1,84 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "spotlight-volume",
+  "items": [
+    {
+      "key": "bg",
+      "type": "pixmap",
+      "rect": [
+        0,
+        0,
+        200,
+        100
+      ],
+      "zOrder": 0
+    },
+    {
+      "key": "icon",
+      "type": "pixmap",
+      "rect": [
+        12,
+        10,
+        56,
+        56
+      ],
+      "zOrder": 1
+    },
+    {
+      "key": "label",
+      "type": "text",
+      "rect": [
+        78,
+        8,
+        112,
+        20
+      ],
+      "font": {
+        "size": 15,
+        "weight": 600
+      },
+      "alignment": "left",
+      "color": "#a9a9b8",
+      "text-overflow": "clip",
+      "zOrder": 2
+    },
+    {
+      "key": "value",
+      "type": "text",
+      "rect": [
+        78,
+        26,
+        112,
+        44
+      ],
+      "font": {
+        "size": 38,
+        "weight": 700
+      },
+      "alignment": "left",
+      "color": "#f4f4f8",
+      "text-overflow": "clip",
+      "zOrder": 2
+    },
+    {
+      "key": "bar",
+      "type": "bar",
+      "rect": [
+        12,
+        78,
+        176,
+        12
+      ],
+      "value": 0,
+      "subtype": 0,
+      "border_w": 0,
+      "range": {
+        "min": 0,
+        "max": 100
+      },
+      "bar_bg_c": "#2a2a3c",
+      "bar_fill_c": "0:#ffb347,0.5:#ff4f8b,1:#7b5cff",
+      "zOrder": 2
+    }
+  ]
+}

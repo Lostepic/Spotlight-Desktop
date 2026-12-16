@@ -2,7 +2,7 @@
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "UUID": "cloud.aaran.spotlight",
   "Name": "Spotlight",
-  "Version": "0.1.0.0",
+  "Version": "0.2.0.0",
   "Author": "AaranCloud",
   "Description": "Control Spotlight Desktop from your Stream Deck: play, pause, skip, like, shuffle, repeat, volume, live album art and a Stream Deck + dial. Talks to Spotlight's local companion server on this computer only.",
   "Category": "Spotlight",
@@ -36,7 +36,7 @@
       "UUID": "cloud.aaran.spotlight.playpause",
       "Name": "Play / Pause",
       "Icon": "imgs/actions/playPause",
-      "Tooltip": "Plays or pauses. Shows the album art.",
+      "Tooltip": "Plays or pauses. Shows the album art with a progress ring.",
       "Controllers": [
         "Keypad"
       ],
@@ -104,7 +104,7 @@
       "UUID": "cloud.aaran.spotlight.shuffle",
       "Name": "Shuffle",
       "Icon": "imgs/actions/shuffle",
-      "Tooltip": "Turns shuffle on or off.",
+      "Tooltip": "Turns shuffle on or off. Lit up when on.",
       "Controllers": [
         "Keypad"
       ],

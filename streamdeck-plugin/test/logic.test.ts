@@ -3,12 +3,15 @@ import { describe, it } from "node:test";
 import {
   backoffDelay,
   currentProgressMs,
+  estimateTextWidth,
+  fitText,
   formatTime,
   isAllowedArtworkUrl,
   marquee,
   normalizeHost,
   normalizePort,
   pickArtworkUrl,
+  scrollOffset,
   seekAfterTicks,
   truncate,
   volumeAfterTicks
@@ -149,5 +152,33 @@ describe("text helpers", () => {
     assert.equal(marquee("😀😀😀😀😀", 2, 1, ""), "😀😀");
     assert.equal(truncate("😀😀😀😀", 3), "😀😀\u2026");
     assert.equal(truncate("abc", 3), "abc");
+  });
+});
+
+describe("text fitting", () => {
+  it("estimates widths roughly in proportion to size and length", () => {
+    assert.ok(estimateTextWidth("Hello", 20) > estimateTextWidth("Hi", 20));
+    assert.ok(Math.abs(estimateTextWidth("Hello", 40) - 2 * estimateTextWidth("Hello", 20)) < 0.001);
+    assert.ok(estimateTextWidth("WWW", 20) > estimateTextWidth("iii", 20));
+  });
+
+  it("cuts text with an ellipsis to fit", () => {
+    assert.equal(fitText("Short", 16, 500, 200), "Short");
+    const cut = fitText("A very long artist name indeed", 16, 500, 100);
+    assert.ok(cut.endsWith("\u2026"));
+    assert.ok(estimateTextWidth(cut, 16, 500) <= 100);
+  });
+
+  it("scrolls only text that is too wide, holds first and loops", () => {
+    assert.deepEqual(scrollOffset(100, 124, 5), { offset: 0, period: 0 });
+    assert.equal(scrollOffset(300, 124, 0).offset, 0);
+    assert.equal(scrollOffset(300, 124, 3).offset, 0);
+    assert.equal(scrollOffset(300, 124, 5).offset, 8);
+    const { period } = scrollOffset(300, 124, 0);
+    assert.equal(period, 336);
+    // Never moves further than one period, and starts over.
+    const loop = 4 + Math.ceil(period / 8);
+    assert.equal(scrollOffset(300, 124, loop).offset, 0);
+    assert.ok(scrollOffset(300, 124, loop - 1).offset <= period);
   });
 });

@@ -28,15 +28,12 @@ const kinds = ["playPause", "next", "previous", "like", "shuffle", "repeat", "vo
 for (const kind of kinds) {
   writeFileSync(path.join(root, "actions", `${kind}.svg`), actionListIcon(kind));
   // Default key image until the plugin draws the live state.
-  let key = renderKey(kind, view);
-  if (kind === "volumeUp" || kind === "volumeDown") key = key.replace(/<text[^>]*>50%<\/text>/, "");
-  if (kind === "mute") key = key.replace(/<text[^>]*>On<\/text>/, "");
-  writeFileSync(path.join(root, "actions", `${kind}-key.svg`), key);
+  writeFileSync(path.join(root, "actions", `${kind}-key.svg`), renderKey(kind, view));
 }
 writeFileSync(path.join(root, "actions", "dial.svg"), actionListIcon("dial"));
 writeFileSync(
   path.join(root, "actions", "dial-key.svg"),
-  renderKey("nowPlaying", { ...view, status: "disconnected" }).replace(/<text[^>]*>Offline<\/text>/, "")
+  renderKey("nowPlaying", { ...view, status: "disconnected" })
 );
 writeFileSync(path.join(root, "plugin", "category.svg"), actionListIcon("category").replace('width="40" height="40"', 'width="56" height="56"'));
 console.log(`Wrote images to ${root}`);

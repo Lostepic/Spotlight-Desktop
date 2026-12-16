@@ -3,49 +3,90 @@
   "id": "spotlight-now-playing",
   "items": [
     {
+      "key": "bg",
+      "type": "pixmap",
+      "rect": [
+        0,
+        0,
+        200,
+        100
+      ],
+      "zOrder": 0
+    },
+    {
       "key": "art",
       "type": "pixmap",
-      "rect": [8, 10, 60, 60]
+      "rect": [
+        8,
+        8,
+        54,
+        54
+      ],
+      "zOrder": 1
     },
     {
       "key": "track",
       "type": "text",
-      "rect": [76, 10, 118, 22],
+      "rect": [
+        70,
+        6,
+        124,
+        26
+      ],
       "font": {
-        "size": 16,
-        "weight": 600
+        "size": 18,
+        "weight": 700
       },
+      "color": "#f4f4f8",
       "alignment": "left",
-      "text-overflow": "ellipsis"
+      "text-overflow": "fade",
+      "zOrder": 2
     },
     {
       "key": "artist",
       "type": "text",
-      "rect": [76, 34, 118, 18],
+      "rect": [
+        70,
+        32,
+        124,
+        20
+      ],
       "font": {
-        "size": 13,
-        "weight": 400
+        "size": 14,
+        "weight": 500
       },
       "alignment": "left",
-      "color": "#c8c8d2",
-      "text-overflow": "ellipsis"
+      "color": "#d0d0da",
+      "text-overflow": "fade",
+      "zOrder": 2
     },
     {
       "key": "time",
       "type": "text",
-      "rect": [76, 54, 118, 16],
+      "rect": [
+        70,
+        53,
+        124,
+        18
+      ],
       "font": {
-        "size": 12,
-        "weight": 500
+        "size": 13,
+        "weight": 600
       },
       "alignment": "left",
-      "color": "#a0a0ae",
-      "text-overflow": "ellipsis"
+      "color": "#a9a9b8",
+      "text-overflow": "clip",
+      "zOrder": 2
     },
     {
       "key": "progress",
       "type": "bar",
-      "rect": [8, 80, 184, 10],
+      "rect": [
+        8,
+        82,
+        184,
+        8
+      ],
       "value": 0,
       "subtype": 0,
       "border_w": 0,
@@ -53,8 +94,9 @@
         "min": 0,
         "max": 100
       },
-      "bar_bg_c": "#2a2a38",
-      "bar_fill_c": "#ff4f8b"
+      "bar_bg_c": "#2a2a3c",
+      "bar_fill_c": "0:#ffb347,0.5:#ff4f8b,1:#7b5cff",
+      "zOrder": 2
     }
   ]
 }

@@ -10,7 +10,7 @@ import {
 } from "@elgato/streamdeck";
 import { hub, type Refreshable } from "../hub.js";
 import { clamp, currentProgressMs, seekAfterTicks, volumeAfterTicks } from "../logic.js";
-import { dialFeedback, type DialOverlay } from "../render.js";
+import { DIAL_LAYOUT_FILES, dialFeedback, type DialFrame, type DialLayoutName, type DialOverlay } from "../render.js";
 import type { PlayerCommand } from "../types.js";
 
 export type DialSettings = {
@@ -46,7 +46,8 @@ function numberSetting(value: unknown, fallback: number, min: number, max: numbe
 @action({ UUID: "cloud.aaran.spotlight.dial" })
 export class DialAction extends SingletonAction<DialSettings> implements Refreshable {
   private readonly instances = new Map<string, DialInstanceState>();
-  private readonly lastFeedback = new Map<string, string>();
+  /** What each strip currently shows, so only changed items (and layout switches) are sent. */
+  private readonly lastFrame = new Map<string, DialFrame>();
 
   constructor() {
     super();
@@ -63,7 +64,7 @@ export class DialAction extends SingletonAction<DialSettings> implements Refresh
   }
 
   override onWillAppear(ev: WillAppearEvent<DialSettings>) {
-    this.lastFeedback.delete(ev.action.id);
+    this.lastFrame.delete(ev.action.id);
     this.refresh();
   }
 
@@ -71,7 +72,7 @@ export class DialAction extends SingletonAction<DialSettings> implements Refresh
     const state = this.instances.get(ev.action.id);
     if (state?.sendTimer) clearTimeout(state.sendTimer);
     this.instances.delete(ev.action.id);
-    this.lastFeedback.delete(ev.action.id);
+    this.lastFrame.delete(ev.action.id);
   }
 
   override onDialDown(ev: DialDownEvent<DialSettings>) {
@@ -150,11 +151,21 @@ export class DialAction extends SingletonAction<DialSettings> implements Refresh
       if (!instance.isDial()) continue;
       const state = this.instances.get(instance.id);
       const overlay = state && view.now < state.overlayUntil ? state.overlay : null;
-      const feedback = dialFeedback(view, overlay);
-      const serialized = JSON.stringify(feedback);
-      if (this.lastFeedback.get(instance.id) === serialized) continue;
-      this.lastFeedback.set(instance.id, serialized);
-      void instance.setFeedback(feedback);
+      const next = dialFeedback(view, overlay);
+      const previous = this.lastFrame.get(instance.id);
+      // A strip starts on the manifest layout (now-playing) whenever the action appears.
+      const shownLayout: DialLayoutName = previous?.layout ?? "now-playing";
+      const switching = shownLayout !== next.layout;
+      const changed: DialFrame["values"] = {};
+      for (const [key, value] of Object.entries(next.values)) {
+        if (switching || !previous || JSON.stringify(previous.values[key]) !== JSON.stringify(value)) changed[key] = value;
+      }
+      if (!switching && Object.keys(changed).length === 0) continue;
+      this.lastFrame.set(instance.id, next);
+      void (async () => {
+        if (switching) await instance.setFeedbackLayout(DIAL_LAYOUT_FILES[next.layout]);
+        await instance.setFeedback(changed);
+      })().catch((): void => undefined);
     }
   }
 }
