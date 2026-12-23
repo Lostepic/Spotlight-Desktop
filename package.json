@@ -89,7 +89,7 @@
     "material-symbols": "^0.51.0",
     "socket.io": "^4.8.4",
     "typebox": "^1.4.9",
-    "vue": "^3.5.46"
+    "vue": "^3.5.48"
   },
   "lint-staged": {
     "*.{ts,tsx,vue}": [
