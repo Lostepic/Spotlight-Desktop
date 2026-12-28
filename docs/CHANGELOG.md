@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 — 2026-12-28: dependency updates
+
+### Dependencies
+
+- Updated Vue 3.5.48, Fastify 5.12.10, TypeBox 1.4.10 and 15 development tools.
+- Dependabot security alerts and security fixes are now enabled for the repository.
+
 ## 0.4.0 — 2026-12-15: reliability, library and accessibility
 
 ### Playback reliability
