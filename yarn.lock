@@ -4326,7 +4326,7 @@ __metadata:
     material-symbols: "npm:^0.51.0"
     prettier: "npm:3.10.3"
     socket.io: "npm:^4.8.4"
-    typebox: "npm:^1.4.10"
+    typebox: "npm:^1.4.13"
     typescript: "npm:~6.0.3"
     typescript-eslint: "npm:^8.76.0"
     vite: "npm:^8.4.4"
@@ -4522,10 +4522,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"typebox@npm:^1.4.10":
-  version: 1.4.10
-  resolution: "typebox@npm:1.4.10"
-  checksum: 10c0/11caeba512aca46c40d903fe6b94613365d0b829be649969d1abba20d139ba1d1ef959632196480e41a20c8b49d51b171b6f761f3226e50d1aae2c134e23e696
+"typebox@npm:^1.4.13":
+  version: 1.4.13
+  resolution: "typebox@npm:1.4.13"
+  checksum: 10c0/025310cdc1de80fe9e077d7b4f8ab86d1ff67e4d3da5145ed25ba6bab3b9799abf25389758e1c8f895bde1a0910d3468b152f0b1bac40ed10df92918e47779ed
   languageName: node
   linkType: hard
 
